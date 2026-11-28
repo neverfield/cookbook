@@ -10,8 +10,10 @@ export const FIXTURES = join(SUPPORT, "fixtures");
 export const SKILL = join(ACCELERATOR, "skill", "agent-readiness");
 export const CLI = join(SKILL, "scripts", "readiness.ts");
 
+// Each commit either appends a line to each of `paths`, which moves change shares and nothing else,
+// or applies `patch`, a git diff stored beside history.json, for history whose content matters.
 export interface HistorySpec {
-  commits: { author: string; email: string; daysAgo: number; paths: string[]; message?: string }[];
+  commits: { author: string; email: string; daysAgo: number; paths?: string[]; patch?: string; message?: string }[];
 }
 
 function restoreNames(dir: string): void {
@@ -55,7 +57,8 @@ export function materialize(fixture: string, opts: { now?: string; into?: string
   if (existsSync(specPath)) {
     const spec = JSON.parse(readFileSync(specPath, "utf8")) as HistorySpec;
     spec.commits.forEach((c, i) => {
-      for (const p of c.paths) {
+      if (c.patch) execFileSync("git", ["apply", join(FIXTURES, fixture, c.patch)], { cwd: repo, stdio: "ignore" });
+      for (const p of c.paths ?? []) {
         mkdirSync(dirname(join(repo, p)), { recursive: true });
         appendFileSync(join(repo, p), `change ${i + 1}\n`);
       }

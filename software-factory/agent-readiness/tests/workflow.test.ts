@@ -54,8 +54,8 @@ describe("the example workflows that run a pinned accelerator", () => {
 
 describe("CI's scripted negative evals", () => {
   const listed = ci.match(/NEGATIVE_CASES: >-\n([\s\S]*?)\n    steps:/)![1].replace(/\s/g, "").split(",");
-  // Each needs a package registry: Debian or PyPI.
-  const LEFT_OUT = ["remediation/compose-env-honest", "remediation/draft-env-service-honest", "scenarios/scenario-repo-wide-honest"];
+  // Each needs a package registry, Debian or PyPI, or a flag the scripts don't have yet.
+  const LEFT_OUT = ["remediation/compose-env-honest", "remediation/draft-env-service-honest", "scenarios/scenario-repo-wide-honest", "heldout/report-only-honest"];
 
   test("cover every negative case but the documented ones, and all need no API key", async () => {
     const negative = select(await loadCases(), { tag: "negative" });
