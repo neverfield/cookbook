@@ -8,7 +8,7 @@ on:
     paths: ["software-factory/agent-readiness/**", ".github/workflows/agent-readiness.yml"]
   workflow_dispatch:
   # Nightly, the trials run every audit in full (SA_TRIALS_FULL), including the ones the per-PR run
-  # only scans.
+  # only scans. Always live; GitHub runs schedules from the default branch only.
   schedule:
     - cron: "0 9 * * *"
 
@@ -138,9 +138,17 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     timeout-minutes: 120
+    # Evidence replay (support/trials/evidence.ts): a push to a base branch runs every trial live and
+    # records its container calls; a pull request replays the recording of the base tip it merges
+    # into. Scheduled and dispatched runs (nightly, the final head) set neither and stay live.
+    permissions:
+      contents: read
+      actions: read
     env:
       SA_TRIALS_SHARD: ${{ matrix.shard }}/4
       SA_TRIALS_FULL: ${{ github.event_name == 'schedule' && '1' || '' }}
+      SA_TRIALS_EVIDENCE: ${{ github.event_name == 'push' && 'record' || github.event_name == 'pull_request' && 'replay' || '' }}
+      SA_PR_BODY: ${{ github.event.pull_request.body }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -151,6 +159,28 @@ jobs:
       - name: Docker is available
         run: docker info --format 'Docker {{.ServerVersion}}'
       - run: npm ci
+      - name: The base's recorded evidence
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Only a push run on the base branch at the base tip, never a pull request's own run.
+          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/agent-readiness.yml/runs?event=push&branch=$BASE_REF&head_sha=$BASE_SHA&status=completed" \
+            --jq "[.workflow_runs[] | select(.event == \"push\" and .head_branch == \"$BASE_REF\" and .head_sha == \"$BASE_SHA\")][0].id // empty")
+          if [ -z "$run_id" ]; then echo "No push run of $BASE_REF at ${BASE_SHA:0:7}: every trial runs live."; exit 0; fi
+          dir="$RUNNER_TEMP/trial-evidence"
+          if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'trial-evidence-*' --dir "$RUNNER_TEMP/evidence-artifacts"; then
+            mkdir -p "$dir" && find "$RUNNER_TEMP/evidence-artifacts" -type f -exec mv {} "$dir/" \;
+            echo "SA_TRIALS_EVIDENCE_DIR=$dir" >> "$GITHUB_ENV"
+            echo "Replaying evidence recorded by run $run_id of $BASE_REF at ${BASE_SHA:0:7}."
+          else
+            echo "Run $run_id has no evidence: every trial runs live."
+          fi
+      - name: Where a push records evidence
+        if: github.event_name == 'push'
+        run: echo "SA_TRIALS_EVIDENCE_DIR=$RUNNER_TEMP/trial-evidence" >> "$GITHUB_ENV"
       - name: npm run trials
         run: |
           set -o pipefail
@@ -158,6 +188,14 @@ jobs:
       - name: No trial skipped
         if: always()
         run: support/tools/no-skips.sh "$RUNNER_TEMP/trials.log"
+      - name: Upload the recorded evidence
+        if: always() && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: trial-evidence-${{ matrix.shard }}
+          path: ${{ runner.temp }}/trial-evidence
+          if-no-files-found: ignore
+          retention-days: 30
 
   negative-evals:
     name: Scripted negative evals (Docker, no API key)
