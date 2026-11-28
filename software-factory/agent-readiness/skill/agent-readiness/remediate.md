@@ -9,6 +9,7 @@ The rules in [SKILL.md](SKILL.md) still hold. You don't decide that a fix worked
 1. Take the step the user named, or the first step under "What moves the needle next" in `.agent-readiness/latest/report.md` (it is also part 1's "Next move"). Read its "Why it matters", "Done when" and steps in part 5.
 2. Work on a new branch. The audit reads the committed tree of HEAD, so a fix only counts once it's committed.
 3. If the item lists a decision ("Decision needed: ..."), ask the user before acting on it, unless they already gave the answer.
+4. Don't run the repo's tests, build or install in your shell, not to see a failure the user reported and not to check your fix (SKILL.md rule 2). Find the cause from the failing test, the commits since the last audit (`git log`, `git show`) and the last report. The new audit's replay runs the commands in a clean container; if it still fails, `readiness status` shows the failing evidence. Running them on this machine first needs the user's yes, asked once as rule 2 says.
 
 ## The environment setup contract
 
@@ -47,9 +48,9 @@ For an item like "Make worker's tests catch wrong behavior":
 
 For an item like "Make web's type-check cover src/cart.ts" (rubric 2026-12-beta):
 
-1. The report names the file and the line the audit planted. Add that line at the end of the file and run the type-check yourself: it should fail, and today it passes.
+1. The report names the file and the line the audit planted; the type-check passed with that line in place.
 2. Change the checker's config, not the code: include the source in the tsconfig `include` or `files`, or in the paths mypy or pyright check, and make sure the script runs a type checker rather than only loading the code (`node --experimental-strip-types` checks no types).
-3. Remove the line, commit, and prove it with a new audit. It plants the same error and expects the type-check to fail on it and pass once it is gone. Never make the checker skip the planted line or the named file.
+3. Commit, and prove it with a new audit; don't run the type-check in your shell to try it. It plants the same error and expects the type-check to fail on it and pass once it is gone. Never make the checker skip the planted line or the named file.
 
 ## Stale agent instructions
 
