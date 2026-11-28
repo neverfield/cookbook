@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "37727073ab7bd504d8f1644dcc5b2f74c19d86159d899a49fd96802d8d30233b",
+    "scriptsDigest": "9f7e4a2c6c581b6d4fd85bc360d80b36963a657463091723a5a7b1e210881ddd",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -44,7 +44,7 @@
       "level": 3,
       "name": "Delegable",
       "plain": "delegable",
-      "meaning": "Agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10).",
+      "meaning": "Agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10), and the repo has a recorded owner.",
       "measuredBy": "outcomes"
     },
     {
@@ -623,7 +623,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "37727073ab7b"
+        "value": "9f7e4a2c6c58"
       },
       {
         "label": "Planted faults",
