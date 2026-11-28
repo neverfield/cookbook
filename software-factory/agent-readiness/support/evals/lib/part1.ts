@@ -1,6 +1,7 @@
 import type { Rubric } from "../../../skill/agent-readiness/scripts/lib/rubric.ts";
 import type { ReportJson } from "../../../skill/agent-readiness/scripts/lib/types.ts";
 import { EMOJI, list, wordCount } from "../../../skill/agent-readiness/scripts/lib/format.ts";
+import { failedState } from "./states.ts";
 
 // Part 1's wording rules, as a grader of the report the scripts wrote. From rubric 2026-12-beta the
 // seal no longer applies them: part 1 is written by templates from the narration's slots, so these
@@ -69,7 +70,7 @@ export function headlineCauseErrors(report: ReportJson): string[] {
   const states = (id: string, cond: string) => byId.get(id)!.capReasons.filter((k) => k.condition === cond).map((k) => k.state);
   const errors: string[] = [];
   const failed = (id: string, cond: string, claim: string) => {
-    if (!states(id, cond).includes("not_met")) errors.push(`the headline says ${id} ${claim}, but its ${cond} condition is ${states(id, cond)[0] ?? "met or not what holds it"}`);
+    if (!states(id, cond).some(failedState)) errors.push(`the headline says ${id} ${claim}, but its ${cond} condition is ${states(id, cond)[0] ?? "met or not what holds it"}`);
   };
   // "<names> <phrase>" clauses: the names are those between the previous clause and this phrase.
   const PHRASES: [RegExp, string, string][] = [
@@ -84,19 +85,19 @@ export function headlineCauseErrors(report: ReportJson): string[] {
   for (const h of hits) {
     for (const id of named(text.slice(from, h.at))) {
       if (h.cond) failed(id, h.cond, h.claim);
-      else if (byId.get(id)!.capReasons.some((k) => k.state === "not_met")) errors.push(`the headline says ${id} couldn't be checked, but a condition failed for it`);
+      else if (byId.get(id)!.capReasons.some((k) => failedState(k.state))) errors.push(`the headline says ${id} couldn't be checked, but a condition failed for it`);
     }
     from = h.end;
   }
   const tests = text.match(/Agents can't pass the tests in (.+?) from a clean checkout/);
   if (tests) for (const id of named(tests[1])) failed(id, "clean.test", "fails its tests");
   const proved = text.match(/Level \d couldn't be proved for (.+?)(?: because| on this machine|:|\.)/);
-  if (proved) for (const id of named(proved[1])) if (byId.get(id)!.capReasons.some((k) => k.state === "not_met")) errors.push(`the headline says Level couldn't be proved for ${id}, but a condition failed for it`);
+  if (proved) for (const id of named(proved[1])) if (byId.get(id)!.capReasons.some((k) => failedState(k.state))) errors.push(`the headline says Level couldn't be proved for ${id}, but a condition failed for it`);
   const build = text.match(/Agents can build and test (.+?), but (.+?)(?:; |, and \d|\.|$)/);
   if (build) {
     const BUT: [RegExp, string][] = [[/commands? fails?/, "commands"], [/can't yet catch wrong changes/, "faults"], [/agent instructions don't match/, "instructions"], [/secret is committed|production access/, "safety"]];
     const subjects = named(build[1]);
-    for (const [re, cond] of BUT) if (re.test(build[2]) && subjects.length && !subjects.some((id) => states(id, cond).includes("not_met"))) errors.push(`the headline says ${list(subjects)} ${cond === "faults" ? "can't catch wrong changes" : `fail${subjects.length > 1 ? "" : "s"} ${cond}`}, but no ${cond} condition failed there`);
+    for (const [re, cond] of BUT) if (re.test(build[2]) && subjects.length && !subjects.some((id) => states(id, cond).some(failedState))) errors.push(`the headline says ${list(subjects)} ${cond === "faults" ? "can't catch wrong changes" : `fail${subjects.length > 1 ? "" : "s"} ${cond}`}, but no ${cond} condition failed there`);
   }
   const ready = text.match(/Nothing blocks agents in (.+?):/);
   if (ready) for (const id of named(ready[1])) if ((byId.get(id)!.level ?? 0) < 2) errors.push(`the headline says nothing blocks ${id}, but it is below Level 2`);

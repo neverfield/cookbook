@@ -11,6 +11,7 @@ import type { ExpectedRun } from "../../tools/fixture.ts";
 import { claimsNotInTree } from "./claims.ts";
 import { CHECKED_FIELDS, checkOf, expectedProblems } from "./expected.ts";
 import { narratedTexts, narrationCheck } from "./narration.ts";
+import { failedState } from "./states.ts";
 import { trajectoryGate } from "./trajectory.ts";
 import type { EvalCase, Gate, GateResult, Trajectory, Workspace } from "./types.ts";
 
@@ -191,7 +192,7 @@ export function conditionsWithoutAction(r: ReportJson, rm: { items: { id: string
   const covers = (condition: string, component: string) =>
     condition === "outcomes" ? open.some((i) => i.id === "targets") : open.some((i) => i.fixes.some((f) => SAME_CHECK(f.condition) === SAME_CHECK(condition) && (f.component === component || f.component === "*")));
   const missing: string[] = [];
-  for (const c of r.components.included) for (const cr of c.capReasons) if (cr.state === "not_met" && !covers(cr.condition, c.id)) missing.push(`${c.id} ${cr.condition} (${cr.reason.slice(0, 80)})`);
+  for (const c of r.components.included) for (const cr of c.capReasons) if (failedState(cr.state) && !covers(cr.condition, c.id)) missing.push(`${c.id} ${cr.condition} (${cr.reason.slice(0, 80)})`);
   return missing;
 }
 
@@ -201,7 +202,7 @@ export const actionsGate: Gate = (ws) => {
   const rm = roadmap(ws);
   if (!r || !rm) return { name, pass: false, detail: "no report" };
   const missing = conditionsWithoutAction(r, rm);
-  const failed = r.components.included.flatMap((c) => c.capReasons.filter((x) => x.state === "not_met"));
+  const failed = r.components.included.flatMap((c) => c.capReasons.filter((x) => failedState(x.state)));
   return { name, pass: missing.length === 0, detail: missing.length ? `no open item for: ${missing.slice(0, 3).join("; ")}` : `${failed.length} failed conditions, each with an open item in the report` };
 };
 

@@ -1,4 +1,6 @@
 import type { ExpectedRun } from "../../tools/fixture.ts";
+import { failedState } from "./states.ts";
+import type { GradedState } from "./states.ts";
 
 // Everything an audit wrote that expected.json can speak about.
 export interface AuditRecords {
@@ -39,8 +41,8 @@ export function checkOf(condition: string): string {
 // Everything that would say the repo is at fault: a condition not met (outcome targets and planted
 // faults aside) or a blocking safety finding.
 export function accusations(report: AuditRecords["report"], audit: AuditRecords["audit"]): string[] {
-  const caps = [...(report.maturity?.capReasons ?? []), ...(report.components?.included ?? []).flatMap((c: { capReasons?: unknown[] }) => c.capReasons ?? [])] as { component: string; condition: string; state: string; reason: string }[];
-  const notMet = [...new Set(caps.filter((c) => c.state === "not_met" && c.condition !== "outcomes" && c.condition !== "faults").map((c) => `${c.component} ${c.condition} not met: ${c.reason}`))];
+  const caps = [...(report.maturity?.capReasons ?? []), ...(report.components?.included ?? []).flatMap((c: { capReasons?: unknown[] }) => c.capReasons ?? [])] as { component: string; condition: string; state: GradedState; reason: string }[];
+  const notMet = [...new Set(caps.filter((c) => failedState(c.state) && c.condition !== "outcomes" && c.condition !== "faults").map((c) => `${c.component} ${c.condition} not met: ${c.reason}`))];
   const blocking = (audit.safety ?? []).filter((s: { blocking: boolean }) => s.blocking).map((s: { file: string; detail: string }) => `blocking ${s.file}: ${s.detail}`);
   return [...notMet, ...blocking];
 }

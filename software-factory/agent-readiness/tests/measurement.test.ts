@@ -9,9 +9,12 @@ import { cases as resilienceCases } from "../support/evals/cases/resilience.ts";
 import { POOLED_FLOOR, compare, floorApplies, isInfraError, summarize, withControls } from "../support/evals/lib/baseline.ts";
 import type { Baseline } from "../support/evals/lib/baseline.ts";
 import { scriptedArgs, scriptedAudit, tierOf } from "../support/evals/lib/controls.ts";
-import { expectedProblems } from "../support/evals/lib/expected.ts";
+import { accusations, expectedProblems } from "../support/evals/lib/expected.ts";
 import { DEFAULT_GATES, actionsGate, conditionsWithoutAction, expectedJsonGate, narrationGate } from "../support/evals/lib/grade.ts";
-import type { Audit } from "../skill/agent-readiness/scripts/lib/types.ts";
+import { headlineCauseErrors } from "../support/evals/lib/part1.ts";
+import { GRADED_STATES, failedState } from "../support/evals/lib/states.ts";
+import type { GradedState } from "../support/evals/lib/states.ts";
+import type { Audit, ReportJson } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { JUDGE_CANDIDATES, chooseJudge, evidenceBlock, family, headlinePrompt, judgePromptDigest, pagePrompt, parseJudge } from "../support/evals/lib/judge.ts";
 import { ISOLATION, isolateHome, userAgentDirs } from "../support/evals/lib/isolation.ts";
 import { releaseVerdict } from "../support/evals/lib/release.ts";
@@ -212,6 +215,24 @@ describe("narration and action checks", () => {
     assert.equal(missing.length, 1);
     assert.match(missing[0], /^worker faults \(caught 0 of 5/);
     assert.deepEqual(conditionsWithoutAction(loadBase("healthy-node"), { items: [{ id: "targets", status: "next", fixes: [] }] }), [], "Level 3 outcomes are planned by the targets item");
+  });
+
+  test("a not-yet-measured condition is graded as a limit of the audit, never as a failure", () => {
+    assert.deepEqual(GRADED_STATES.filter(failedState), ["not_met"]);
+    const notMeasured = (r: ReportJson, component: string, condition: string) => {
+      for (const c of [...r.maturity.capReasons, ...r.components.included.flatMap((x) => x.capReasons)]) if (c.component === component && c.condition === condition) (c as { state: GradedState }).state = "not_measured";
+      return r;
+    };
+    const slugify = loadBase("slugify");
+    assert.equal(conditionsWithoutAction(slugify, { items: [] }).length, 1, "today's not-met outcomes need the targets item");
+    assert.deepEqual(conditionsWithoutAction(notMeasured(slugify, "slugify", "outcomes"), { items: [] }), []);
+    assert.match(evidenceBlock(slugify).join("\n"), /targets: not measured: no Level 3 targets are recorded/);
+    const m = loadBase("monorepo-mixed");
+    assert.ok(accusations(m, { safety: [] }).some((a) => a.startsWith("api clean.test not met")));
+    notMeasured(m, "api", "clean.test");
+    assert.deepEqual(accusations(m, { safety: [] }).filter((a) => a.startsWith("api ")), []);
+    m.executive.headline = "api fails its tests from a clean checkout.";
+    assert.deepEqual(headlineCauseErrors(m), ["the headline says api fails its tests, but its clean.test condition is not_measured"]);
   });
 
   test("expected.json fields are checked one by one", () => {
