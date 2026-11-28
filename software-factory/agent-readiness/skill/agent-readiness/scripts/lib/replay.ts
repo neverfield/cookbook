@@ -24,11 +24,13 @@ import type { RunOutcome } from "./run.ts";
 import type { Attribution, Audit, CommandKind, CondId, Component, ContractCommand, Diagnosis, Evidence, ImageRun, Mutant, Profile, Strength, Where } from "./types.ts";
 import { onTeardown, removeOrphanedTempDirs, tempDir } from "./teardown.ts";
 import type { TempDir } from "./teardown.ts";
-import { assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, writeJson } from "./util.ts";
+import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
 import { commandsFor } from "./score.ts";
 import { BUDGET_OUT, CUT_OFF } from "./scope.ts";
 import { makeRecipe } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
+import { HELD_OUT_NETWORK, heldOutBudget, heldOutCheck } from "./heldout.ts";
+import type { HeldOutInput } from "./heldout.ts";
 import { loadSealedAudit, readHistory } from "./history.ts";
 import { paths, plantSeed, refreshTree } from "./workspace.ts";
 import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, normalizedEnv, offlineCommand, provesIn, runCanary, thisMachine, unclearMachineNote } from "./proofenv.ts";
@@ -843,6 +845,8 @@ export interface ReplayOptions {
   allowHost?: boolean;
   // Whether this machine is a disposable VM; detected when left out.
   vm?: VmDetection | null;
+  // --held-out: after every other check, the held-out check on recent changes, on its own budget.
+  heldOut?: boolean;
 }
 
 // The ecosystem one of the audit's installs runs: the root's for a repo-wide one.
@@ -1804,9 +1808,32 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     const blocked = installs.find((r) => r.blocked)?.blocked;
     await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, installed ? null : { blocked });
   }
+  if (opts.heldOut) {
+    const inputs = [...components].map((comp) => heldOutInput(audit, exs, results, comp));
+    const record = await heldOutCheck({ repo, tree, commit: audit.repo.commit, seed: plantSeed(audit, { tree, createdAt: audit.createdAt }), rubric, since: addDays(today(), -rubric.components.historyDays), budget: heldOutBudget(), write: writeStamped, log: opts.log }, inputs);
+    const ran = new Set(record.components.map((c) => c.component));
+    audit.heldOut = { ...record, components: [...(audit.heldOut?.components ?? []).filter((c) => !ran.has(c.component)), ...record.components] };
+  }
   const totalOut = Date.now() - budget.startedAt > budget.totalMs;
   const cut = [...new Set(audit.evidence.slice(firstRow).filter((e) => e.blocked === BUDGET_OUT).map((e) => e.component ?? "*"))];
   for (const line of budgetSummary(budget, opts.budgetComponentMinutes, { components: totalOut ? [] : cut, total: totalOut })) opts.log(line);
+}
+
+// What the held-out check needs from the replay for one component: its test command, where it ran,
+// and why the check can't apply when the tests didn't pass cleanly with the network cut.
+function heldOutInput(audit: Audit, exs: Executors, results: PhaseResult[], comp: string): HeldOutInput {
+  const ex = exs.forComponent(comp);
+  const mine = new Set(commandsFor(audit.contract, comp, "test").map((c) => c.id));
+  const testRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
+  const testRes = testRuns.find((r) => r.cmd.component === comp) ?? testRuns[0];
+  const run = ex.execFresh ?? ex.exec;
+  const input: HeldOutInput = { comp: audit.profile!.components.find((c) => c.id === comp)!, test: testRes?.cmd ?? null, root: ex.root, exec: (command, cwd, sec) => run(command, cwd, sec, testRes?.cmd.env ? { env: testRes.cmd.env } : undefined) };
+  const blocked = testRuns.find((r) => r.blocked)?.blocked;
+  if (!testRes) return { ...input, notMeasured: "no test command found" };
+  if (blocked) return { ...input, blocked };
+  if (testRuns.some((r) => r.status !== "pass")) return { ...input, notMeasured: "its tests must pass at the audited commit first" };
+  if (testRuns.some((r) => r.networkOn)) return { ...input, blocked: HELD_OUT_NETWORK };
+  return input;
 }
 
 export { CUT_OFF };

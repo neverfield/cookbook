@@ -232,6 +232,14 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     out.push("", `${oc.multiComponentNote} ${oc.caveat}`, "", `Matched PRs: ${oc.matchedPrs.map((n) => `#${n}`).join(", ") || "none"}.`, "");
     if (oc.reverts) out.push(`${oc.reverts.note}${oc.reverts.agent.length ? ` Reverted agent PRs: ${oc.reverts.agent.map((x) => `#${x.number} (by ${x.by})`).join(", ")}.` : ""}`, "");
   } else out.push("Not measured: outcomes need the external-systems tier and `readiness outcomes`.", "");
+  const ho = r.details.heldOut;
+  if (ho) {
+    out.push("### Held-out check on recent changes (reported, not scored)", "", ho.note, "");
+    for (const c of ho.components) out.push(`- **\`${c.component}\`:** ${c.summary}`);
+    out.push("");
+    const rows = ho.components.flatMap((c) => c.tasks.map((t) => `| \`${c.component}\` | \`${t.commit.slice(0, 7)}\` ${cell(t.subject)} | ${t.date} | ${cell(t.text)} | ${t.withTestsText} | ${t.heldBackText} |`));
+    if (rows.length) out.push("| Component | Change | Date | Result | Faults on its lines, with its tests | Held back |", "|---|---|---|---|---|---|", ...rows, "");
+  }
   out.push("### Agent assets already in the repo", "");
   if (r.details.assets.length) {
     out.push("| Asset | Path | Authors | Last changed | Status |", "|---|---|---|---|---|");

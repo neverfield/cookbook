@@ -22,6 +22,7 @@
       }
     },
     "tier": { "enum": ["read-only", "local-exec", "external-systems"] },
+    "heldOut": { "type": "object", "description": "Written by readiness replay --held-out; absent without the flag. It decides no level.", "required": ["scored", "window", "components"], "properties": { "scored": { "const": false }, "components": { "type": "array", "items": { "type": "object", "required": ["component", "state", "reason", "candidates", "tasks", "withTests", "heldBack", "durationMs"], "properties": { "state": { "enum": ["measured", "not_measured", "blocked"] }, "withTests": { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }, "heldBack": { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }, "tasks": { "type": "array", "items": { "type": "object", "required": ["commit", "date", "subject", "sourceFiles", "testFiles", "result", "why", "reason", "withTests", "heldBack"], "properties": { "result": { "enum": ["eligible", "not_eligible", "flaky", "skipped"] }, "withTests": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }] }, "heldBack": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["planted", "caught", "survived", "notRun"] }] } } } } } } } } },
     "skill": {
       "type": "object",
       "required": ["version", "scriptsDigest", "rubricDigest", "release"],
