@@ -716,6 +716,29 @@ export function instructionFiles(files: string[]): string[] {
 // them too; the rubric's list still decides which commits count toward shares.
 const LATER_LOCKFILES = ecosystemOf("bun")!.lockfiles;
 
+const isCiFile = (f: string) => /^\.github\/workflows\/.+\.ya?ml$/.test(f) || f === ".gitlab-ci.yml" || f === ".circleci/config.yml" || f.startsWith(".buildkite/");
+
+const RUNNER_DEPS = /^(vitest|jest|mocha|jasmine|ava|tap|uvu|karma|@playwright\/test|cypress|pytest|nose2?|tox|nox|rspec|minitest|phpunit\/phpunit|pestphp\/pest)$/;
+
+// What else says a component has tests, besides files matching its test-file rule: a test runner
+// among its dependencies, a script named for tests, or a CI step that runs in its folder. "No tests"
+// stands only when none of these is there.
+function testSignals(tree: string, c: Component, ci: string[]): string[] {
+  const out = Object.keys(c.scripts ?? {}).filter((n) => /^(test|spec)/i.test(n)).map((n) => `a "${n}" script`);
+  const pkg = readPackageJson(join(tree, c.path));
+  const deps = Object.keys({ ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) }).filter((d) => RUNNER_DEPS.test(d));
+  const py = exists(join(tree, c.path, "pyproject.toml")) ? readText(join(tree, c.path, "pyproject.toml")) : "";
+  for (const m of py.matchAll(/["']?\b(pytest|nose2|tox|nox)\b/g)) deps.push(m[1]);
+  out.push(...[...new Set(deps)].map((d) => `${d} among its dependencies`));
+  if (c.path !== ".") {
+    const at = c.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const step = new RegExp(`(working-directory:\\s*\\.?/?${at}\\b|cd\\s+\\.?/?${at}\\b)[^\\n]*(?:\\n[^\\n]*){0,6}\\btest`, "i");
+    const hit = ci.find((f) => step.test(readText(join(tree, f))));
+    if (hit) out.push(`a CI step in ${hit} that runs in ${c.path}`);
+  }
+  return out;
+}
+
 export function buildProfile(repo: string, tree: string, rubric: Rubric, commit = "HEAD", maxFiles = MAX_FILES): Profile {
   const { files, cut } = listFilesScoped(tree, { includeHidden: true, maxFiles, outputDirs: true });
   const pm = detectPackageManager(tree);
@@ -743,7 +766,13 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
   supported.sort((a, b) => b.changeShare - a.changeShare || Number(untested(a)) - Number(untested(b)));
   supported.slice(0, rubric.components.maxAssessed).forEach((c) => (c.assessed = true));
   supported.slice(rubric.components.maxAssessed).forEach((c) => (c.notAssessedReason = `outside the ${rubric.components.maxAssessed} most active components`));
-  if (rubric.attribution) for (const c of components.filter((x) => x.assessed)) c.testFiles = ownTestFiles(files, { components, satellites }, c);
+  if (rubric.attribution) {
+    const ci = files.filter(isCiFile);
+    for (const c of components.filter((x) => x.assessed)) {
+      c.testFiles = ownTestFiles(files, { components, satellites }, c);
+      c.testSignals = testSignals(tree, c, ci);
+    }
+  }
   const envPath = join(tree, ".cursor", "environment.json");
   let environmentJson: Profile["environmentJson"] = null;
   if (exists(envPath)) {
@@ -760,7 +789,7 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
     packageManager: pm,
     manifests: files.filter((f) => /(^|\/)(package\.json|pyproject\.toml|setup\.py|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|Package\.swift|pubspec\.yaml|[^/]+\.(csproj|fsproj|vbproj|sln))$/.test(f) && !f.split("/").slice(0, -1).some((s) => SKIP_SEGMENT.test(s))),
     lockfiles: files.filter((f) => [...rubric.components.lockfiles, ...LATER_LOCKFILES].includes(basename(f)) && (dirname(f) === "." || components.some((c) => c.packageManager && c.path === dirname(f)))),
-    ciFiles: files.filter((f) => /^\.github\/workflows\/.+\.ya?ml$/.test(f) || f === ".gitlab-ci.yml" || f === ".circleci/config.yml" || f.startsWith(".buildkite/")),
+    ciFiles: files.filter(isCiFile),
     instructionFiles: instructionFiles(files),
     toolchain: toolchain(tree, files.filter((f) => !f.split("/").slice(0, -1).some((s) => OUTPUT_SEGMENT.test(s))), pm, components, environmentJson?.build?.dockerfile),
     environmentJson,

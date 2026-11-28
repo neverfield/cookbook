@@ -2,6 +2,7 @@ import { LANGUAGES } from "./languages/index.ts";
 import { mavenRoot } from "./languages/jvm.ts";
 import { CREDENTIAL_NAME } from "./patterns.ts";
 import type { Diagnosis } from "./types.ts";
+import { mark } from "./marks.ts";
 import { clip } from "./util.ts";
 
 const PORTS: Record<string, string> = {
@@ -364,10 +365,10 @@ export function rootError(output: string): string | null {
 
 // What the audit appends to a timed-out command's output when the command's processes used no CPU
 // in the seconds before it was stopped, and whether the network was off then.
-export const IDLE_MARK = "readiness: idle at the timeout";
+export const IDLE_MARK = mark("idle at the timeout");
 // What the audit appends to a failed command's output when the container's cgroup counted a process
 // the kernel stopped at its memory limit (container.ts).
-export const OOM_MARK = "readiness: stopped at the memory limit";
+export const OOM_MARK = mark("stopped at the memory limit");
 
 // Out of memory or out of disk: limits of the machine and of the audit's container, which a build or
 // test suite that is fine elsewhere runs into. A process the kernel killed with no other message

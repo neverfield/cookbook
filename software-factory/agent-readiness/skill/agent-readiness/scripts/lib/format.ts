@@ -1,5 +1,5 @@
 import { describeRate } from "./outcomes.ts";
-import type { CondState, Level, ReportJson } from "./types.ts";
+import type { CommandTier, CondState, Level, ReportJson } from "./types.ts";
 import { EMOJI, fmtDate, fmtShortDate, wordCount } from "./util.ts";
 import { WAIVER_FILE } from "./waivers.ts";
 
@@ -154,7 +154,7 @@ export function assumptionLines(r: ReportJson): { label: string; text: string }[
   const a = r.assumptions;
   if (!a) return null;
   const comp = (c: (typeof a.components)[number]) => `\`${c.path}\`${c.manifest ? ` (${c.manifest})` : ""}${c.assessed ? "" : `, not assessed: ${c.note}`}`;
-  const cmd = (k: (typeof a.commands)[number]) => `\`${k.command}\` (${k.kind}${k.component === "*" ? "" : `, ${k.component}`}${k.cwd !== "." ? `, in ${k.cwd}` : ""}; from ${k.source})`;
+  const cmd = (k: (typeof a.commands)[number]) => `\`${k.command}\` (${k.kind}${k.component === "*" ? "" : `, ${k.component}`}${k.cwd !== "." ? `, in ${k.cwd}` : ""}; from ${k.source}${k.tier ? `; ${TIER_WORD[k.tier]}` : ""}${k.confidence ? `, ${k.confidence}` : ""})`;
   const lines = [
     { label: "Components", text: a.components.length ? a.components.map(comp).join("; ") : "none found" },
     { label: "Commands", text: a.commands.length ? a.commands.map(cmd).join("; ") : "none: the scan found no command to run" },
@@ -182,6 +182,9 @@ export function evidenceLog(r: ReportJson): { row: ReportJson["details"]["eviden
 // One wording for a level result in every view. An unproven result is no level, so it never reads
 // as a level the ladder doesn't mark.
 export const UNPROVEN_RESULT = "Unproven on this machine (could be 1)";
+
+// Where a command came from, as "What this audit assumed" says it.
+const TIER_WORD: Record<CommandTier, string> = { override: "added or replaced", ci: "from CI", environment: "from the environment file", task_runner: "from a task runner", manifest: "from the manifest", convention: "by convention" };
 
 export const UNDETERMINED_RESULT = "Undetermined: one fact about the repo would settle it";
 

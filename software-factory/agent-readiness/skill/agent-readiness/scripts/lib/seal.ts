@@ -9,7 +9,7 @@ import type { NamedValue } from "./history.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { activeComponents, capAt, componentLevel, level3Run, outcomeLevel, partialCoverage, previousAtLevel3, recheckStates, repoLevel, scenariosFor, statesOf } from "./levels.ts";
 import { emptyStats } from "./outcomes.ts";
-import { budgetFloors, checkExecutors, makeExecutors, newBudget, phaseRow, reapOrphans, registryValuesOf, revealMutants, runContracts, workspacePackages } from "./replay.ts";
+import { budgetFloors, checkExecutors, groundContext, makeExecutors, newBudget, phaseRow, reapOrphans, registryValuesOf, revealMutants, runContracts, workspacePackages } from "./replay.ts";
 import type { Executors, PhaseResult } from "./replay.ts";
 import type { ModelInput, NarrationChoices } from "./model.ts";
 import { buildReport, narrationChoices, slotErrors } from "./model.ts";
@@ -203,6 +203,24 @@ export function consistencyErrors(audit: Audit, report: ReportJson, roadmap: Roa
   return errors;
 }
 
+// Every condition the repo fails rests on a ground the record backs: rows that exist, or a place in
+// the audited commit.
+export function groundGaps(report: ReportJson, audit: Audit): string[] {
+  const known = new Set(audit.evidence.map((e) => e.id));
+  const caps = [...report.maturity.capReasons, ...report.components.included.flatMap((c) => c.capReasons)].filter((c) => c.state === "not_met" && c.condition !== "outcomes");
+  const out: string[] = [];
+  for (const c of caps) {
+    const where = `${c.component === "*" ? "the repo" : c.component}'s ${c.label}`;
+    if (!c.grounds?.length) out.push(`${where} is not met with no ground`);
+    for (const g of c.grounds ?? []) {
+      const cited = g.evidence ?? [];
+      if (cited.some((id) => !known.has(id))) out.push(`${where} cites ${cited.filter((id) => !known.has(id)).join(", ")}, which the audit doesn't have`);
+      if (!cited.length && !(g.kind === "static_fact" && g.at)) out.push(`${where} has a ${g.kind} ground that cites no row`);
+    }
+  }
+  return [...new Set(out)];
+}
+
 export function danglingEvidence(report: ReportJson, audit: Audit): string[] {
   const known = new Set(audit.evidence.map((e) => e.id));
   const cited = new Set([...JSON.stringify(report).matchAll(/\bev-\d{3,}\b/g)].map((m) => m[0]));
@@ -289,6 +307,7 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
     ...consistencyErrors(audit, report, roadmap, choices),
     ...danglingEvidence(report, audit).map((id) => `the report cites ${id}, which isn't in the audit`),
     ...explanationGaps(report, audit),
+    ...groundGaps(report, audit),
     ...validateAgainst("report", report).map((e) => `report.json ${e}`),
     ...validateAgainst("roadmap", roadmap).map((e) => `roadmap.json ${e}`),
   ];
@@ -468,6 +487,7 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     const results = await runContracts(run, audit.contract.filter((c) => !masked.includes(c)), {
       components: comps,
       reruns: rubric.attribution?.reruns ?? [],
+      ground: (rex, r) => groundContext(work, rex, r, null),
       tree,
       workspacePackages: workspacePackages(copy, audit.profile!),
       budget: newBudget(rubric.budgets.componentMinutes, rubric.budgets.totalMinutes, budgetFloors(audit.profile!)),
@@ -478,7 +498,9 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     // A rerun's result is the command's: the last result for each command stands.
     const latest = [...new Map(results.map((r) => [r.cmd.id, r])).values()];
     judged = latest.map((r) => {
-      const row = phaseRow(r.executor ?? run.repo, r);
+      const rex = r.executor ?? run.repo;
+      const doctor = latest.find((d) => d.cmd.kind === "doctor" && (d.executor ?? run.repo) === rex);
+      const row = phaseRow(rex, r, groundContext(work, rex, r, doctor ? { status: doctor.status, command: doctor.cmd.command } : null));
       return { r, row, j: judge(row, rubric) };
     });
     for (const { r, j } of judged) opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${VERDICT_WORD[j.verdict]}`);

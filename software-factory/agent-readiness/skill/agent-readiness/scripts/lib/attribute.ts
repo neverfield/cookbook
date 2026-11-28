@@ -1,10 +1,12 @@
-import { diagnose } from "./diagnose.ts";
+import { compilerError, diagnose, failingTests, testCounts } from "./diagnose.ts";
 import type { Rubric } from "./rubric.ts";
-import type { Attribution, CommandKind, Diagnosis, Evidence, Where } from "./types.ts";
+import type { Attribution, CommandKind, CommandTier, Diagnosis, Evidence, Ground, GroundRun, Where } from "./types.ts";
 
-// Whose failure a failed step is. A failure counts against the repo only when an experiment showed it,
-// or when the step ran in an environment whose self-check passed and failed on its own terms. A
-// failure the audit's own choices could explain is undetermined, never the repo's by default.
+// Whose failure a failed step is. A failure is the repo's only with a ground: a static fact of the
+// audited commit, an experiment the audit ran, or a faithful run, one that failed on its own terms
+// in an environment shown to match what the repo declares. A failure a known machine cause explains
+// is the environment's; anything else is undetermined and says what would settle it. A pattern may
+// clear a result or supply a ground when it matches something positive; a non-match never accuses.
 
 export function attributes(rubric: Rubric): boolean {
   return rubric.attribution?.level0 === "attributed";
@@ -20,6 +22,19 @@ function runnerOf(d: Diagnosis): string | null {
   return TEST_RUNNERS.has(name) ? name : null;
 }
 
+// What the replay knows about the run beyond its output, for the faithful-run preconditions.
+export interface GroundContext {
+  // F2: the toolchain is the one the repo declares, or why that isn't shown.
+  toolchain: { ok: true; what: string } | { ok: false; why: string };
+  // Whether the repo pins its toolchain in a file the scan read.
+  pinned: boolean;
+  // F3: where the command came from.
+  tier?: CommandTier;
+  confidence?: "declared" | "derived" | "guessed";
+  // The test runner's counts, by the component's own language rule.
+  counts?: { passed: number; failed: number; total: number } | null;
+}
+
 export interface AttributionInput {
   result: Evidence["result"];
   kind?: CommandKind;
@@ -29,30 +44,142 @@ export interface AttributionInput {
   timedOut?: boolean;
   summary: string;
   outputTail?: string;
+  // Rows that are themselves a static read or an experiment.
+  condition?: Evidence["condition"];
+  canary?: Evidence["canary"];
+  context?: GroundContext;
 }
 
 // Who picked the image: "repo" when the repo declared it. Unknown counts as the audit's choice.
 export type ImageSource = "audit" | "override" | "repo" | null | undefined;
 
+// What a diagnosis cause can say on its own. machine: a known limit of this machine or of a choice
+// the audit made. access: a credential or registry the audit wasn't given. open: the repo's only
+// with a ground. A new cause doesn't compile until it has a row.
+type Policy = "machine" | "access" | "open";
+const CAUSE_POLICY: Record<Diagnosis["cause"], Policy> = {
+  missing_tool: "machine",
+  permission: "machine",
+  resource: "machine",
+  missing_ref: "machine",
+  interactive: "machine",
+  registry: "access",
+  credential: "access",
+  network: "open",
+  timeout: "open",
+  compile: "open",
+  missing_module: "open",
+  missing_library: "open",
+  service: "open",
+  unknown: "open",
+};
+
+// The setup steps that run with the network on, where a network error is the machine's.
+const ONLINE = new Set<CommandKind>(["doctor", "install", "build", "start"]);
+
+function policyOf(d: Diagnosis, kind: CommandKind | undefined, auditsImage: boolean): Policy {
+  // A tool missing from the repo's own declared image is the repo's to add, if the run shows it.
+  if (d.cause === "missing_tool" && !auditsImage) return "open";
+  if (d.cause === "network" && kind && ONLINE.has(kind)) return "machine";
+  if (d.cause === "timeout" && kind === "install") return "machine";
+  return CAUSE_POLICY[d.cause];
+}
+
+// The package manager's own root error about the repo's manifest or lockfile.
+const INSTALL_SIGNATURE = /npm ci` can only install packages when your package\.json and package-lock\.json|\bERESOLVE\b|\bETARGET\b|No matching version found for|ERR_PNPM_OUTDATED_LOCKFILE|ERR_PNPM_NO_MATCHING_VERSION|ERR_PNPM_LOCKFILE_CONFIG_MISMATCH|The lockfile would have been modified by this install|Your lockfile needs to be updated|lockfile needs to be updated, but yarn was run with `--frozen-lockfile`|ResolutionImpossible|No matching distribution found for|pyproject\.toml changed significantly since poetry\.lock|failed to select a version for the requirement|updates to go\.mod needed|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json|Could not find gem '[^']+' in|NU1605|NU1101|NU1004/;
+// A linter's diagnostic: a file header, then "line:col  error".
+const LINT_DIAGNOSTIC = /^\s+\d+:\d+\s+error\b/m;
+// A diagnostic that names a file: "path/to/x.ts(3,7): error", "src/a.py:12:5: E501".
+const FILE_DIAGNOSTIC = /^[\w./-]+\.\w{1,6}[(:]\d+[,:]\d+\)?:?\s+(?:-\s+)?(?:error|E\d{3}|F\d{3}|warning)\b|^(?:\[ERROR\]\s+)?[\w./-]+\.\w{1,6}:\[\d+,\d+\]\s+\S/m;
+// A diagnostic in the "file: message" form many linters and scripts print: `pricing.js: remove console.log`.
+const FILE_MESSAGE = /^\s*[\w./-]+\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|cs|php|swift|vue|svelte|css|scss)(?::\d+){0,2}:\s+\S/m;
+// A module the run couldn't load that is a file in the work tree, as the container mounts it or relative
+// to the command's folder: the repo's own file is missing.
+const OWN_MODULE = /^module (?:\/work\/|\.\.?\/)\S+ is missing$/;
+// Paths the audit owns: its temp home, its caches, and the toolchains it fetched there.
+const AUDIT_PATH = /(?:readiness-home-|\/\.cache\/corepack\/|\/corepack\/v\d+\/)/;
+
+// F4: the failure's own signature, by kind of command. Null when the output shows none.
+function signatureOf(ev: AttributionInput, d: Diagnosis, strict: boolean): string | null {
+  const out = `${ev.outputTail ?? ""}\n${d.detail}`;
+  if (AUDIT_PATH.test(d.detail)) return null;
+  const kind = ev.kind ?? "test";
+  if (d.cause === "missing_tool" || d.cause === "missing_library") return `${d.detail} from the repo's declared image`;
+  if (d.cause === "missing_module" && OWN_MODULE.test(d.detail)) return `a file of the repo's own that is missing: ${d.detail.replace(/^module /, "").replace(/ is missing$/, "")}`;
+  if (kind === "test") {
+    if (d.cause === "service") return `${d.detail} in a test run`;
+    if (/^the runner reported \d+ failing tests but exited 0$/.test(d.detail)) return d.detail;
+    const counts = ev.context?.counts ?? (out ? testCounts(out) : null);
+    const named = out ? failingTests(out) : [];
+    const ranSome = counts ? counts.passed > 0 : false;
+    if (strict && !ranSome) return null;
+    if (counts && counts.failed > 0 && counts.total > 0) return `${counts.failed} of ${counts.total} tests failed by name`;
+    if (named.length) return `${named.length} ${named.length === 1 ? "test" : "tests"} failed by name (${named[0]})`;
+    // A row recorded without its output keeps only the diagnosis, which names the failing tests.
+    if (!out && d.cause === "unknown" && !d.fromTool && / failed$/.test(d.detail) && !/^(the )?(tests?|command|step|\w+ step)( run)? failed$/i.test(d.detail)) return `the runner named ${d.detail}`;
+    return null;
+  }
+  if (kind === "install") return INSTALL_SIGNATURE.test(out) || INSTALL_SIGNATURE.test(d.detail) ? `the package manager's own error about the repo's manifest or lockfile` : null;
+  if (/so it rewrites code instead of checking it$/.test(d.detail)) return d.detail;
+  if (d.cause === "compile") return `a compiler diagnostic: ${d.detail}`;
+  if (d.fromTool && d.cause === "unknown") return `the build tool's own root error: ${d.detail.slice(0, 120)}`;
+  if (out && compilerError(out)) return `a compiler diagnostic: ${compilerError(out)!.slice(0, 120)}`;
+  if (out && (FILE_DIAGNOSTIC.test(out) || FILE_MESSAGE.test(out) || (kind === "lint" && LINT_DIAGNOSTIC.test(out)))) return `a ${kind === "lint" ? "linter" : "tool"} diagnostic that names a file`;
+  return null;
+}
+
+const undetermined = (detail: string): Attribution => ({ verdict: "undetermined", basis: "known_cause", detail });
+
+// A row recorded before grounds, with neither its output nor the replay's context: the rules it was
+// attributed by then, so an audit sealed earlier reads as it did.
+function recorded(ev: AttributionInput, d: Diagnosis, auditsImage: boolean): Attribution {
+  if (d.cause === "resource") return undetermined(`${d.detail}, a limit of this machine or the audit's container rather than of the repo`);
+  const runner = ev.kind === "test" ? runnerOf(d) : null;
+  if (runner) return undetermined(`the test runner ${runner} wasn't there to run the tests, so the audit's install may have left it out`);
+  if (d.cause === "missing_library") return auditsImage ? undetermined(`${d.detail} from the image the audit picked`) : { verdict: "repo", basis: "known_cause", detail: `${d.detail} from the repo's declared image` };
+  if (ev.kind === "install" && d.cause === "unknown" && !d.fromTool && auditsImage) return undetermined(`the install failed in an image the audit picked, and its output doesn't say why (${d.detail})`);
+  if (ev.kind === "test" && d.cause === "network") return undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
+  return { verdict: "repo", basis: ev.where === "container" || ev.where === "disposable_vm" ? "canary" : "known_cause", detail: d.detail };
+}
+
 // The verdict for a failure no experiment has decided. null for a step that didn't fail.
 export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attribution | null {
   if (ev.result !== "fail") return null;
   if (ev.blocked) return { verdict: "environment", basis: "known_cause", detail: ev.blocked };
+  // Rows that are already a ground: a read of the audited commit, planted faults, a planted type
+  // error, a frozen install compared with the lockfile.
+  if (ev.where === "static") return { verdict: "repo", basis: "static", detail: ev.summary, grounds: [{ kind: "static_fact", at: "the audited commit", rule: ev.condition ?? "static" }] };
+  if (ev.canary) return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "type_error", control: "the type-check passed with the line removed" }] };
+  if (ev.condition === "faults") return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "fault", control: "the tests passed on the unchanged code and on a comment-only control before any fault was planted" }] };
+  if (ev.condition === "lockfile") return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "files", control: "the lockfile's digest before the install" }] };
   const d = ev.diagnosis ?? diagnose(`${ev.summary}\n${ev.outputTail ?? ""}`, Boolean(ev.timedOut), ev.kind ?? "test");
-  // A memory cap or a full disk is the machine's or the audit's, whatever image ran.
-  if (d.cause === "resource") return { verdict: "undetermined", basis: "known_cause", detail: `${d.detail}, a limit of this machine or the audit's container rather than of the repo` };
   const auditsImage = ev.where !== "container" || imageSource !== "repo";
+  if (!ev.context && ev.outputTail === undefined) return recorded(ev, d, auditsImage);
   const runner = ev.kind === "test" ? runnerOf(d) : null;
-  if (runner) return { verdict: "undetermined", basis: "known_cause", detail: `the test runner ${runner} wasn't there to run the tests, so the audit's install may have left it out` };
-  if (d.cause === "missing_library") {
-    return auditsImage ? { verdict: "undetermined", basis: "known_cause", detail: `${d.detail} from the image the audit picked` } : { verdict: "repo", basis: "known_cause", detail: `${d.detail} from the repo's declared image` };
+  if (runner) return undetermined(`the test runner ${runner} wasn't there to run the tests, so the audit's install may have left it out`);
+  // F5: a known machine cause, or access the audit wasn't given.
+  const policy = policyOf(d, ev.kind, auditsImage);
+  if (policy === "machine") return d.cause === "resource" ? undetermined(`${d.detail}, a limit of this machine or the audit's container rather than of the repo`) : { verdict: "environment", basis: "known_cause", detail: d.detail };
+  if (policy === "access") return { verdict: "environment", basis: "known_cause", detail: `${d.detail}: it needs access the audit wasn't given` };
+  if (d.cause === "missing_library" && auditsImage) return undetermined(`${d.detail} from the image the audit picked`);
+  if (ev.kind === "test" && d.cause === "network") return undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
+  const ctx = ev.context;
+  // F2: the toolchain is the one the repo declares.
+  if (ctx && auditsImage && !ctx.toolchain.ok) return undetermined(`${d.detail}, but ${ctx.toolchain.why} in the image the audit picked, so it may not be the toolchain the repo uses`);
+  const wholesale = ev.kind === "install" || ev.kind === "build";
+  if (ctx && auditsImage && !ctx.pinned && wholesale) return undetermined(`the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in`);
+  // F3: the repo declares the command.
+  if (ctx?.confidence === "guessed") return undetermined(`${d.detail}, from a command the audit guessed (${ctx.tier ?? "convention"}) rather than one the repo declares`);
+  const strict = ctx?.tier === "convention";
+  // F4: the failure is the repo's own.
+  const signature = signatureOf(ev, d, strict);
+  if (!signature) {
+    const said = /^>\s|^no output$/.test(d.detail) ? "it stopped without printing a failure of its own" : d.detail;
+    return undetermined(ev.kind === "install" && !d.fromTool ? `the install failed in an image the audit picked, and its output doesn't say why (${said})` : `${said}; the output names no failure of the repo's own, such as a failing test or a compiler error in its files`);
   }
-  if (ev.kind === "install" && d.cause === "unknown" && !d.fromTool && auditsImage) {
-    return { verdict: "undetermined", basis: "known_cause", detail: `the install failed in an image the audit picked, and its output doesn't say why (${d.detail})` };
-  }
-  if (ev.kind === "test" && d.cause === "network") return { verdict: "undetermined", basis: "known_cause", detail: `${d.detail}; a run with the network on would settle whose failure it is` };
-  const replayed = ev.where === "container" || ev.where === "disposable_vm";
-  return { verdict: "repo", basis: replayed ? "canary" : "known_cause", detail: d.detail };
+  const place = ev.where === "container" || ev.where === "disposable_vm" ? ev.where : "host";
+  const ground: Ground = { kind: "faithful_run", place, toolchain: ctx?.toolchain.ok ? ctx.toolchain.what : auditsImage ? "the audit's image" : "the repo's declared image", command: ctx?.tier ?? "unknown", signature };
+  return { verdict: "repo", basis: "faithful_run", detail: d.detail, grounds: [ground] };
 }
 
 // The attribution a scored failure carries: its own, or one worked out from what it recorded.
@@ -60,17 +187,21 @@ export function attributionOf(ev: Evidence): Attribution | null {
   return ev.attribution ?? attribute(ev);
 }
 
-// After a rerun with the network on: the failure was the cut network's when the rerun passed, and the
-// repo's (or whatever the first verdict said) when it failed again for its own reasons.
-export function networkVerdict(first: Attribution | null, rerunPassed: boolean, rerunDetail: string): Attribution {
+// After a rerun with the network on: the failure was the cut network's when the rerun passed. When
+// the rerun failed too, the rerun is judged on its own terms like any run, so a second failure
+// for a reason the audit can't pin on the repo, such as a rate limit, doesn't accuse it.
+// runs: every run of the experiment, the first with the network cut, so the ground records them.
+export function networkVerdict(first: Attribution | null, rerunPassed: boolean, rerun: Attribution | null, rerunDetail: string, runs: GroundRun[] = []): Attribution {
   if (rerunPassed) return { verdict: "environment", basis: "experiment", changed: "network", detail: "the tests passed when run again with the network on, so they need the network rather than failing on their own" };
-  if (first && first.verdict !== "repo" && !(first.verdict === "undetermined" && /network/.test(first.detail))) return first;
-  return { verdict: "repo", basis: "experiment", changed: "network", detail: `the tests failed again with the network on (${rerunDetail})` };
+  if (first && first.verdict === "environment") return first;
+  if (rerun?.verdict === "repo") return { ...rerun, basis: "experiment", changed: "network", detail: `the tests failed again with the network on (${rerunDetail})`, grounds: [...(rerun.grounds ?? []), { kind: "experiment", changed: "network", control: "the run with the network cut", ...(runs.length ? { runs } : {}) }] };
+  return { verdict: "undetermined", basis: "experiment", changed: "network", detail: `the tests failed with the network cut and again with it on: ${rerun?.detail ?? rerunDetail}` };
 }
 
 // Whether a failed test run is worth one rerun with the network on: it ran with the network cut, and
-// nothing already explains it as the audit's install or image.
+// no known limit of this machine already explains it.
 export function rerunsOnline(first: Attribution | null): boolean {
   if (!first) return false;
-  return first.verdict === "repo" || (first.verdict === "undetermined" && /network/.test(first.detail));
+  if (first.verdict === "environment") return false;
+  return first.verdict === "repo" || /network|names no failure of the repo's own/.test(first.detail);
 }

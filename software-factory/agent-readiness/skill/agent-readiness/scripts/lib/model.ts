@@ -202,7 +202,7 @@ function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
       if (!s || s.state === "met") continue;
       const component = rubric.conditions[c].scope === "repo" ? "*" : id;
       if (out.some((x) => x.component === component && x.condition === c)) continue;
-      out.push({ component, condition: c, label: condLabel(rubric, c), state: s.state, reason: s.reason, cite: citeOf(c) });
+      out.push({ component, condition: c, label: condLabel(rubric, c), state: s.state, reason: s.reason, cite: citeOf(c), ...(s.grounds ? { grounds: s.grounds } : {}) });
     }
   }
   return out;
@@ -218,6 +218,25 @@ function vmEnvironmentNote(audit: Audit): string {
 function canaryNote(c: NonNullable<Audit["environment"]["proofEnv"]>["canary"]): string {
   const failed = c.checks.filter((k) => !k.ok);
   return failed.length ? `failed: ${failed.map((k) => `${k.id.replace(/_/g, " ")} (${k.detail})`).join(", ")}; nothing that ran there counts for or against the repo` : `passed: ${c.checks.map((k) => k.id.replace(/_/g, " ")).join(", ")}`;
+}
+
+// What lowers trust in the commands that decided the level: one the audit guessed, one a person or
+// the agent put in place of the scan's, an image the user overrode, or a result that is a rerun of
+// a failure.
+function decidingCommandCaps(input: ModelInput): string[] {
+  const { audit } = input;
+  const comps = new Set(input.rollup.setBy);
+  const deciding = audit.contract.filter((k) => (k.component === "*" || comps.has(k.component)) && ["install", "build", "lint", "typecheck", "test"].includes(k.kind) && !k.fallbackFor);
+  const out: string[] = [];
+  const guessed = deciding.filter((k) => k.confidence === "guessed");
+  if (guessed.length) out.push(`${guessed.length === 1 ? `\`${guessed[0].command}\` was` : `${guessed.length} deciding commands were`} guessed, not declared by the repo`);
+  const overridden = deciding.filter((k) => k.tier === "override");
+  if (overridden.length) out.push(`${overridden.length === 1 ? `\`${overridden[0].command}\` replaces` : `${overridden.length} deciding commands replace`} the scan's command (${[...new Set(overridden.map((k) => k.source))].join(", ")})`);
+  if (audit.environment.imageOverride) out.push(`the image was overridden with ${audit.environment.imageOverride}`);
+  const ids = new Set(deciding.map((k) => k.id));
+  const reran = audit.evidence.filter((e) => e.supersededBy && e.result === "fail" && e.contractId && ids.has(e.contractId));
+  if (reran.length) out.push(`${reran.length === 1 ? "a deciding command's result is a rerun" : `${reran.length} deciding commands' results are reruns`} after a failure`);
+  return out;
 }
 
 function confidenceOf(input: ModelInput, outcome: ReportJson["maturity"]["outcome"]): ReportJson["maturity"]["confidence"] {
@@ -236,6 +255,8 @@ function confidenceOf(input: ModelInput, outcome: ReportJson["maturity"]["outcom
   const sampled = input.components.filter((c) => c.notAssessedReason?.startsWith("outside the "));
   if (sampled.length) medium.push(`${sampled.length} supported ${sampled.length === 1 ? "component was" : "components were"} left out to keep the audit short`);
   if (outcome === "proven" && input.rollup.couldBe !== null) medium.push("a check that decides the next level couldn't run");
+  if (outcome === "proven") medium.push(...decidingCommandCaps(input));
+  if (outcome === "proven" && vm && audit.evidence.some((e) => e.where === "disposable_vm" && e.result !== "not_run")) medium.push("Level 1 was proved on a disposable VM as provisioned, with its preinstalled tools, rather than in a clean container from a pinned image");
   const level = low.length ? "low" : medium.length ? "medium" : "high";
   return { level, reasons: [...low, ...medium].length ? [...low, ...medium] : ["every check that decides the level ran"] };
 }
@@ -1310,7 +1331,7 @@ function assumptionsOf(input: ModelInput): ReportJson["assumptions"] {
     ...input.components.map((c) => ({ id: c.id, path: c.path, manifest: c.manifest, assessed: c.assessed, note: c.assessed ? null : (c.notAssessedReason ?? "not assessed") })),
     ...(audit.profile?.satellites ?? []).map((s) => ({ id: s.path.split("/").pop()!, path: s.path, manifest: s.manifest, assessed: false, note: `not a component: ${s.reason}` })),
   ];
-  const commands = audit.contract.filter((k) => k.kind !== "doctor" && !k.fallbackFor).map((k) => ({ component: k.component, kind: k.kind, command: k.command, cwd: k.cwd, source: k.source, reason: k.reason }));
+  const commands = audit.contract.filter((k) => k.kind !== "doctor" && !k.fallbackFor).map((k) => ({ component: k.component, kind: k.kind, command: k.command, cwd: k.cwd, source: k.source, reason: k.reason, ...(k.tier ? { tier: k.tier } : {}), ...(k.confidence ? { confidence: k.confidence } : {}) }));
   const kind = audit.tier === "read-only" || audit.environment.notRun ? "none" : audit.environment.containerRuntime ? "container" : audit.evidence.some((e) => e.where === "disposable_vm") ? "disposable_vm" : audit.evidence.some((e) => e.where === "fresh_copy") ? "fresh_copy" : "none";
   const toolchains = audit.evidence
     .filter((e) => e.kind === "doctor" && e.result === "pass" && e.outputTail)
@@ -1407,7 +1428,7 @@ function componentCaps(input: ModelInput, id: string): ComponentLevel["capReason
   const conds = l.level === 0 ? input.rubric.level1 : input.rubric.level2;
   return conds.flatMap((c) => {
     const s = input.states.get(id)?.[c];
-    return s && s.state !== "met" ? [{ component: id, condition: c, label: condLabel(input.rubric, c), state: s.state, reason: s.reason, cite: citeOf(c) }] : [];
+    return s && s.state !== "met" ? [{ component: id, condition: c, label: condLabel(input.rubric, c), state: s.state, reason: s.reason, cite: citeOf(c), ...(s.grounds ? { grounds: s.grounds } : {}) }] : [];
   });
 }
 

@@ -22,6 +22,8 @@ export interface SecretHit {
   // itself is never kept.
   name?: string;
   length?: number;
+  // For a URL credential: the host is a private or reserved address.
+  privateHost?: boolean;
 }
 
 // How many patterns the scan tries, for the safety condition's statement of what it covered.
@@ -32,11 +34,17 @@ export const SECRET_PATTERN_COUNT = PATTERNS.length + 3;
 // example's `proxy_user:proxy_password@`, is a placeholder too.
 const TEMPLATE_SLOT = /\{[^{}]*\}|%\([\w.]+\)[sdr]|\$\{[^}]*\}|^\$\w+$|<[^>]*>/;
 
-function urlCredential(head: string, password: string, rest: string): boolean {
+// An address no machine outside its own network reaches: RFC 1918, link-local and unique-local.
+const PRIVATE_HOST = /^(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|\[f[cd][0-9a-f:]*\])$/i;
+
+// "real": a literal password for a host on a real domain. "private": the same for a private
+// address, listed for review. null: a placeholder, a template or a local host.
+function urlCredential(head: string, password: string, rest: string): "real" | "private" | null {
   const user = head.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/:$/, "");
   const host = rest.slice(1).replace(/:\d+$/, "");
-  if ([user, password, host].some((s) => TEMPLATE_SLOT.test(s))) return false;
-  return password.length >= 8 && password !== user && !URL_PLACEHOLDER.test(password) && !PLACEHOLDER.test(password) && !describesItself(password) && !LOCAL_HOST.test(host);
+  if ([user, password, host].some((s) => TEMPLATE_SLOT.test(s))) return null;
+  if (!(password.length >= 8 && password !== user && !URL_PLACEHOLDER.test(password) && !PLACEHOLDER.test(password) && !describesItself(password) && !LOCAL_HOST.test(host))) return null;
+  return PRIVATE_HOST.test(host) ? "private" : "real";
 }
 
 export function scanText(text: string): SecretHit[] {
@@ -68,8 +76,9 @@ export function scanText(text: string): SecretHit[] {
     else if (env && envSecret(env[2], value)) generic(env[2], value, false);
     URL_CREDENTIAL.lastIndex = 0;
     while ((m = URL_CREDENTIAL.exec(line))) {
-      if (urlCredential(m[1], m[2], m[3])) {
-        hits.push({ type: "Connection string with a password", class: "url_credential", line: i + 1 });
+      const found = urlCredential(m[1], m[2], m[3]);
+      if (found) {
+        hits.push({ type: "Connection string with a password", class: "url_credential", line: i + 1, ...(found === "private" ? { privateHost: true } : {}) });
         break;
       }
     }
@@ -104,7 +113,7 @@ export interface SecretFinding {
   review?: boolean;
   // For a generic assignment: the name the value is assigned to.
   name?: string;
-  rule: "secret" | "secret-not-shipped" | "secret-example" | "secret-no-key" | "secret-generic";
+  rule: "secret" | "secret-not-shipped" | "secret-example" | "secret-no-key" | "secret-generic" | "secret-private-host";
   detail: string;
 }
 
@@ -128,6 +137,7 @@ export function secretFindings(file: string, text: string, notShipped: string | 
     const base = { class: hit.class, type: hit.type, file, line: hit.line, masked, tracked: true as const, notShipped, ...(hit.name ? { name: hit.name } : {}) };
     if (notShipped) return { ...base, blocking: false, rule: "secret-not-shipped" as const, detail: `${hit.type} in a ${notShipped} file, listed for review` };
     if (hit.example || DOCUMENTED_EXAMPLES.test(line)) return { ...base, blocking: false, rule: "secret-example" as const, detail: `${hit.type}: a documented example value, listed for review` };
+    if (hit.privateHost) return { ...base, blocking: false, rule: "secret-private-host" as const, detail: `${hit.type} for a private address, listed for review` };
     if (hit.class === "private_key" && !pemHasKey(lines, hit.line - 1)) return { ...base, blocking: false, rule: "secret-no-key" as const, detail: "a private key header with no key after it, listed for review" };
     if (blockingClasses && !blockingClasses.includes(hit.class)) {
       if (reviewClasses?.includes(hit.class) && appCode(file)) return { ...base, blocking: false, review: true, rule: "secret-generic" as const, detail: `${masked}: a value assigned to a name that sounds secret, with no provider's token shape, in shipped code; it needs review: fix or waive it` };

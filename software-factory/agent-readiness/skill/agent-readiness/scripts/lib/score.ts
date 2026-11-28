@@ -1,19 +1,32 @@
-import { attributes } from "./attribute.ts";
+import { attributes, attributionOf } from "./attribute.ts";
 import { currentEvidence } from "./evidence.ts";
 import type { Rubric } from "./rubric.ts";
 import { provingPlace } from "./rubric.ts";
 import { agentFacing } from "./profile.ts";
 import { SECRET_PATTERN_COUNT } from "./secrets.ts";
-import type { Audit, CondId, CondState, Evidence } from "./types.ts";
+import type { Audit, CondId, CondState, Evidence, Ground } from "./types.ts";
 import { UNDETERMINED, belowProof, blockedBy, countVerdicts, judge } from "./verdict.ts";
 
 export { UNDETERMINED, blockedBy, hostToolMissing } from "./verdict.ts";
 
-export interface CondDetail {
-  state: CondState;
-  reason: string;
-  evidence: string[];
+export type Grounds = [Ground, ...Ground[]];
+
+// A condition the repo fails carries what that rests on: only the cases below can say "not met".
+export type CondDetail =
+  | { state: "not_met"; reason: string; evidence: string[]; grounds: Grounds }
+  | { state: Exclude<CondState, "not_met">; reason: string; evidence: string[]; grounds?: undefined };
+
+// The grounds a repo fault rests on: its attribution's, or, for a rubric before grounds, the run
+// itself as that rubric counted it.
+export function groundsOf(ev: Evidence, rubric: Rubric): Grounds {
+  const own = attributionOf(ev)?.grounds;
+  if (own?.length) return own.map((g) => ({ ...g, evidence: g.evidence ?? [ev.id] })) as Grounds;
+  const place = ev.where === "container" || ev.where === "disposable_vm" ? ev.where : "host";
+  return [{ kind: "faithful_run", place, toolchain: attributes(rubric) ? "not recorded" : `not checked under rubric ${rubric.version}`, command: "unknown", signature: ev.summary, evidence: [ev.id] }];
 }
+
+const staticGround = (at: string, rule: string): Grounds => [{ kind: "static_fact", at, rule }];
+const findingGround = (f: { file: string; line?: number; rule?: string; kind: string }): Ground => ({ kind: "static_fact", at: `${f.file}${f.line ? `:${f.line}` : ""}`, rule: f.rule ?? f.kind });
 
 export type CompStates = Record<CondId, CondDetail>;
 
@@ -48,7 +61,7 @@ function allPass(parts: CondDetail[], metReason: string, alwaysMetReason = false
   const unknown = parts.filter((p) => p.state === "unknown");
   const blocked = parts.filter((p) => p.state === "blocked");
   const ids = parts.flatMap((p) => p.evidence);
-  if (failed.length > 0) return { state: "not_met", reason: failed.map((p) => p.reason).join("; "), evidence: ids };
+  if (failed.length > 0) return { state: "not_met", reason: failed.map((p) => p.reason).join("; "), evidence: ids, grounds: failed.flatMap((p) => p.grounds ?? []) as Grounds };
   if (blocked.length > 0 && unknown.length === 0) return { state: "blocked", reason: blocked[0].reason, evidence: ids };
   if (unknown.length > 0 || blocked.length > 0) return { state: "unknown", reason: [...unknown, ...blocked].map((p) => p.reason).join("; "), evidence: ids };
   const unmeasured = parts.filter((p) => p.state === "not_measured");
@@ -96,7 +109,7 @@ function fromEvidence(rubric: Rubric, ev: Evidence | undefined, check: string, m
     case "not_run":
       return { state: "unknown", reason: j.reason, evidence: [ev.id] };
     case "repo_fault":
-      return { state: "not_met", reason: j.reason, evidence: [ev.id] };
+      return { state: "not_met", reason: j.reason, evidence: [ev.id], grounds: groundsOf(ev, rubric) };
     case "pass":
       break;
     default: {
@@ -104,6 +117,8 @@ function fromEvidence(rubric: Rubric, ev: Evidence | undefined, check: string, m
       throw new Error(`unknown verdict ${String(never)}`);
     }
   }
+  // From 2026-12-beta a test command that ran no test proves nothing.
+  if (attributes(rubric) && ev.kind === "test" && ev.tests !== undefined && ev.tests !== "unread" && ev.tests.total === 0) return { state: "unknown", reason: `${UNDETERMINED}the test command ran no tests`, evidence: [ev.id] };
   if (belowProof(rubric, ev, check)) {
     if (needsContainer(rubric, check) && ev.where === "disposable_vm") return { state: "blocked", reason: "passed on a disposable VM, which this audit's rubric doesn't count as proof; Level 1 needs a clean container", evidence: [ev.id] };
     if (needsContainer(rubric, check)) return { state: "blocked", reason: `passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs ${provingPlace(rubric)}`, evidence: [ev.id] };
@@ -116,10 +131,13 @@ function fromEvidence(rubric: Rubric, ev: Evidence | undefined, check: string, m
 // matches its language's test-file rule; with test files, or uncounted ones, the audit couldn't
 // tell how the tests run.
 function noTestCommand(audit: Audit, rubric: Rubric, componentId: string): CondDetail {
-  const missing: CondDetail = { state: "not_met", reason: "no test command was found", evidence: [] };
+  const missing: CondDetail = { state: "not_met", reason: "no test command was found", evidence: [], grounds: staticGround(componentId, "no test command") };
   if (!attributes(rubric)) return missing;
-  const n = audit.profile?.components.find((c) => c.id === componentId)?.testFiles;
-  if (n === 0) return { ...missing, reason: "no test command was found, and no file matches its language's test-file rule" };
+  const comp = audit.profile?.components.find((c) => c.id === componentId);
+  const n = comp?.testFiles;
+  const signals = comp?.testSignals ?? [];
+  if (n === 0 && !signals.length) return { ...missing, reason: "no test command was found, and no file matches its language's test-file rule" };
+  if (n === 0) return { state: "unknown", reason: `${UNDETERMINED}the audit couldn't tell how its tests run: no file matches its language's test-file rule, but it has ${signals.join(", ")}`, evidence: [] };
   const found = n === undefined ? "the scan didn't count its test files" : `it has ${n} test ${n === 1 ? "file" : "files"}, and the audit found nothing that runs them`;
   return { state: "unknown", reason: `${UNDETERMINED}the audit couldn't tell how its tests run: ${found}`, evidence: [] };
 }
@@ -146,7 +164,7 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   states["clean.install"] = fromEvidence(rubric, install, "bootstrap.cold_replay", "the clean install hasn't run");
   const builds = commandsFor(contract, componentId, "build");
   if (builds.length === 0) {
-    states["clean.build"] = { state: states["clean.install"].state, reason: "no build step; follows the install", evidence: states["clean.install"].evidence };
+    states["clean.build"] = { ...states["clean.install"], reason: "no build step; follows the install" };
   } else {
     states["clean.build"] = allPass(builds.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, true), "bootstrap.cold_replay", "the clean build hasn't run", componentId)), `${builds.length} build commands pass`);
   }
@@ -238,6 +256,13 @@ function pathsGate(rubric: Rubric): boolean {
   return rubric.severities?.instructions === "agent_commands_and_paths";
 }
 
+// A wrong instruction rests on the lookup in the committed tree, or on the replay that ran it.
+function instructionGround(audit: Audit, rubric: Rubric, i: Audit["instructions"][number]): Ground {
+  const ev = i.evidenceId ? audit.evidence.find((e) => e.id === i.evidenceId) : undefined;
+  if (ev && ev.where !== "static" && ev.result === "fail") return groundsOf(ev, rubric)[0];
+  return { kind: "static_fact", at: `${i.source}:${i.line}`, rule: i.rule ?? "instruction" };
+}
+
 // An instruction that ran and failed for a reason the audit can't pin on the repo, as the reason.
 function unprovenInstruction(pending: Audit["instructions"]): string | null {
   const i = pending.find((x) => x.evidenceId && x.reason?.startsWith("not proven"));
@@ -255,7 +280,7 @@ export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" 
   const listedWhere = pathsGate(rubric) ? "the README or contributor guide" : "the README, contributor guide or a path";
   const instructions: CondDetail =
     failed.length > 0
-      ? { state: "not_met", reason: listed.length || gating.length < items.length ? `${failed.length} agent instruction ${noun} wrong` : `${failed.length} of ${items.length} instruction items are wrong`, evidence: insEvidence }
+      ? { state: "not_met", grounds: failed.map((i) => instructionGround(audit, rubric, i)) as Grounds, reason: listed.length || gating.length < items.length ? `${failed.length} agent instruction ${noun} wrong` : `${failed.length} of ${items.length} instruction items are wrong`, evidence: insEvidence }
       : pending.length > 0 && pending.every((i) => i.blocked)
         ? { state: "blocked", reason: `${pending.length} instruction commands couldn't be replayed: ${pending[0].blocked}`, evidence: insEvidence }
         : pending.length > 0
@@ -265,12 +290,12 @@ export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" 
   const held = heldForReview(audit);
   const safety: CondDetail =
     blocking.length > 0
-      ? { state: "not_met", reason: blocking.map((b) => b.detail).join("; "), evidence: [] }
+      ? { state: "not_met", reason: blocking.map((b) => b.detail).join("; "), evidence: [], grounds: blocking.map(findingGround) as Grounds }
       : held.length > 0
-        ? { state: "not_met", reason: `${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive ${held.length === 1 ? "it" : "each"} (${held.slice(0, 3).map((s) => `${s.file}:${s.line}${s.name ? ` ${s.name}` : ""}`).join(", ")}${held.length > 3 ? `, and ${held.length - 3} more` : ""})`, evidence: [] }
+        ? { state: "not_met", reason: `${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive ${held.length === 1 ? "it" : "each"} (${held.slice(0, 3).map((s) => `${s.file}:${s.line}${s.name ? ` ${s.name}` : ""}`).join(", ")}${held.length > 3 ? `, and ${held.length - 3} more` : ""})`, evidence: [], grounds: held.map(findingGround) as Grounds }
         : { state: "met", reason: safetyCoverage(audit), evidence: [] };
   const tc = audit.profile?.toolchain;
-  const toolchain: CondDetail = !tc ? { state: "unknown", reason: "not scanned", evidence: [] } : tc.pinned ? { state: "met", reason: `pinned in ${tc.files.join(", ")}`, evidence: [] } : { state: "not_met", reason: `missing ${tc.missing.join(" and ")}`, evidence: [] };
+  const toolchain: CondDetail = !tc ? { state: "unknown", reason: "not scanned", evidence: [] } : tc.pinned ? { state: "met", reason: `pinned in ${tc.files.join(", ")}`, evidence: [] } : { state: "not_met", reason: `missing ${tc.missing.join(" and ")}`, evidence: [], grounds: staticGround("the toolchain files the scan reads", "toolchain-pin") };
   return { instructions, safety, toolchain };
 }
 
