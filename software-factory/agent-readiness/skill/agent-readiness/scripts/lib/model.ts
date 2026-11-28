@@ -4,20 +4,21 @@ import { currentEvidence } from "./evidence.ts";
 import { explanationsOf, imagesUsed, waiversOf } from "./explain.ts";
 import { list } from "./format.ts";
 import { pinnedRef } from "./images.ts";
-import { LANGUAGE_LABELS } from "./languages/index.ts";
+import { LANGUAGE_LABELS, notCheckedFor } from "./languages/index.ts";
 import type { LevelResult } from "./levels.ts";
 import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import { PREVIEW } from "./preview.ts";
 import { watchFor } from "./roadmap.ts";
 import type { Rubric } from "./rubric.ts";
-import { provingPlace } from "./rubric.ts";
+import { evidenceLabel, provingPlace } from "./rubric.ts";
+import { vmBasis } from "./proofenv.ts";
 import type { CompStates } from "./score.ts";
 import { UNDETERMINED, blockedBy, checkCounts, gatingInstruction } from "./score.ts";
 import { RECORD_WORD, countVerdicts, verdictOf } from "./verdict.ts";
 import { sampledScope } from "./scope.ts";
 import type { ComponentResult } from "./seal.ts";
 import { NOT_SUPPORTED, STACKS, SUPPORTED_DOC } from "./support.ts";
-import type { Asset, Audit, CapReason, CommandKind, CondId, Component, ComponentLevel, Evidence, HistoryLine, Level, LevelStatus, MaskedValue, Narration, OutcomeStats, OutcomesSnapshot, ProofEnvKind, ReportAction, ReportChanges, ReportJson, RevertsSnapshot, Roadmap, RoadmapItem, ScenarioId, SettleBy } from "./types.ts";
+import type { Asset, Audit, CapReason, CommandKind, CondId, Component, ComponentLevel, Evidence, HistoryLine, Level, LevelStatus, MaskedValue, Narration, OutcomeStats, OutcomesSnapshot, Targets, ProofEnvKind, ReportAction, ReportChanges, ReportJson, RevertsSnapshot, Roadmap, RoadmapItem, ScenarioId, SettleBy } from "./types.ts";
 import { fmtShortDate, pct, shellQuote, wordCount } from "./util.ts";
 import { WAIVER_FILE } from "./waivers.ts";
 import { CONFIG_FILE } from "./config.ts";
@@ -208,7 +209,7 @@ function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
 
 function vmEnvironmentNote(audit: Audit): string {
   const pe = audit.environment.proofEnv;
-  const by = pe?.detectedBy?.length ? `, detected by ${pe.detectedBy.join(" and ")}` : "";
+  const by = pe?.detectedBy?.length ? `, ${vmBasis(pe.detectedBy)}` : "";
   const net = pe?.network === "cut" ? "network cut for the tests" : pe?.network === "on" ? "network on for the tests, because the VM couldn't cut it" : "network not switched";
   return `fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime${by}), ${net}${pe?.proves ? "" : "; this audit's rubric doesn't count a disposable VM as proof"}`;
 }
@@ -697,6 +698,17 @@ function coverageLine(input: ModelInput): string {
   return line;
 }
 
+// What Levels 3 and 4 are measured with: whoever runs the audit sets the targets and the filter, so the
+// report states both beside those levels. It names the yardstick only, never a result.
+export function outcomeYardstick(targets: Targets | null, filter: string | null, rubric: Rubric): string {
+  const pct = (x: number) => `${Math.round(x * 100)}%`;
+  const bar = targets
+    ? `the team's targets: a merge rate of at least ${pct(targets.mergeRate)}, a first-time CI pass rate of at least ${pct(targets.firstPass)} and change requests on at most ${pct(targets.maxChangesRequested)} of agent PRs, over at least ${Math.max(rubric.level3.absoluteMinAgentPRs, targets.minAgentPrs)} agent PRs`
+    : "the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them)";
+  const who = filter ? `agent PRs are the ones matched by ${filter}` : "agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`)";
+  return `Levels 3 and 4 are measured against ${bar}; ${who}`;
+}
+
 function describeFilter(f: OutcomesSnapshot["filter"]): string {
   const parts: string[] = [];
   if (f.branchPrefixes.length) parts.push(`head branch starting with ${f.branchPrefixes.join(" or ")}`);
@@ -763,7 +775,9 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
   if (checkId === "safety.execution_boundary") {
     const blocking = audit.safety.filter((s) => s.blocking);
     const listed = audit.safety.filter((s) => !s.blocking);
-    return { result: `${blocking.length ? `failed: ${list(blocking.map((b) => b.detail))}` : "passed"}${listed.length ? `; ${listed.length} ${listed.length === 1 ? "item" : "items"} listed for review` : ""}`, ok: blocking.length === 0 };
+    const unread = notCheckedFor("manifestScripts", (audit.profile?.components ?? []).filter((c) => c.assessed).map((c) => c.language));
+    const scope = unread.length ? `; install hooks and deploy scripts in manifests are not checked for ${list(unread)}` : "";
+    return { result: `${blocking.length ? `failed: ${list(blocking.map((b) => b.detail))}` : "passed"}${listed.length ? `; ${listed.length} ${listed.length === 1 ? "item" : "items"} listed for review` : ""}${scope}`, ok: blocking.length === 0 };
   }
   return { result: "", ok: null };
 }
@@ -1021,6 +1035,7 @@ export function buildReport(raw: ModelInput): ReportJson {
       tier: audit.tier,
       scriptsDigest: audit.skill.scriptsDigest,
       seedPinned: audit.seed.pinned,
+      ...(audit.clockPinned ? { clockPinned: true } : {}),
       sealStatus: input.sealStatus,
       staleCopy: input.staleCopy,
       previous: prevAudits.length ? prevAudits[prevAudits.length - 1].id : null,
@@ -1098,6 +1113,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         level1: `Level 1 needs: ${list(rubric.level1.map((c) => condLabel(rubric, c)))}`,
         level2: `Level 2 needs: ${list(rubric.level2.map((c) => condLabel(rubric, c)))}`,
         scenarios: rubric.scenarios.filter((s) => (audit.scenarios ?? []).some((x) => x.id === s.id)).map((s) => ({ id: s.id, label: s.label, bar: `Level 2 needs: ${list(s.level2.map((c) => condLabel(rubric, c)))}` })),
+        levels3and4: outcomeYardstick(input.roadmap.targets, o ? describeFilter(o.filter) : null, rubric),
       },
       outcomes: o
         ? {
@@ -1127,7 +1143,7 @@ export function buildReport(raw: ModelInput): ReportJson {
           check: e.checkId,
           component: e.component && e.component !== "*" ? e.component : null,
           ran: e.command ?? e.summary,
-          where: e.result === "not_run" ? "not run" : rubric.strengthLabels[e.strength],
+          where: e.result === "not_run" ? "not run" : evidenceLabel(rubric, e),
           result: RECORD_WORD[verdictOf(e, rubric)],
           summary: blocked && e.result === "fail" ? `${e.kind ?? "step"} blocked: ${blocked}` : blocked && !e.summary.includes(blocked) ? `${e.summary}; blocked: ${blocked}` : e.summary,
           durationMs: e.result === "not_run" ? null : (e.durationMs ?? null),
@@ -1188,7 +1204,7 @@ function noticesOf(input: ModelInput): { text: string }[] {
   else if (input.sealStatus.startsWith("Seal not verified: no release manifest")) out.push("This copy of the skill ships no release manifest, so its scripts can't be checked against a release. Install a released copy and rerun the audit.");
   if (input.staleCopy) out.push(`${input.staleCopy} Update the installed skill and rerun the audit.`);
   if (audit.tier === "read-only") out.push("This audit ran at the read-only tier, so it ran no repo command. Rerun it with --tier local-exec to get a level.");
-  else if (!audit.environment.containerRuntime && audit.evidence.some((e) => e.where === "fresh_copy")) out.push("This audit ran without a container runtime, so Level 1 is unproven. Install Docker, or run it in CI, and rerun the audit.");
+  else if (!audit.environment.containerRuntime && audit.evidence.some((e) => e.where === "fresh_copy")) out.push(`This audit ran without a container runtime, so Level 1 is unproven.${audit.environment.machineNote ? ` ${audit.environment.machineNote.replace(/ Record their answer.*$/, "")}` : ""} Install Docker, or run it in CI, and rerun the audit.`);
   if (audit.repo.dirtyTree) out.push("Uncommitted changes weren't audited. Commit them and rerun the audit to include them.");
   return out.map((text) => ({ text }));
 }

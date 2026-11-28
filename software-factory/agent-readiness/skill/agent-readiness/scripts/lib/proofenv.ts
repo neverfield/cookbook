@@ -122,7 +122,7 @@ export function detectDisposableVm(m: MachineProbe = thisMachine(), answer: Disp
   const v = classifyMachine(m);
   if (!v) return null;
   if (v.outcome === "detected") return v.vm;
-  return answer?.answer === "yes" ? { kind: "declared", label: LABELS.declared, signals: [`declared by the user ("${answer.note}")`] } : null;
+  return answer?.answer === "yes" ? { kind: "declared", label: LABELS.declared, signals: [`${DECLARED} ("${answer.note}")`] } : null;
 }
 
 // Checks an answer before `readiness disposable` records it: only on a machine the audit asks about,
@@ -138,6 +138,13 @@ export function disposableAnswer(audit: { id: string; environment: { disposable?
   if (v.outcome === "detected") fail(`No need to ask: the audit detected ${v.vm.label} (${v.vm.signals.join(", ")}).`);
   if (audit.environment.disposable) fail(`${audit.id} already holds the user's answer (${audit.environment.disposable.answer}); the question is asked once per audit.`);
   return { answer, note: clean(words).slice(0, 300), at: nowIso() };
+}
+
+// How the report names why a machine counted as disposable: the signs that fired, or the user's answer.
+export const DECLARED = "declared by the user";
+export function vmBasis(signals: string[] | undefined): string {
+  if (!signals?.length) return "";
+  return signals[0].startsWith(DECLARED) ? signals.join(" and ") : `detected by ${signals.join(" and ")}`;
 }
 
 // The line a Linux run with no container runtime logs when it can't tell whether the machine is

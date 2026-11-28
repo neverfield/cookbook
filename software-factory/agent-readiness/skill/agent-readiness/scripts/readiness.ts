@@ -516,7 +516,7 @@ function cmdVerify(a: Args): void {
   const r = verifySeal(p, audit.id, { releaseRepo: opt(a, "release-repo"), releaseRef: opt(a, "release-ref"), tierExternal: opt(a, "tier") === "external-systems" || audit.tier === "external-systems", allowUnkeyed: Boolean(a.flags["allow-unkeyed"]) });
   for (const l of r.lines) log(l);
   if (!r.ok) fail("Seal verification failed.", 2);
-  if (!r.production && !a.flags["allow-eval"]) fail(`This is an eval audit (${audit.seed.pinned ? "pinned seed" : "outcomes from a recorded PR file"}), not a production result. Pass --allow-eval to accept it.`, 3);
+  if (!r.production && !a.flags["allow-eval"]) fail(`This is an eval audit (${audit.seed.pinned ? "pinned seed" : audit.clockPinned ? "clock set by SA_READINESS_NOW" : "outcomes from a recorded PR file"}), not a production result. Pass --allow-eval to accept it.`, 3);
 }
 
 async function cmdRecheck(a: Args): Promise<void> {

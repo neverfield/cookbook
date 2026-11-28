@@ -601,6 +601,8 @@ export interface ReportJson {
     tier: Tier;
     scriptsDigest: string;
     seedPinned: boolean;
+    // SA_READINESS_NOW set the audit's clock: an eval run, like a pinned seed.
+    clockPinned?: boolean;
     sealStatus: string;
     staleCopy: string | null;
     previous: string | null;
@@ -796,7 +798,9 @@ export interface ReportDetails {
   steps: { itemId: string; title: string; steps: { title: string; detail: string }[] }[];
   checks: { id: string; name: string; why: string; sources: { claim: string; caveat: string; url: string }[]; result: string; ok: boolean | null; counts: { passed: number; failed: number; blocked?: number; undetermined?: number; notRun: number; skipped?: number }; evidence: string[] }[];
   notAssessed: string[];
-  levelRules: { level1: string; level2: string; scenarios: { id: ScenarioId; label: string; bar: string }[] };
+  // levels3and4: the yardstick Levels 3 and 4 are measured with in this audit: the team's targets
+  // and the filter that decides which PRs are agents', so a reader sees what any Level 3 or 4 rests on.
+  levelRules: { level1: string; level2: string; scenarios: { id: ScenarioId; label: string; bar: string }[]; levels3and4?: string };
   outcomes: {
     window: string;
     filter: string;
