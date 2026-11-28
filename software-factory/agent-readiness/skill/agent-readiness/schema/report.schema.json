@@ -62,7 +62,7 @@
           "items": {
             "type": "object",
             "required": ["component", "condition", "label", "state", "reason"],
-            "properties": { "state": { "enum": ["not_met", "unknown", "blocked", "not_measured"] } }
+            "properties": { "state": { "enum": ["not_met", "unknown", "blocked", "not_measured"] }, "cite": { "$ref": "#/$defs/cite" } }
           }
         }
       }
@@ -244,7 +244,8 @@
           "ran": { "type": "string", "minLength": 1 },
           "where": { "type": "string", "minLength": 1 },
           "happened": { "type": "string", "minLength": 1 },
-          "rule": { "type": "string", "minLength": 1 }
+          "rule": { "type": "string", "minLength": 1 },
+          "cite": { "$ref": "#/$defs/cite" }
         }
       }
     },
@@ -256,6 +257,7 @@
   },
   "$defs": {
     "level": { "type": "integer", "minimum": 0, "maximum": 4 },
+    "cite": { "anyOf": [{ "type": "string", "pattern": "^AR-01@[0-9.]+ Q[0-9]+$" }, { "type": "null" }] },
     "levelStatus": { "enum": ["proven", "unproven", "undetermined", "not_assessed"] },
     "settleBy": { "type": "object", "required": ["kind", "text"], "properties": { "kind": { "enum": ["rerun", "add_command", "fix_map", "declare_env"] }, "text": { "type": "string", "minLength": 1 } } },
     "activity": { "enum": ["first_pr", "bug_fixes", "features", "repo_wide"] },

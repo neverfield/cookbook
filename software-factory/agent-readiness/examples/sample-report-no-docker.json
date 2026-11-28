@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "fd2efe92f57be23f9280baf0bb61d077f787fa6cd4af9632574a98aa707723aa",
+    "scriptsDigest": "6929321bf2421af55ee33e5ba5d793274ab544f4bf6ee9a8b580d25c64e22695",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -129,21 +129,24 @@
         "condition": "clean.install",
         "label": "installs in a clean environment",
         "state": "blocked",
-        "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect"
+        "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
+        "cite": "AR-01@0.5 Q1"
       },
       {
         "component": "healthy-node",
         "condition": "clean.build",
         "label": "builds in a clean environment",
         "state": "blocked",
-        "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect"
+        "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
+        "cite": "AR-01@0.5 Q1"
       },
       {
         "component": "healthy-node",
         "condition": "clean.test",
         "label": "passes every test in a clean environment",
         "state": "blocked",
-        "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect"
+        "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
+        "cite": "AR-01@0.5 Q1"
       }
     ],
     "unproven": true,
@@ -187,21 +190,24 @@
             "condition": "clean.install",
             "label": "installs in a clean environment",
             "state": "blocked",
-            "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect"
+            "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
+            "cite": "AR-01@0.5 Q1"
           },
           {
             "component": "healthy-node",
             "condition": "clean.build",
             "label": "builds in a clean environment",
             "state": "blocked",
-            "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect"
+            "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
+            "cite": "AR-01@0.5 Q1"
           },
           {
             "component": "healthy-node",
             "condition": "clean.test",
             "label": "passes every test in a clean environment",
             "state": "blocked",
-            "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect"
+            "reason": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
+            "cite": "AR-01@0.5 Q1"
           }
         ],
         "scenarios": []
@@ -623,7 +629,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "fd2efe92f57b"
+        "value": "6929321bf242"
       },
       {
         "label": "Planted faults",
@@ -667,7 +673,8 @@
       "ran": "`npm ci` (blocked)",
       "where": "not run",
       "happened": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
-      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -676,7 +683,8 @@
       "ran": "`npm run build` (blocked)",
       "where": "not run",
       "happened": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
-      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -685,7 +693,8 @@
       "ran": "`npm run test` (blocked)",
       "where": "not run",
       "happened": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
-      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -694,7 +703,8 @@
       "ran": "`npm run lint` (blocked), `npm run build` (blocked) and `npm run test` (blocked)",
       "where": "not run",
       "happened": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
-      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Blocked means a limit of this machine kept it from running; that never counts against the repo. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone."
+      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Blocked means a limit of this machine kept it from running; that never counts against the repo. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "condition",
@@ -703,7 +713,8 @@
       "ran": "tests must pass before faults can be planted",
       "where": "not run",
       "happened": "not checked: the clean test run was blocked on this machine",
-      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q3"
     },
     {
       "kind": "condition",
@@ -712,7 +723,8 @@
       "ran": "nothing ran for it",
       "where": "read from the audited commit's files, nothing ran",
       "happened": "3 instruction commands couldn't be replayed: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container",
-      "rule": "Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q4"
     },
     {
       "kind": "condition",
@@ -721,7 +733,8 @@
       "ran": "nothing ran for it",
       "where": "read from the audited commit's files, nothing ran",
       "happened": "no blocking safety findings from 12 secret patterns over 8 files",
-      "rule": "Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q5"
     },
     {
       "kind": "condition",
@@ -730,7 +743,8 @@
       "ran": "nothing ran for it",
       "where": "read from the audited commit's files, nothing ran",
       "happened": "pinned in .nvmrc",
-      "rule": "Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -739,7 +753,8 @@
       "ran": "the frozen install couldn't run on this machine",
       "where": "not run",
       "happened": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
-      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "instruction",
