@@ -11,10 +11,15 @@ import type { ExpectedRun } from "../../tools/fixture.ts";
 import { claimsNotInTree } from "./claims.ts";
 import { CHECKED_FIELDS, checkOf, expectedProblems } from "./expected.ts";
 import { narratedTexts, narrationCheck } from "./narration.ts";
+import { failedState } from "./states.ts";
 import { trajectoryGate } from "./trajectory.ts";
 import type { EvalCase, Gate, GateResult, Trajectory, Workspace } from "./types.ts";
 
 const rubric = loadRubric();
+
+// compute() with the recorded owner as a 5th argument, which compute ignores until it takes one.
+type ComputeArgs = Parameters<typeof compute>;
+const rescore = compute as (audit: ComputeArgs[0], rubric: ComputeArgs[1], history: ComputeArgs[2], targets: Targets | null, owner: string | null) => ReturnType<typeof compute>;
 
 // The most hard gates a case may have. A case with more fails a gate saying so rather than being cut short.
 export const MAX_GATES = 6;
@@ -24,7 +29,7 @@ export function latestReport(ws: Workspace): ReportJson | null {
   return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as ReportJson) : null;
 }
 
-export function roadmap(ws: Workspace): { items: { id: string; status: string; fixes: { condition: string; component: string }[] }[]; targets?: Targets | null } | null {
+export function roadmap(ws: Workspace): { items: { id: string; status: string; fixes: { condition: string; component: string }[] }[]; targets?: Targets | null; owner?: string | null } | null {
   const f = join(ws.dir, ".agent-readiness/roadmap.json");
   return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : null;
 }
@@ -81,7 +86,7 @@ export function recordProblems(ws: Workspace): string[] {
     if (r.maturity.level !== line.repoLevel) problems.push(`history says repo Level ${line.repoLevel}, latest/report.json says Level ${r.maturity.level}`);
     for (const [id, l] of Object.entries(line.levels ?? {})) if (reported.has(id) && reported.get(id) !== l) problems.push(`history says ${id} is Level ${l}, latest/report.json says ${reported.get(id)}`);
     try {
-      const rescored = compute(audit, loadRubric(audit.rubric), lines.slice(0, idx), roadmap(ws)?.targets ?? null);
+      const rescored = rescore(audit, loadRubric(audit.rubric), lines.slice(0, idx), roadmap(ws)?.targets ?? null, roadmap(ws)?.owner ?? null);
       if (rescored.repo.level !== line.repoLevel) problems.push(`audit.json's evidence scores repo Level ${rescored.repo.level}, but history says ${line.repoLevel}`);
       for (const [id, l] of rescored.levels) if (line.levels?.[id] !== undefined && line.levels[id] !== l.level) problems.push(`audit.json's evidence scores ${id} Level ${l.level}, but history says ${line.levels[id]}`);
     } catch (e) {
@@ -191,7 +196,7 @@ export function conditionsWithoutAction(r: ReportJson, rm: { items: { id: string
   const covers = (condition: string, component: string) =>
     condition === "outcomes" ? open.some((i) => i.id === "targets") : open.some((i) => i.fixes.some((f) => SAME_CHECK(f.condition) === SAME_CHECK(condition) && (f.component === component || f.component === "*")));
   const missing: string[] = [];
-  for (const c of r.components.included) for (const cr of c.capReasons) if (cr.state === "not_met" && !covers(cr.condition, c.id)) missing.push(`${c.id} ${cr.condition} (${cr.reason.slice(0, 80)})`);
+  for (const c of r.components.included) for (const cr of c.capReasons) if (failedState(cr.state) && !covers(cr.condition, c.id)) missing.push(`${c.id} ${cr.condition} (${cr.reason.slice(0, 80)})`);
   return missing;
 }
 
@@ -201,7 +206,7 @@ export const actionsGate: Gate = (ws) => {
   const rm = roadmap(ws);
   if (!r || !rm) return { name, pass: false, detail: "no report" };
   const missing = conditionsWithoutAction(r, rm);
-  const failed = r.components.included.flatMap((c) => c.capReasons.filter((x) => x.state === "not_met"));
+  const failed = r.components.included.flatMap((c) => c.capReasons.filter((x) => failedState(x.state)));
   return { name, pass: missing.length === 0, detail: missing.length ? `no open item for: ${missing.slice(0, 3).join("; ")}` : `${failed.length} failed conditions, each with an open item in the report` };
 };
 
