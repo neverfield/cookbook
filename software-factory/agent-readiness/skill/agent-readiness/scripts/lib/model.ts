@@ -1186,7 +1186,7 @@ const WAIVABLE_CHECK: Partial<Record<CondId, string>> = { instructions: "context
 function waiverStep(check: string): { title: string; detail: string } {
   return {
     title: "Waive a finding that is a false positive",
-    detail: `If a finding is wrong, don't change the repo to satisfy it: commit an entry to ${WAIVER_FILE} with "check": "${check}", "match" (the file, file:line, or file#name for a value assigned to that name), "reason" (why it is a false positive) and "by" (who reviewed it). The next audit reads the file from its commit and lists each waiver in part 5. A waiver can't cover a Level 1 check.`,
+    detail: `If a finding is wrong, don't change the repo to satisfy it: commit an entry to ${WAIVER_FILE} with "check": "${check}", "match" (${check === "safety.execution_boundary" ? "the file, file:line, or file#name for a value assigned to that name" : "the file or file:line"}), "reason" (why it is a false positive) and "by" (who reviewed it). The next audit reads the file from its commit and lists each waiver in part 5. A waiver can't cover a Level 1 check.`,
   };
 }
 
