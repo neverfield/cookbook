@@ -26,8 +26,11 @@ export function workflowMismatch(name: string, text: string, tag: string): strin
 
 function main(): void {
   const pkg = readJson<{ version?: string }>(join(SKILL, "..", "..", "package.json"));
-  const version = process.argv[2] ?? pkg.version ?? "0.1.0";
-  const manifest = { version, tag: `agent-readiness-v${version}`, scriptsDigest: skillDigest() };
+  const args = process.argv.slice(2);
+  const version = args.find((a) => !a.startsWith("--")) ?? pkg.version ?? "0.1.0";
+  // A manifest names a release candidate until the release step writes it with --release, in the
+  // commit the tag is made on, so no copy says it matches a release that doesn't exist.
+  const manifest = { version, tag: `agent-readiness-v${version}`, scriptsDigest: skillDigest(), ...(args.includes("--release") ? {} : { candidate: true }) };
   const root = join(SKILL, "..", "..");
   const workflows = PINNED_WORKFLOWS.map((n) => workflowMismatch(n, readFileSync(join(root, "support", "examples", "github-workflows", n), "utf8"), manifest.tag));
   const mismatch = quickstartMismatch(readFileSync(join(root, "README.md"), "utf8"), manifest.tag) ?? workflows.find((m) => m !== null);
@@ -36,7 +39,7 @@ function main(): void {
     process.exit(1);
   }
   writeJson(join(SKILL, "RELEASE.json"), manifest);
-  process.stdout.write(`RELEASE.json: ${manifest.tag} ${manifest.scriptsDigest}\n`);
+  process.stdout.write(`RELEASE.json: ${manifest.tag}${"candidate" in manifest ? " (release candidate)" : ""} ${manifest.scriptsDigest}\n`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();

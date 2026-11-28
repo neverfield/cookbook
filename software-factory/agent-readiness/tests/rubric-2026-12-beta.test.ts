@@ -82,7 +82,7 @@ describe("rubric 2026-12-beta", () => {
     assert.deepEqual([next.components.unowned, next.components.satelliteHintShare, beta.components.unowned, beta.components.satelliteHintShare], ["counted", 0.5, undefined, undefined]);
     assert.deepEqual([next.attribution, beta.attribution], [{ level0: "attributed", reruns: ["network", "tool"] }, undefined]);
     assert.deepEqual([next.part1.maxHeadlineWords, next.part1.maxGapWords, next.part1.levelNames, beta.part1.maxGapWords], [40, undefined, undefined, 22]);
-    assert.deepEqual(["clean.install", "clean.build", "clean.test"].map((c) => next.conditions[c as keyof typeof next.conditions].label), ["installs from the lockfile in a clean environment", "builds in a clean environment", "passes every test in a clean environment"]);
+    assert.deepEqual(["clean.install", "clean.build", "clean.test"].map((c) => next.conditions[c as keyof typeof next.conditions].label), ["installs in a clean environment", "builds in a clean environment", "passes every test in a clean environment"]);
   });
 
   // Production-readiness review B6: the printed bar has to be the rule the estimate applies, and the

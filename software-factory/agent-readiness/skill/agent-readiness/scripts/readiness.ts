@@ -33,7 +33,8 @@ import type { Audit, CommandKind, CondId, Level, Narration, Result, Roadmap, Sca
 import { addDays, exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, writeJson } from "./lib/util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
 import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
-import { commitReader, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
+import { assertDraft, commitReader, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
+import { disposableAnswer } from "./lib/proofenv.ts";
 
 const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "help"]);
 
@@ -715,6 +716,17 @@ function cmdSession(a: Args): void {
   else log(l.valid ? `Session ${l.session!.id} open until ${l.session!.expiresAt}${l.session!.auditId ? `, draft ${l.session!.auditId}` : ", no draft yet"}${l.session!.grant ? "; the user's yes to host mode is recorded" : ""}.` : `No session: ${l.why}.`);
 }
 
+// The user's answer to whether this machine is disposable, asked once per audit when the audit
+// can't tell. Written into the draft, so a hand edit is refused at the next step and the seal keeps it.
+function cmdDisposable(a: Args): void {
+  const { audit, paths: p } = loadDraft(repoOf(a));
+  assertDraft(audit);
+  const answer = opt(a, "answer");
+  audit.environment.disposable = disposableAnswer(audit, answer, opt(a, "note") ?? "", redact);
+  saveDraft(p, audit);
+  log(answer === "yes" ? "Recorded the user's yes: this machine is disposable, declared by the user. Host mode here can prove Level 1, and the report says it was declared." : "Recorded the user's no: host mode here stays unproven.");
+}
+
 function cmdAllowHost(a: Args): void {
   const repo = repoOf(a);
   const note = opt(a, "note");
@@ -807,6 +819,7 @@ After an audit
   validate <file> [--kind audit|report|roadmap]
   session [start|end|status]          open the audit's session at preflight, before init; the seal ends it
   allow-host --note "..."             record the user's yes to running repo commands on this machine, for this session
+  disposable --answer yes|no --note "..."  record the user's answer when the audit asks whether this machine is disposable
   guard [install|uninstall|status]    opt-in shell hook that, during a session, refuses the repo's own commands on this machine until the user says yes
   cleanup [--images]                  remove abandoned drafts, temp trees and containers earlier audits left; --images also the built environment images
 `;
@@ -878,6 +891,7 @@ async function main(): Promise<void> {
     session: cmdSession,
     cleanup: cmdCleanup,
     "allow-host": cmdAllowHost,
+    disposable: cmdDisposable,
     version: cmdVersion,
     validate: cmdValidate,
     audit: cmdAudit,

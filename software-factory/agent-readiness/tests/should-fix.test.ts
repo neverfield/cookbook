@@ -14,7 +14,7 @@ import { reproOf } from "../skill/agent-readiness/scripts/lib/model.ts";
 import type { Executor, Executors } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { checkExecutors, declaredBuildFailure, hostExecutor, mountHint, mountUnseen, openWithMountRetry, replay } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { VmDetection } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
-import { vmNotDetectedNote } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
+import { unclearMachineNote } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
 import { loadDraft, saveDraft } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { DOTNET_INSTALL_SCRIPT, dotnet } from "../skill/agent-readiness/scripts/lib/languages/dotnet.ts";
 import { redact } from "../skill/agent-readiness/scripts/lib/redact.ts";
@@ -335,16 +335,16 @@ describe("S10: proof on a cloud VM says what it proves, and a missing signal sho
     assert.match(sealed.safety.find((s) => s.kind === "host_mode")!.detail, /and the secrets injected into it\. A pass there proves the VM as provisioned, including its preinstalled tools and running services/);
   });
 
-  test("a Linux machine with neither signal logs one line; a VM sign, another OS or detection off logs none", () => {
-    assert.match(vmNotDetectedNote({}, "linux", () => false) ?? "", /neither sign of a Cursor Cloud Agent VM \(\/exec-daemon and CLOUD_AGENT_\* variables\)/);
-    assert.equal(vmNotDetectedNote({}, "linux", (f) => f === "/exec-daemon"), null);
-    assert.equal(vmNotDetectedNote({ CLOUD_AGENT_SOMETHING_NEW: "1" }, "linux", () => false), null, "a renamed variable still counts as a sign, so the line doesn't cry wolf");
-    assert.equal(vmNotDetectedNote({}, "darwin", () => false), null);
-    assert.equal(vmNotDetectedNote({ SA_READINESS_VM_DETECT: "off" }, "linux", () => false), null);
+  test("a Linux machine the audit can't classify logs the question; a detected machine, another OS or detection off logs none", () => {
+    const probe = (env: NodeJS.ProcessEnv, platform = "linux", daemon = false) => ({ env, platform, isFile: (f: string) => daemon && f.startsWith("/exec-daemon/"), isSocket: () => false, read: () => "" });
+    assert.match(unclearMachineNote(probe({})) ?? "", /can't tell whether this machine is disposable\. Ask the user once/);
+    assert.equal(unclearMachineNote(probe({}, "linux", true)), null, "a sign is enough, so there is nothing to ask");
+    assert.equal(unclearMachineNote(probe({}, "darwin")), null);
+    assert.equal(unclearMachineNote(probe({ SA_READINESS_VM_DETECT: "off" })), null);
   });
 
   test("SKILL.md rule 2 names the injected secrets in the consent question", () => {
-    assert.match(readFileSync(join(SKILL_ROOT, "SKILL.md"), "utf8"), /A disposable cloud VM the audit detects is still this machine: ask the same way, and say the commands can also read the secrets injected into the VM\./);
+    assert.match(readFileSync(join(SKILL_ROOT, "SKILL.md"), "utf8"), /A disposable machine the audit detects is still this machine: ask the same way, and say the commands can also read the secrets injected into it\./);
   });
 });
 

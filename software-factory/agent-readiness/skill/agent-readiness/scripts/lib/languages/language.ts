@@ -16,13 +16,15 @@ export interface InstallPlan {
   command: string;
   reason: string;
   // The install can't change what the committed files pin: `npm ci`, `cargo fetch --locked`. An
-  // install that isn't frozen still decides Level 1, and fails the lockfile condition of Level 2.
+  // install that isn't frozen still decides Level 1, and fails the lockfile condition, which gates
+  // only the Repo-wide changes scenario's Level 2.
   frozen: boolean;
 }
 
 // One package ecosystem: what counts as a reproducible install for it. Level 1's clean install is
-// `install` passing in a clean container. Level 2's lockfile condition is `unpinned` returning null,
-// a frozen install, and every file in `lockfiles` unchanged after the install.
+// `install` passing in a clean environment. The lockfile condition, which gates only the Repo-wide
+// changes scenario's Level 2, is `unpinned` returning null, a frozen install, and every file in
+// `lockfiles` unchanged after the install.
 export interface Ecosystem {
   id: PackageManager;
   label: string;

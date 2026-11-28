@@ -412,6 +412,9 @@ export interface Audit {
   rubric: string;
   skill: AuditSkillInfo;
   seed: { value: string; pinned: boolean };
+  // SA_READINESS_NOW set the clock for a step of this audit, which a shifted window could use to
+  // supply Level 4's second window, so it is an eval run, never a production result.
+  clockPinned?: boolean;
   // tools: what the audit added to its own image for the frozen install, such as bun@1.2.19, and whether it could.
   environment: {
     containerRuntime: string | null;
@@ -431,6 +434,11 @@ export interface Audit {
     hostMode?: boolean;
     // The user's yes to that, as `readiness allow-host --note` recorded it; null when none was.
     hostConsent?: { note: string; at: string } | null;
+    // The user's answer to "is this machine disposable?", asked once on a Linux machine the audit
+    // couldn't classify, and recorded only by `readiness disposable` (proofenv.ts detectDisposableVm).
+    disposable?: { answer: "yes" | "no"; note: string; at: string };
+    // Why host mode here wasn't a disposable machine: the question nobody answered, or the user's no.
+    machineNote?: string;
     // Where the replay's results were proved, and the canary that checked that environment first.
     proofEnv?: ProofEnv;
     // Why no repo command ran: no container runtime, or a container that didn't start, and host mode not allowed.
@@ -568,6 +576,8 @@ export interface HistoryLine {
   active: string[];
   outcomes?: { window: string; agent: OutcomeStats; control: OutcomeStats; byComponent: Record<string, OutcomeStats>; source?: "gh" | "file" } | null;
   seedPinned: boolean;
+  // SA_READINESS_NOW set the audit's clock: an eval run, like a pinned seed.
+  clockPinned?: boolean;
 }
 
 export interface RateValue {
