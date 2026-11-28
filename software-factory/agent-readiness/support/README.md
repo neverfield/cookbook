@@ -66,3 +66,13 @@ A trial's other fields:
 Each audit prints a line as soon as it is checked (`trial <id> (<key>, <minutes> min): ...`), so a red shard shows its cause before the job ends.
 
 CI (`.github/workflows/agent-readiness.yml` at the cookbook root) runs `npm run check`, and `npm run trials` in four shards on separate runners, with Docker, and `tools/no-skips.sh` fails the run when any test or trial is skipped. `npm test` runs on three runners, one `--test-shard` each (`SA_TEST_SHARD=2/3 npm test` runs one locally); `tools/test-shards.ts` then checks, from each shard's per-file counts (`tools/shard-reporter.ts`), that every test file in `tests/` ran in exactly one shard.
+
+### Evidence replay
+
+A pull request's trials replay what the base branch recorded, through the pull request's own scoring, levels and report code (`trials/evidence.ts`, `trials/evidence-hook.ts`). Only the trial runner can do this: it loads the hook with `--import`, and the shipped CLI has no flag, variable or path that reads a recording.
+
+- `SA_TRIALS_EVIDENCE=record` (CI sets it on a push to a base branch, and refuses it on any other run) runs every trial live and records each container call the audit makes, with its raw result, plus the audit's reads of its copy of the repo after a container ran there. Each recording is replayed at once with the same code; only one that gives back the same `report.json` is marked replayable. The store goes to `SA_TRIALS_EVIDENCE_DIR` and is uploaded as the run's `trial-evidence-*` artifacts.
+- `SA_TRIALS_EVIDENCE=replay` (CI sets it on pull requests only, with the artifacts of the push run at the base tip) replays a trial when its recording is replayable, its pinned inputs are unchanged and the executor files listed in `EXECUTOR_PATHS` are byte for byte the base's. Any other trial, and every `alsoRun` variant, runs live. A store inside the repository, from a pull request's run, from another branch or from a local recording is refused.
+- A replay fails closed: a call the recording doesn't have (another command, image, option or planted fault), a recorded result under a time limit it wouldn't have finished in, or a recorded call never made ends the audit, and the trial runs live instead.
+- A replayed `report.json` is compared whole with the base's. A pull request that changes reports on purpose lists each change in its description: `Report change: <trial id or *> <path>`, where `executive` covers everything under it. Every other assertion runs as it does live.
+- Scheduled (nightly) and dispatched runs set neither and stay live, as does a full run (`SA_TRIALS_FULL=1`, the final head's serial pass) and any local run without the variable.
