@@ -51,6 +51,8 @@ function allPass(parts: CondDetail[], metReason: string, alwaysMetReason = false
   if (failed.length > 0) return { state: "not_met", reason: failed.map((p) => p.reason).join("; "), evidence: ids };
   if (blocked.length > 0 && unknown.length === 0) return { state: "blocked", reason: blocked[0].reason, evidence: ids };
   if (unknown.length > 0 || blocked.length > 0) return { state: "unknown", reason: [...unknown, ...blocked].map((p) => p.reason).join("; "), evidence: ids };
+  const unmeasured = parts.filter((p) => p.state === "not_measured");
+  if (unmeasured.length > 0) return { state: "not_measured", reason: unmeasured.map((p) => p.reason).join("; "), evidence: ids };
   return { state: "met", reason: parts.length === 1 && !alwaysMetReason ? parts[0].reason : metReason, evidence: ids };
 }
 

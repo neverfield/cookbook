@@ -5,7 +5,7 @@ import { explanationsOf, imagesUsed, waiversOf } from "./explain.ts";
 import { list } from "./format.ts";
 import { pinnedRef } from "./images.ts";
 import { LANGUAGE_LABELS, notCheckedFor } from "./languages/index.ts";
-import type { LevelResult } from "./levels.ts";
+import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import { PREVIEW } from "./preview.ts";
 import { watchFor } from "./roadmap.ts";
@@ -33,7 +33,7 @@ export interface ModelInput {
   states: Map<string, CompStates>;
   levels: Map<string, ComponentResult>;
   scenarioLevels: Map<string, Map<ScenarioId, LevelResult>>;
-  rollup: { level: Level; couldBe: Level | null; setBy: string[]; outcomeReasons: string[]; undetermined?: boolean };
+  rollup: { level: Level; couldBe: Level | null; setBy: string[]; outcomeReasons: OutcomeReason[]; undetermined?: boolean };
   active: Set<string>;
   roadmap: Roadmap;
   top: RoadmapItem[];
@@ -193,7 +193,7 @@ function outcomeOf(input: ModelInput): ReportJson["maturity"]["outcome"] {
 function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
   if (notAssessed(input)) return [];
   const { rubric, rollup } = input;
-  if (rollup.level >= 2) return rollup.level < 4 ? rollup.outcomeReasons.map((r) => ({ component: "*", condition: "outcomes", label: outcomeLabel(rollup.level), state: "not_met" as const, reason: r })) : [];
+  if (rollup.level >= 2) return rollup.level < 4 ? rollup.outcomeReasons.map((r) => ({ component: "*", condition: "outcomes", label: outcomeLabel(rollup.level), state: r.state, reason: r.text })) : [];
   const out: ReportJson["maturity"]["capReasons"] = [];
   for (const id of capComps(input)) {
     for (const c of nextConds(input)) {
@@ -597,8 +597,8 @@ function nextLine(input: ModelInput): string {
   const next = rubric.scale[L + 1];
   if (noneAssessed(input)) return `Next: Level ${L + 1}, ${next.plain}, once a component can be assessed. No condition has been checked yet.`;
   if (notAssessed(input)) return `Next: Level ${L + 1}, ${next.plain}, once a check can run. No condition has been checked yet.`;
-  if (L === 3) return `Next: Level 4, ${next.plain}. ${rollup.outcomeReasons.length ? `${rollup.outcomeReasons[0].replace(/^Level 4 needs/, "It needs")}.` : "It needs agent PR volume to grow while the targets hold."}`;
-  if (L >= 2) return `Next: Level ${L + 1}, ${next.plain}. It needs outcome targets your team sets and agent PRs that meet them${rollup.outcomeReasons.length ? `: ${rollup.outcomeReasons[0]}` : ""}.`;
+  if (L === 3) return `Next: Level 4, ${next.plain}. ${rollup.outcomeReasons.length ? `${rollup.outcomeReasons[0].text.replace(/^Level 4 needs/, "It needs")}.` : "It needs agent PR volume to grow while the targets hold."}`;
+  if (L >= 2) return `Next: Level ${L + 1}, ${next.plain}. It needs outcome targets your team sets${rubric.level3.owner === "required" ? ", a recorded owner," : ""} and agent PRs that meet them${rollup.outcomeReasons.length ? `: ${rollup.outcomeReasons[0].text}` : ""}.`;
   const conds = L === 0 ? rubric.level1 : rubric.level2;
   const met: string[] = [];
   const unmet: string[] = [];
@@ -1398,7 +1398,7 @@ function settleBy(input: ModelInput, status: LevelStatus, caps: CapReason[]): Se
 function componentCaps(input: ModelInput, id: string): ComponentLevel["capReasons"] {
   const l = compLevel(input, id);
   if (!l || notAssessed(input)) return [];
-  if (l.level >= 2) return l.level < 4 ? l.outcomeReasons.map((r) => ({ component: id, condition: "outcomes", label: outcomeLabel(l.level), state: "not_met" as const, reason: r })) : [];
+  if (l.level >= 2) return l.level < 4 ? l.outcomeReasons.map((r) => ({ component: id, condition: "outcomes", label: outcomeLabel(l.level), state: r.state, reason: r.text })) : [];
   const conds = l.level === 0 ? input.rubric.level1 : input.rubric.level2;
   return conds.flatMap((c) => {
     const s = input.states.get(id)?.[c];

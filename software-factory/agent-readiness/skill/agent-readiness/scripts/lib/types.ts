@@ -22,7 +22,10 @@ export type CondId =
   | "lockfile";
 // blocked: a limit of this machine (a missing tool, no container runtime, a refused sudo) kept a
 // deciding check from running. It never counts against the repo, and it never counts as met.
-export type CondState = "met" | "not_met" | "unknown" | "blocked";
+// not_measured (from 2026-12-beta, Nov 28 amendment): the audit lacked an input the condition is
+// measured from, such as recorded Level 3 targets, an owner, or the PR outcomes. Never a failure,
+// never met, and never blocked, so it leaves unproven and undetermined as they are.
+export type CondState = "met" | "not_met" | "unknown" | "blocked" | "not_measured";
 export type Level = 0 | 1 | 2 | 3 | 4;
 export type CommandKind = "doctor" | "install" | "build" | "lint" | "typecheck" | "test" | "start";
 export type Where = "static" | "host" | "fresh_copy" | "disposable_vm" | "container";
