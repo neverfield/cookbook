@@ -1,3 +1,4 @@
+import { citeOf } from "./cite.ts";
 import { levelResult, stateWord } from "./format.ts";
 import type { ModelInput } from "./model.ts";
 import { INSTRUCTION_RULES, SAFETY_RULES } from "./static.ts";
@@ -140,7 +141,7 @@ function conditions(input: ModelInput): Explanation[] {
       const evs = evidenceFor(audit, d.evidence);
       const offline = (c === "clean.test" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
       const canary = c === "commands" && rubric.canary?.typecheck ? ` ${CANARY_RULE}` : "";
-      out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: stateWord(d.state), ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary });
+      out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: stateWord(d.state), ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary, cite: citeOf(c) });
     }
   }
   return out;

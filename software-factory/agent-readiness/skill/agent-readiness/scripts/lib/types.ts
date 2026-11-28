@@ -700,6 +700,8 @@ export interface Explanation {
   where: string;
   happened: string;
   rule: string;
+  // On a condition: the AR-01 requirement it checks (cite.ts); report.json only, never rendered.
+  cite?: string | null;
 }
 
 export interface ReportWaivers {
@@ -726,6 +728,8 @@ export interface CapReason {
   label: string;
   state: CondState;
   reason: string;
+  // The AR-01 requirement the condition checks (cite.ts); report.json only, never rendered.
+  cite: string | null;
 }
 
 export type ProofEnvKind = "container" | "disposable_vm" | "host";

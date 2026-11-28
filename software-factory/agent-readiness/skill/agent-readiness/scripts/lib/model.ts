@@ -18,6 +18,7 @@ import { RECORD_WORD, countVerdicts, verdictOf } from "./verdict.ts";
 import { sampledScope } from "./scope.ts";
 import type { ComponentResult } from "./seal.ts";
 import { NOT_SUPPORTED, STACKS, SUPPORTED_DOC } from "./support.ts";
+import { citeOf } from "./cite.ts";
 import type { Asset, Audit, CapReason, CommandKind, CondId, Component, ComponentLevel, Evidence, HistoryLine, Level, LevelStatus, MaskedValue, Narration, OutcomeStats, OutcomesSnapshot, Targets, ProofEnvKind, ReportAction, ReportChanges, ReportJson, RevertsSnapshot, Roadmap, RoadmapItem, ScenarioId, SettleBy } from "./types.ts";
 import { fmtShortDate, pct, shellQuote, wordCount } from "./util.ts";
 import { WAIVER_FILE } from "./waivers.ts";
@@ -193,7 +194,7 @@ function outcomeOf(input: ModelInput): ReportJson["maturity"]["outcome"] {
 function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
   if (notAssessed(input)) return [];
   const { rubric, rollup } = input;
-  if (rollup.level >= 2) return rollup.level < 4 ? rollup.outcomeReasons.map((r) => ({ component: "*", condition: "outcomes", label: outcomeLabel(rollup.level), state: r.state, reason: r.text })) : [];
+  if (rollup.level >= 2) return rollup.level < 4 ? rollup.outcomeReasons.map((r) => ({ component: "*", condition: "outcomes", label: outcomeLabel(rollup.level), state: r.state, reason: r.text, cite: citeOf("outcomes") })) : [];
   const out: ReportJson["maturity"]["capReasons"] = [];
   for (const id of capComps(input)) {
     for (const c of nextConds(input)) {
@@ -201,7 +202,7 @@ function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
       if (!s || s.state === "met") continue;
       const component = rubric.conditions[c].scope === "repo" ? "*" : id;
       if (out.some((x) => x.component === component && x.condition === c)) continue;
-      out.push({ component, condition: c, label: condLabel(rubric, c), state: s.state, reason: s.reason });
+      out.push({ component, condition: c, label: condLabel(rubric, c), state: s.state, reason: s.reason, cite: citeOf(c) });
     }
   }
   return out;
@@ -1402,11 +1403,11 @@ function settleBy(input: ModelInput, status: LevelStatus, caps: CapReason[]): Se
 function componentCaps(input: ModelInput, id: string): ComponentLevel["capReasons"] {
   const l = compLevel(input, id);
   if (!l || notAssessed(input)) return [];
-  if (l.level >= 2) return l.level < 4 ? l.outcomeReasons.map((r) => ({ component: id, condition: "outcomes", label: outcomeLabel(l.level), state: r.state, reason: r.text })) : [];
+  if (l.level >= 2) return l.level < 4 ? l.outcomeReasons.map((r) => ({ component: id, condition: "outcomes", label: outcomeLabel(l.level), state: r.state, reason: r.text, cite: citeOf("outcomes") })) : [];
   const conds = l.level === 0 ? input.rubric.level1 : input.rubric.level2;
   return conds.flatMap((c) => {
     const s = input.states.get(id)?.[c];
-    return s && s.state !== "met" ? [{ component: id, condition: c, label: condLabel(input.rubric, c), state: s.state, reason: s.reason }] : [];
+    return s && s.state !== "met" ? [{ component: id, condition: c, label: condLabel(input.rubric, c), state: s.state, reason: s.reason, cite: citeOf(c) }] : [];
   });
 }
 
