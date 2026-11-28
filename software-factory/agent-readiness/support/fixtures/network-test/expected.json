@@ -3,9 +3,9 @@
   "runs": [
     {
       "name": "default",
-      "level": 2,
+      "level": 1,
       "levels": {
-        "network-test": 2
+        "network-test": 1
       },
       "top": [
         "targets"
