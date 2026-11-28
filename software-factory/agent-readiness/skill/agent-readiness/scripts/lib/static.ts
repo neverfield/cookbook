@@ -1063,7 +1063,7 @@ export const SAFETY_RULES: Record<string, string> = {
   "secret-example": "A value the vendor documents as an example, such as the access key in AWS's documentation, is listed for review and doesn't block.",
   "secret-no-key": "A private key header with no key after it, as in a comment or a placeholder, is listed for review and doesn't block.",
   "secret-generic": "A value assigned to a name that sounds secret, with no provider's token shape, is listed for review with its name and length and doesn't block: public client keys an app ships, test values and placeholders look the same.",
-  "secret-review": "From 2026-12-beta as amended for 0.2.1, a value assigned to a name that sounds secret, in shipped code, holds Level 2 until it is fixed or waived, and never blocks: a reviewer decides whether it is a secret. A waiver can name it by file and name (`src/config.py#API_KEY`).",
+  "secret-review": "From 2026-12-beta as amended for 0.2.1, a value assigned to a name that sounds secret, in the app's shipped code (not CI, a docs site's config, seed data or generated files), holds Level 2 until it is fixed or waived, and never blocks: a reviewer decides whether it is a secret. A waiver can name it by file and name (`src/config.py#API_KEY`).",
   "credential-needed": "Tests that read a production credential block Level 2, since agents can't run them without production access.",
   "credential-fixture": "A production credential read in a test fixture, which is test data for the repo's own tests, is listed for review and doesn't block.",
   "network-piped": "An install hook that pipes a download into a shell blocks Level 2; in another script it's listed for review.",

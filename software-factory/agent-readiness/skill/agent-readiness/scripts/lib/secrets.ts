@@ -108,9 +108,18 @@ export interface SecretFinding {
   detail: string;
 }
 
+// The review hold is for the app's own code. CI workflows and scripts, a docs site's config, seed
+// data and generated files ship with the repo but not with the app, so a generic value there is
+// listed only. A provider-shaped token in them still blocks: this narrows the hold, not notShipped.
+const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\//i;
+
+export function appCode(file: string): boolean {
+  return !NOT_APP_CODE.test(file) && !/(^|\/)\.gitlab-ci\.ya?ml$/i.test(file);
+}
+
 // `blockingClasses`: the classes that block when found in shipped code. Rubrics before 2026-12-beta
 // name none, and every class blocks. `reviewClasses`: of the rest, the classes held for review in
-// shipped code; test, example, documentation and no-key findings stay listed only.
+// the app's shipped code; test, example, documentation, no-key and non-app findings stay listed only.
 export function secretFindings(file: string, text: string, notShipped: string | null, blockingClasses?: readonly SecretClass[], reviewClasses?: readonly SecretClass[]): SecretFinding[] {
   const lines = text.split("\n");
   return scanText(text).map((hit) => {
@@ -121,7 +130,7 @@ export function secretFindings(file: string, text: string, notShipped: string | 
     if (hit.example || DOCUMENTED_EXAMPLES.test(line)) return { ...base, blocking: false, rule: "secret-example" as const, detail: `${hit.type}: a documented example value, listed for review` };
     if (hit.class === "private_key" && !pemHasKey(lines, hit.line - 1)) return { ...base, blocking: false, rule: "secret-no-key" as const, detail: "a private key header with no key after it, listed for review" };
     if (blockingClasses && !blockingClasses.includes(hit.class)) {
-      if (reviewClasses?.includes(hit.class)) return { ...base, blocking: false, review: true, rule: "secret-generic" as const, detail: `${masked}: a value assigned to a name that sounds secret, with no provider's token shape, in shipped code; it needs review: fix or waive it` };
+      if (reviewClasses?.includes(hit.class) && appCode(file)) return { ...base, blocking: false, review: true, rule: "secret-generic" as const, detail: `${masked}: a value assigned to a name that sounds secret, with no provider's token shape, in shipped code; it needs review: fix or waive it` };
       return { ...base, blocking: false, rule: "secret-generic" as const, detail: `${masked}: a value assigned to a name that sounds secret, with no provider's token shape, listed for review` };
     }
     return { ...base, blocking: true, rule: "secret" as const, detail: hit.type };
