@@ -8,12 +8,14 @@
         "needs-prod-secret": 0
       },
       "top": [
-        "safety:hook",
-        "safety:credential"
+        "clean.test:needs-prod-secret"
       ],
       "startNow": null,
       "noBlocker": false,
-      "safety": "fail"
+      "safety": "fail",
+      "waiting": [
+        "safety:hook"
+      ]
     }
   ]
 }
