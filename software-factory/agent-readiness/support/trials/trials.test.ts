@@ -10,6 +10,7 @@ import { CRITICAL, scoreRepo } from "../holdout/score.ts";
 import type { RepoScore, Truth } from "../holdout/score.ts";
 import { guards } from "../tools/known-failures.ts";
 import { detectRuntime } from "../../skill/agent-readiness/scripts/lib/container.ts";
+import { agentFacing } from "../../skill/agent-readiness/scripts/lib/profile.ts";
 import { BUDGET_OUT } from "../../skill/agent-readiness/scripts/lib/scope.ts";
 import { headlineCauseErrors } from "../evals/lib/part1.ts";
 import type { ReportJson } from "../../skill/agent-readiness/scripts/lib/types.ts";
@@ -38,13 +39,22 @@ interface Observed {
   outcome: string | null;
   unproven: boolean | null;
   couldBe: number | null;
-  components: Record<string, { level: number | null; unproven: boolean }>;
+  // networkOn: the component's tests passed only once the network was on.
+  components: Record<string, { level: number | null; unproven: boolean; networkOn?: boolean }>;
   notAssessed: string[];
   instructionFailures: string[];
   blockingSafety: string[];
   // Compared only where a recording has it, so a recorded headline can't drift unnoticed.
   headline?: string | null;
+  // Each failing instruction item as "<kind> <source>:<line>", kind "command" or "path".
+  instructionFindings?: string[];
+  // Each secret-shaped value in shipped code held for review rather than blocking ("secret-generic"
+  // and not waived), as file:line.
+  heldSecrets?: string[];
 }
+
+// Observed fields compared only where a recording has them, so recordings made before them still match.
+const RECORDED_ONLY = ["instructionFindings", "heldSecrets"] as const;
 
 interface Trial {
   id: string;
@@ -217,12 +227,25 @@ function probe(host: string): Promise<boolean> {
   return network.get(host)!;
 }
 
+// The components whose tests passed only with the network on: a test command's first run with the
+// network on, after failing with it cut, passed. A pass only on the second try with it on is a flaky
+// test, not one that needs the network.
+function neededNetwork(evidence: { component?: string; contractId?: string; command?: string; network?: string; result: string }[]): Set<string> {
+  const firstOn = new Map<string, { component?: string; result: string }>();
+  for (const e of evidence) {
+    const key = `${e.component ?? "*"} ${e.contractId ?? e.command ?? ""}`;
+    if (e.network === "on" && !firstOn.has(key)) firstOn.set(key, e);
+  }
+  return new Set([...firstOn.values()].filter((e) => e.result === "pass").map((e) => e.component ?? "*"));
+}
+
 function observe(repo: string, code: number): Observed {
   const read = (p: string) => (existsSync(join(repo, p)) ? JSON.parse(readFileSync(join(repo, p), "utf8")) : null);
   const report = read(".agent-readiness/latest/report.json");
   const audit = report ? read(`${report.audit.storedAt}/audit.json`) : null;
+  const online = neededNetwork(audit?.evidence ?? []);
   const components: Observed["components"] = {};
-  for (const c of report?.components?.included ?? []) components[c.id] = { level: c.level ?? null, unproven: Boolean(c.unproven) };
+  for (const c of report?.components?.included ?? []) components[c.id] = { level: c.level ?? null, unproven: Boolean(c.unproven), networkOn: online.has(c.id) };
   return {
     exit: code,
     sealed: audit?.state === "sealed",
@@ -236,7 +259,30 @@ function observe(repo: string, code: number): Observed {
     instructionFailures: (audit?.instructions ?? []).filter((i: { result: string }) => i.result === "fail").map((i: { source: string; line: number }) => `${i.source}:${i.line}`),
     blockingSafety: (audit?.safety ?? []).filter((s: { blocking: boolean }) => s.blocking).map((s: { file: string; line?: number; kind: string }) => `${s.kind} ${s.file}${s.line ? `:${s.line}` : ""}`),
     headline: report?.executive?.headline ?? null,
+    instructionFindings: (audit?.instructions ?? []).filter((i: { result: string }) => i.result === "fail").map((i: { kind: string; source: string; line: number }) => `${i.kind} ${i.source}:${i.line}`),
+    heldSecrets: (audit?.safety ?? []).filter((s: { rule?: string; waived?: unknown }) => s.rule === "secret-generic" && !s.waived).map((s: { file: string; line?: number }) => `${s.file}${s.line ? `:${s.line}` : ""}`),
   };
+}
+
+// The observation with every field the recording predates left out.
+function comparable(o: Observed, want: Observed): Observed {
+  const out: Observed = { ...o, components: {} };
+  for (const f of RECORDED_ONLY) if (want[f] === undefined) delete out[f];
+  for (const [id, c] of Object.entries(o.components)) {
+    const { networkOn, ...rest } = c;
+    out.components[id] = want.components[id]?.networkOn === undefined ? rest : { ...rest, networkOn };
+  }
+  return out;
+}
+
+// The counts 0.2.1's script PRs predict their trial changes from, one line per audit: components
+// whose tests needed the network on, path findings in files written for agents, and held secret values.
+function groundwork(t: Trial, run: TrialRun, variant?: Variant): string {
+  const o = run.o;
+  const network = Object.entries(o.components).filter(([, c]) => c.networkOn).map(([id]) => id);
+  const paths = (o.instructionFindings ?? []).filter((f) => f.startsWith("path ") && agentFacing(f.slice(5).replace(/:\d+$/, "")));
+  const falsePaths = paths.filter((f) => !t.realInstructionFindings.includes(f.slice(5)));
+  return `groundwork ${t.id}${variant ? ` with ${variant}` : ""} (${run.key}): network on needed by ${network.join(", ") || "none"}; ${paths.length} path findings in agent files (${falsePaths.length} false)${paths.length ? `: ${paths.map((f) => f.slice(5)).join(", ")}` : ""}; ${o.heldSecrets?.length ?? 0} held secret values${o.heldSecrets?.length ? `: ${o.heldSecrets.join(", ")}` : ""}`;
 }
 
 // Every cause the headline names for a component must match that component's condition states.
@@ -406,7 +452,7 @@ async function updateTrials(id: string, change: (entry: Trial) => void): Promise
   }
 }
 
-function describeRun(ctx: TestContext, t: Trial, run: TrialRun): void {
+function describeRun(ctx: TestContext, t: Trial, run: TrialRun, variant?: Variant): void {
   const { key, blocked, out, o } = run;
   if (run.evidence) ctx.diagnostic(`evidence: ${run.evidence}`);
   ctx.diagnostic(`observed (${key}${blocked.length ? `, blocked: ${blocked.join(", ")}` : ""}, ${run.minutes} minutes): ${JSON.stringify(o)}`);
@@ -416,6 +462,7 @@ function describeRun(ctx: TestContext, t: Trial, run: TrialRun): void {
   if (!o.sealed) ctx.diagnostic(`not sealed, output ends: ${out.trim().split("\n").slice(-5).join(" | ")}`);
   for (const line of run.unsettled) ctx.diagnostic(line);
   if (run.reportDiff?.length) ctx.diagnostic(`report.json differs from the recording's at: ${run.reportDiff.join(", ")}`);
+  process.stdout.write(groundwork(t, run, variant) + "\n");
 }
 
 // A replayed report.json is compared whole with the recording's. A pull request that changes a report
@@ -434,7 +481,7 @@ function assertMatches(t: Trial, run: TrialRun, want: Observed | undefined, what
   assert.deepEqual(wrongCauses, [], `${t.id}'s headline names a cause its own conditions contradict: ${o.headline}`);
   assert.ok(ff.length <= t.falseInstructionFindings, `${ff.length} false instruction findings, above the recorded ${t.falseInstructionFindings}: ${ff.join(", ")}`);
   assert.ok(want, `no result recorded for ${what}; run with SA_TRIALS_RECORD=1 and commit trials.json`);
-  const { instructionFailures: _a, headline: gotHeadline, ...got } = o;
+  const { instructionFailures: _a, headline: gotHeadline, ...got } = comparable(o, want);
   const { instructionFailures: _b, headline: wantHeadline, ...exp } = want;
   if (wantHeadline !== undefined) assert.equal(gotHeadline, wantHeadline, `${t.id}'s headline changed from its recorded one; if that is intended, re-record it and say why in the PR`);
   assert.deepEqual(got, exp, `${t.id} changed from its recorded result; if that is intended, re-record it and say why in the PR`);
@@ -517,7 +564,7 @@ describe("pinned trial repos", () => {
             v = await auditTrial(t, variant);
           }, { timeout: 120 * 60_000 });
           test(`${t.id} with ${variant} matches its recording`, async (ctx) => {
-            describeRun(ctx, t, v);
+            describeRun(ctx, t, v, variant);
             if (RECORD) {
               await updateTrials(t.id, (entry) => {
                 entry.recordedAlso = { ...entry.recordedAlso, [v.key]: v.o };

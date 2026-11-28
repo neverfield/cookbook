@@ -18,9 +18,9 @@
       "test": [
         "go test ./..."
       ],
-      "testsNeed": "nothing",
+      "testsNeed": "network",
       "cleanPasses": "yes",
-      "notes": "CI runs go test ./... in the basebuild job; passed on the parent commit, which differs only in README.md."
+      "notes": "CI runs go test ./... in the basebuild job; passed on the parent commit, which differs only in README.md. The tests need the network: TestRecordAuthWithOAuth2 sets the OAuth2 avatar to https://pocketbase.io/images/logo.svg (apis/record_auth_with_oauth2_test.go:55) and downloads it, so it fails with the network cut."
     },
     {
       "path": "ui",
