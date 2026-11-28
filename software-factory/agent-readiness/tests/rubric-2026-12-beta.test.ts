@@ -64,12 +64,14 @@ describe("rubric 2026-12-beta", () => {
       const { "commands:canary": _c, drive: _d, "safety:secret": _s2, ...templates } = r.templates;
       // The done-when and the step that proves it, for the steps whose done-when names a new audit.
       for (const id of DONE_WHEN) templates[id] = { ...templates[id], doneWhen: "", steps: templates[id].steps.map((s) => (/^Prove it/.test(s.title) ? { ...s, detail: "" } : s)) };
+      // The Level 1 install no longer says "from the lockfile": a lockfile gates only the repo-wide scenario.
+      templates["clean.install"] = { ...templates["clean.install"], title: templates["clean.install"].title.replace("install in a clean environment", "install from the lockfile in a clean container") };
       c.templates = templates;
       c.checks = r.checks.map((k) => (k.id === "verify.canonical_interface" ? { ...k, why: "" } : k));
       c.notAssessed = r.notAssessed.filter((n) => n !== "Whether the lint command catches anything");
       c.components = { ...r.components, unowned: undefined, satelliteHintShare: undefined };
       c.part1 = { maxHeadlineWords: r.part1.maxHeadlineWords, maxGaps: r.part1.maxGaps, bannedTerms: r.part1.bannedTerms };
-      c.conditions = Object.fromEntries(Object.entries(r.conditions).map(([k, v]) => [k, { ...v, label: v.label.replace("in a clean environment", "in a clean container") }])) as typeof r.conditions;
+      c.conditions = Object.fromEntries(Object.entries(r.conditions).map(([k, v]) => [k, { ...v, label: v.label.replace(/^installs in a clean environment$/, "installs from the lockfile in a clean environment").replace("in a clean environment", "in a clean container") }])) as typeof r.conditions;
       return JSON.parse(JSON.stringify(c));
     };
     assert.deepEqual(strip(next), strip(beta));

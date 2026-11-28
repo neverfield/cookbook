@@ -923,3 +923,19 @@ Findings 8, 16 and 19 of the skill architecture review (#72). Scripts only: SKIL
 - **Change:** every per-language fact moves into the language files; see the PR.
 - **Held fixed:** a probe over every fixture and every pinned trial repo records the profile, safety findings, instruction items, the contract (with and without install hooks, under 2026-12-beta and 2026-11-beta), the image plan, tool setup, toolchain copies, timeouts, test and target files, fault sites, the faults chosen, narrowing, the run plan's test counts and `readiness diff`. Its output is byte-identical to the base's. The goldens rerun with every level unchanged.
 - **Verdict:** kept; no measurement needed.
+
+## Round 28 (pending measurement): report labels and coverage notes after the architecture review (November 28, 2026)
+
+The architecture review's findings 5, 7, 8, 9, 12 and 21 are script changes that change what the reader sees and, in SKILL.md, what the agent asks. They are logged as one round under the Nov 24 decision. Level rules and each fixture's `expected.json` are unchanged; the rubric's Level 1 install label and the proof-environment note changed, so the rubric's digest moved.
+
+- **Failure mode:** the report named a disposable VM "a clean container", gave Levels 3 and 4 with no yardstick, printed an all-clear for checks with no rule for the component's language, didn't flag waiver or config changes, said "from the lockfile" for an install with no lockfile, and claimed a release tag that doesn't exist.
+- **Change:**
+  - Evidence rows from a disposable machine read "ran on a disposable VM"; a declared one reads "declared by the user".
+  - Levels 3 and 4 carry the targets and agent-PR filter they were measured with.
+  - `readiness diff`, part 2 and the safety check say "not checked for <language>" where a language has no rule.
+  - SKILL.md rule 2 and step 3: ask the question `readiness replay` prints when it can't tell whether the machine is disposable, once, and record the user's answer with `readiness disposable`; never answer it.
+  - README: what unkeyed local mode guards and doesn't, the large-monorepo limits, and which machines count as disposable.
+- **Tests:** `tests/report-labels.test.ts`, `tests/proof-environments.test.ts` (one test per outcome of the disposable-machine check, and the refusals), `tests/should-fix.test.ts`.
+- **Expected:** no change on the hard gates. The risk to watch is an agent answering the disposable question itself; the scripts refuse a pasted question, a second answer and a hand edit, but can't tell a typed "yes" in the user's voice from the user's.
+- **Remeasure:** with rounds 21 to 27, at the Mac release session.
+- **Verdict:** pending.
