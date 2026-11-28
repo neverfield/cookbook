@@ -178,8 +178,10 @@ describe("trial evidence: the whole report.json is compared", () => {
 const DRIVER = `
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ContainerSession } from ${JSON.stringify(join(SCRIPTS, "lib", "container.ts"))};
+import { ContainerSession, removeOrphanedContainers } from ${JSON.stringify(join(SCRIPTS, "lib", "container.ts"))};
 const [root, plant, limit, extra] = process.argv.slice(2);
+// Housekeeping that depends on the machine: live when recording, nothing to remove in a replay.
+removeOrphanedContainers();
 const s = new ContainerSession({ bin: "docker" }, "readiness-aud-test-1", "node:24-bookworm", root, [], null, null);
 const started = s.start();
 if (plant) writeFileSync(join(root, "src.js"), plant);

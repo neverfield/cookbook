@@ -173,10 +173,17 @@ for (const name of SESSION_METHODS) {
   };
 }
 
-// Runtime commands outside a session: whether a runtime answers, its limits, a declared image's
-// build, and the leftovers of earlier audits.
+// Removing what earlier audits left on this machine depends on what else runs here, not on the repo:
+// it runs as it is when recording and finds nothing in a replay, which starts no container.
+const HOUSEKEEPING = new Set(["ps", "rm", "inspect", "images", "rmi"]);
+
+// Runtime commands outside a session: whether a runtime answers, its limits and a declared image's build.
 cp.spawnSync = function (command: string, args?: readonly string[] | object, options?: object) {
   const argv = Array.isArray(args) ? args : [];
+  if (depth === 0 && RUNTIMES.has(command) && HOUSEKEEPING.has(String(argv[0]))) {
+    if (mode === "replay") return { pid: 0, output: [null, "", ""], stdout: "", stderr: "", status: 0, signal: null };
+    return (realSpawnSync as (...a: unknown[]) => unknown)(command, args, options);
+  }
   if (depth > 0 || !RUNTIMES.has(command)) return (realSpawnSync as (...a: unknown[]) => unknown)(command, args, options);
   const key = keyOf("spawnSync", command, [argv]);
   if (mode === "replay") {
