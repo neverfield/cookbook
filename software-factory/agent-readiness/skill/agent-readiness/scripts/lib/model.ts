@@ -751,7 +751,9 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     const repoState = [...input.states.values()][0];
     const extra: string[] = [];
     if (repoState?.toolchain.state === "not_met") extra.push(`toolchain: ${repoState.toolchain.reason}`);
-    if (repoState?.lockfile.state === "not_met") extra.push(`lockfile: ${repoState.lockfile.reason}`);
+    const unlocked = new Map<string, string[]>();
+    for (const [id, s] of input.states) if (s.lockfile.state === "not_met") unlocked.set(s.lockfile.reason, [...(unlocked.get(s.lockfile.reason) ?? []), id]);
+    for (const [reason, ids] of unlocked) extra.push(ids.length === input.states.size ? `lockfile: ${reason}` : `lockfile: ${list(ids)}: ${reason}`);
     return { result: [r.result, ...extra].filter(Boolean).join("; "), ok: extra.length ? false : r.ok };
   }
   if (checkId === "verify.canonical_interface") return byComp(["commands"]);
