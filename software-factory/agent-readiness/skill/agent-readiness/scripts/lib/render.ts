@@ -1,6 +1,6 @@
 import type { Rubric } from "./rubric.ts";
 import type { Level, ReportJson } from "./types.ts";
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, fmtDuration, levelResult, levelShort, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stepOf, trendLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, fmtDuration, levelResult, levelShort, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, waiverHint } from "./format.ts";
 
 export { scaleLine } from "./format.ts";
 
@@ -211,7 +211,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   out.push("", `Repo level: ${levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => levelWord(rubric, l))}. ${r.maturity.rule}`, "");
   if (r.maturity.capReasons.length) {
     out.push(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level}:`, "");
-    for (const c of r.maturity.capReasons) out.push(`- ${c.component === "*" ? "Repo" : `\`${c.component}\``}: ${c.label}, ${c.state === "blocked" ? "blocked on this machine" : c.state === "unknown" ? "not proven" : "not met"} (${c.reason}).`);
+    for (const c of r.maturity.capReasons) out.push(`- ${c.component === "*" ? "Repo" : `\`${c.component}\``}: ${c.label}, ${stateWord(c.state)} (${c.reason}).`);
     out.push("");
   }
   out.push(`- **Standard level:** ${r.details.levelRules.level1}. ${r.details.levelRules.level2}.`);

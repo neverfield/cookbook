@@ -62,7 +62,7 @@
           "items": {
             "type": "object",
             "required": ["component", "condition", "label", "state", "reason"],
-            "properties": { "state": { "enum": ["not_met", "unknown", "blocked"] } }
+            "properties": { "state": { "enum": ["not_met", "unknown", "blocked", "not_measured"] } }
           }
         }
       }

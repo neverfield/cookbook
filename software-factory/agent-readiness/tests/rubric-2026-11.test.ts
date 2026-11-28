@@ -28,14 +28,14 @@ describe("rubric 2026-11-alpha", () => {
   test("Level 4 needs two back-to-back windows: the first window at Level 3 is only Level 3", () => {
     const r = level(next, [], stats(42, 38, 34, 4));
     assert.equal(r.level, 3);
-    assert.match(r.reasons[0], /needs 2 back-to-back windows that meet the targets; this is window 1/);
+    assert.match(r.reasons[0].text, /needs 2 back-to-back windows that meet the targets; this is window 1/);
   });
 
   test("a second window at double the volume, without more change requests, is Level 4", () => {
     assert.equal(level(next, [audit("a1", 3, stats(20, 18, 16, 2))], stats(42, 38, 34, 4)).level, 4);
     const rose = level(next, [audit("a1", 3, stats(20, 18, 16, 2))], stats(42, 38, 34, 10));
     assert.equal(rose.level, 3);
-    assert.match(rose.reasons[0], /change requests to stay at or below the first window's 10%; they rose to 24%/);
+    assert.match(rose.reasons[0].text, /change requests to stay at or below the first window's 10%; they rose to 24%/);
   });
 
   test("a window below Level 3 starts the count again, where the old rule skipped over it", () => {
@@ -66,8 +66,8 @@ describe("rubric 2026-11-alpha", () => {
     const streakOnly = { ...next, level3: { ...next.level3, rule: undefined } };
     assert.equal(outcomeLevel(streakOnly, { ...base, outcomes: shortWindow }).level, 3, "a future rubric that keeps the streak but drops the flag drops both checks");
     const flagOnly = { ...prior, level3: { ...prior.level3, rule: "measured-window" as const } };
-    assert.match(outcomeLevel(flagOnly, { ...base, outcomes: shortWindow }).reasons[0], /30-day window; this one was 28 days/, "the checks don't need the streak rule");
-    assert.match(outcomeLevel(flagOnly, { ...base, outcomes: fewCi }).reasons.join(" "), /only 1 agent PRs have a finished first CI run/);
+    assert.match(outcomeLevel(flagOnly, { ...base, outcomes: shortWindow }).reasons[0].text, /30-day window; this one was 28 days/, "the checks don't need the streak rule");
+    assert.match(outcomeLevel(flagOnly, { ...base, outcomes: fewCi }).reasons.map((x) => x.text).join(" "), /only 1 agent PRs have a finished first CI run/);
     const changes = (next.changes ?? []).join("\n");
     assert.match(changes, /exactly outcomes\.windowDays/);
     assert.match(changes, /finished first CI run/);

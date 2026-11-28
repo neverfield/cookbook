@@ -41,7 +41,11 @@ export interface Rubric {
   changes?: string[];
   // "measured-window" (from 2026-11-alpha): the window is exactly outcomes.windowDays long, and a
   // first-time CI rate needs outcomes.minRateN finished runs. Without it, neither is checked.
-  level3: { minAgentPRs: number; absoluteMinAgentPRs: number; windowDays: number; rule?: "measured-window"; floor?: string };
+  // From 2026-12-beta's Nov 28 amendment: owner "required" means Level 3 needs the roadmap's owner;
+  // unmeasured "not_measured" reports a Level 3 or 4 the audit lacked the inputs for (targets,
+  // owner, outcomes, a whole window, an earlier window) as not measured. Without them, no owner is
+  // needed and every outcome reason reads not met.
+  level3: { minAgentPRs: number; absoluteMinAgentPRs: number; windowDays: number; rule?: "measured-window"; floor?: string; owner?: "required"; unmeasured?: "not_measured" };
   // "streak" (from 2026-11-alpha): consecutiveWindows back-to-back windows at Level 3 or above.
   // Without it, the 2026-10-alpha rule: compare with the last audit at Level 3 or above.
   level4: { consecutiveWindows: number; volumeMultiplier: number; rule?: "streak" };
