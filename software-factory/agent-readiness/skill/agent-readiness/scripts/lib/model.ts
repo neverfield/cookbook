@@ -439,7 +439,7 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   return fit(`Agents can build and test ${names}, but ${but}${off}${share}.${readyLine}`, `Agents can build and test ${names}, but ${but}${off}${share}.`, `Agents can build and test ${names}, but ${but}${share}.`, `Agents can build and test ${names}, but ${but}.`);
 }
 
-const UNCHECKED: Partial<Record<CondId, string>> = { "clean.offline": "the tests with the network cut", commands: "some of the commands", faults: "planted faults", instructions: "some agent instructions" };
+const UNCHECKED: Partial<Record<CondId, string>> = { commands: "some of the commands", faults: "planted faults", instructions: "some agent instructions" };
 
 // The Level 1 condition that failed for a component, as a phrase that follows its name; cond is null
 // when none failed and its checks were only blocked or not run.
