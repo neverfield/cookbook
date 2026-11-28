@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "4ee5091949f1eb77107b7b5f0d3c6bccd31ba081d0909197a4dd10755383fcad",
+    "scriptsDigest": "fd2efe92f57be23f9280baf0bb61d077f787fa6cd4af9632574a98aa707723aa",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -107,7 +107,7 @@
       {
         "where": "this machine",
         "command": "node --version && npm --version",
-        "versions": "v22.23.4, 10.9.9"
+        "versions": "v22.14.0, 10.9.2"
       }
     ]
   },
@@ -609,7 +609,7 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 247,
+        "durationMs": 255,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -621,7 +621,7 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 105,
+        "durationMs": 101,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -633,7 +633,7 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 100,
+        "durationMs": 103,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -645,14 +645,14 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 175,
+        "durationMs": 173,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
       {
         "id": "ev-008",
         "check": "bootstrap.cold_replay",
-        "component": null,
+        "component": "healthy-node",
         "ran": "frozen install reproduced the lockfile",
         "where": "ran on a disposable VM",
         "result": "pass",
@@ -701,7 +701,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "4ee5091949f1"
+        "value": "fd2efe92f57b"
       },
       {
         "label": "Planted faults",
@@ -820,7 +820,7 @@
     },
     {
       "kind": "condition",
-      "subject": "repo: a frozen install reproduces the lockfile",
+      "subject": "healthy-node: a frozen install reproduces the lockfile",
       "result": "met",
       "ran": "frozen install reproduced the lockfile",
       "where": "in a fresh copy on a disposable VM, with no container",
