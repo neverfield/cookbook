@@ -65,4 +65,4 @@ A trial's other fields:
 
 Each audit prints a line as soon as it is checked (`trial <id> (<key>, <minutes> min): ...`), so a red shard shows its cause before the job ends.
 
-CI (`.github/workflows/agent-readiness.yml` at the cookbook root) runs `npm run check`, and `npm run trials` in four shards on separate runners, with Docker, and `tools/no-skips.sh` fails the run when any test or trial is skipped.
+CI (`.github/workflows/agent-readiness.yml` at the cookbook root) runs `npm run check`, and `npm run trials` in four shards on separate runners, with Docker, and `tools/no-skips.sh` fails the run when any test or trial is skipped. `npm test` runs on three runners, one `--test-shard` each (`SA_TEST_SHARD=2/3 npm test` runs one locally); `tools/test-shards.ts` then checks, from each shard's per-file counts (`tools/shard-reporter.ts`), that every test file in `tests/` ran in exactly one shard.
