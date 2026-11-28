@@ -47,7 +47,7 @@ describe("trial shards", () => {
   });
 
   test("CI runs one job per shard, and each shard's recorded minutes fit its timeout", () => {
-    const shardList = /shard: \[([\d, ]+)\]/.exec(ci)?.[1].split(",").map((s) => Number(s.trim()));
+    const shardList = /\n  trials:\n[\s\S]*?shard: \[([\d, ]+)\]/.exec(ci)?.[1].split(",").map((s) => Number(s.trim()));
     const count = Number(/SA_TRIALS_SHARD: \$\{\{ matrix\.shard \}\}\/(\d+)/.exec(ci)?.[1]);
     assert.ok(shardList && count, "the trials job has a shard matrix and sets SA_TRIALS_SHARD");
     assert.deepEqual(shardList, Array.from({ length: count }, (_, i) => i + 1));
