@@ -4,7 +4,7 @@ import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import type { Rubric, RubricTemplate } from "./rubric.ts";
 import { provingPlace } from "./rubric.ts";
 import type { CompStates } from "./score.ts";
-import { commandsFor, gatingInstruction } from "./score.ts";
+import { commandsFor, gatingInstruction, heldForReview } from "./score.ts";
 import { removalAdvice } from "./secrets.ts";
 import type { Audit, CondId, CondState, Component, Effort, Evidence, Fix, Level, OutcomeStats, OutcomesSnapshot, Roadmap, RoadmapItem, SafetyFinding, Watch } from "./types.ts";
 import { fill, nowIso } from "./util.ts";
@@ -58,6 +58,10 @@ function fixesMet(item: RoadmapItem, real: Map<string, StateMap>): boolean {
 const SAFETY_KINDS: Record<string, SafetyFinding["kind"][]> = { "safety:secret": ["secret"], "safety:hook": ["network_piped"], "safety:credential": ["credential_needed"] };
 
 function ownSafetyFixed(item: RoadmapItem, audit: Audit, real: Map<string, StateMap>): boolean {
+  if (item.template === "safety:review") {
+    const measured = real.size > 0 && [...real.values()].every((m) => m.safety === "met" || m.safety === "not_met");
+    return measured && heldForReview(audit).length === 0;
+  }
   const kinds = SAFETY_KINDS[item.template];
   if (!kinds || real.size === 0) return false;
   const measured = [...real.values()].every((m) => m.safety === "met" || m.safety === "not_met");
@@ -165,6 +169,11 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     const hooks = blocking.filter((s) => s.kind === "network_piped");
     if (hooks.length) out.push({ id: "safety:hook", template: "safety:hook", kind: "fix", component: "*", fixes: [{ condition: "safety", component: "*" }], vars: { detail: hooks.map((h) => `${h.file} ${h.detail}`).join("; ") }, evidence: [] });
     const creds = blocking.filter((s) => s.kind === "credential_needed");
+    const held = heldForReview(audit);
+    if (held.length && rubric.templates["safety:review"]) {
+      const itemList = held.map((h) => `\`${h.file}:${h.line}\`${h.name ? ` \`${h.name}\`` : ""}`).join("; ");
+      out.push({ id: "safety:review", template: "safety:review", kind: "fix", component: "*", fixes: [{ condition: "safety", component: "*" }], vars: { count: held.length, fileCount: new Set(held.map((h) => h.file)).size, itemList }, evidence: [] });
+    }
     if (creds.length) {
       const withTestItem = out.filter((x) => x.template === "clean.test:credential");
       if (withTestItem.length) for (const x of withTestItem) x.fixes.push({ condition: "safety", component: "*" });

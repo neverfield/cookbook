@@ -18,7 +18,7 @@ import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFrom
 import { latestRubricVersion, loadRubric } from "./lib/rubric.ts";
 import { SCAN_BOUND_MINUTES, capCutFolders, sampledScope } from "./lib/scope.ts";
 import { validateAgainst } from "./lib/schema.ts";
-import { componentStates, gatingInstruction } from "./lib/score.ts";
+import { componentStates, gatingInstruction, heldForReview } from "./lib/score.ts";
 import type { Rubric } from "./lib/rubric.ts";
 import { VERDICT_WORD, blockedBy, judge, verdictWord } from "./lib/verdict.ts";
 import { buildSealedReport, recheck, seal, verifySeal } from "./lib/seal.ts";
@@ -146,7 +146,7 @@ function cmdScan(a: Args): void {
   profile.scope = bound.scope;
   if (profile.sharesUnread) log(`Change shares couldn't be read (${profile.sharesUnread}), so every component's share reads 0% and the coverage line says so.`);
   audit.profile = profile;
-  audit.safety = safetyScan(local.tree, profile, bound, rubric.safety?.blockingSecretClasses);
+  audit.safety = safetyScan(local.tree, profile, bound, rubric.safety?.blockingSecretClasses, rubric.safety?.reviewSecretClasses);
   audit.instructions = instructionItems(local.tree, profile);
   for (const item of audit.instructions.filter((i) => i.staticResult === "fail")) {
     const ev = addEvidence(audit, { checkId: "context.instructions_verified", condition: "instructions", strength: "static", where: "static", result: "fail", summary: `${item.source}:${item.line} \`${item.text}\`: ${item.staticReason}` });
@@ -188,13 +188,14 @@ function cmdScan(a: Args): void {
   for (const c of profile.components) log(`  ${c.id.padEnd(14)} ${String(Math.round(c.changeShare * 100)).padStart(3)}% of changes  ${c.assessed ? "assessed" : `not assessed: ${c.notAssessedReason}`}`);
   const agentWork = agentHistory(repo);
   if (agentWork && audit.tier !== "external-systems") log(`Agent work in the history (${agentWork}). Offer --tier external-systems so the report can measure agent PRs against other PRs; it reads pull requests through gh.`);
-  log(`Contract: ${audit.contract.length} commands. Instructions: ${audit.instructions.length} items, ${instructionCounts(audit, rubric)}. Safety: ${blocking.length} blocking, ${audit.safety.length - blocking.length} listed.`);
+  log(`Contract: ${audit.contract.length} commands. Instructions: ${audit.instructions.length} items, ${instructionCounts(audit, rubric)}. Safety: ${blocking.length} blocking, ${heldForReview(audit).length} held for review, ${audit.safety.length - blocking.length - heldForReview(audit).length} listed.`);
   if (a.flags.strict) {
     // Only an item that holds a level fails the check; a wrong README or CONTRIBUTING line is listed in the report.
     const wrong = audit.instructions.filter((i) => i.result === "fail" && gatingInstruction(rubric, i));
     for (const i of wrong) log(`  wrong instruction ${i.source}:${i.line} \`${i.text}\`: ${i.reason}`);
     for (const s of blocking) log(`  blocking safety finding ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`);
-    if (wrong.length || blocking.length) fail("Static checks failed.", 1);
+    for (const s of heldForReview(audit)) log(`  safety finding held for review ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`);
+    if (wrong.length || blocking.length || heldForReview(audit).length) fail("Static checks failed.", 1);
   }
 }
 
@@ -458,7 +459,7 @@ function cmdStatus(a: Args): void {
     contract: audit.contract.map((c) => `${c.id}: ${c.command}`),
     evidence: audit.evidence.map((e) => `${e.id} ${e.checkId} ${e.component ?? ""} ${statusWord(e, rubric)}: ${e.summary}`),
     instructionsWrong: audit.instructions.filter((i) => i.result === "fail").map((i) => `${i.source}:${i.line} ${i.text}: ${i.reason}`),
-    safety: audit.safety.map((s) => `${s.blocking ? "BLOCKING" : "listed"} ${s.kind} ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`),
+    safety: audit.safety.map((s) => `${s.blocking ? "BLOCKING" : s.review && !s.waived ? "REVIEW" : "listed"} ${s.kind} ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`),
     outcomes: audit.outcomes ? { window: audit.outcomes.window, agent: audit.outcomes.agent.opened, control: audit.outcomes.control.opened } : null,
     part1,
     narration: preview ? { chosen: audit.narration, choices: preview.choices } : null,
@@ -788,7 +789,7 @@ const HELP = `readiness <command> [options]
 
 Audit
   init --tier <read-only|local-exec|external-systems> [--scenario first_pr,bug_fixes,features,repo_wide] [--registry-env A,B] [--inherit-env] [--force]
-  scan [--strict] [--budget-scan M]   profile, agent assets, static checks and the verification contract; --strict exits 1 on wrong instructions or blocking safety findings; past M minutes (default ${SCAN_BOUND_MINUTES}) the secret scan and asset history are sampled
+  scan [--strict] [--budget-scan M]   profile, agent assets, static checks and the verification contract; --strict exits 1 on wrong instructions, blocking safety findings or values held for review; past M minutes (default ${SCAN_BOUND_MINUTES}) the secret scan and asset history are sampled
   contract [list|add --kind K --component C --cmd "..." --reason "..." [--cwd D] [--source file:line]]
   scenario [list|add <id> [--components a,b]|remove <id>]   optional breakdowns reported under the components they name
   replay [--component C] [--no-mutants] [--runtime auto|docker|none] [--image ref] [--memory MB] [--budget-component M] [--budget-total M]

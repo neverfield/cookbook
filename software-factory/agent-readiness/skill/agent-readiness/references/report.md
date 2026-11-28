@@ -53,7 +53,7 @@ A repo lists findings it has reviewed as false positives in `.agent-readiness/wa
 ```
 
 - Only `context.instructions_verified` and `safety.execution_boundary` findings can be waived. A waiver that names a Level 1 check is refused.
-- `match` is a file and line, or a file for every finding in it. `reason` and `by` are required; `expires` is optional, and an expired waiver is refused. At most 50 waivers count.
+- `match` is a file and line, a file for every finding in it, or, for a safety finding, a file and the name a secret-like value is assigned to (`src/config.py#API_KEY`), which still matches after the line moves. `reason` and `by` are required; `expires` is optional, and an expired waiver is refused. At most 200 waivers count, in a file of at most 256 KB.
 - The audit reads the file from the audited commit only. A copy edited during the audit, by the agent or anyone else, doesn't count, and the report says so. The agent never writes this file.
 - A waived finding stops counting, keeps what it was, and is listed in part 5 with the waiver's reason and reviewer. Part 5 also lists waivers that matched nothing and waivers that were refused. The coverage note counts the waived findings. The waivers are sealed with the audit.
 

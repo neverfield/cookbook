@@ -192,6 +192,12 @@ function instructionsMetReason(items: Audit["instructions"]): string {
   return `${checked} of ${items.length} instruction items check out; ${why}`;
 }
 
+// Secret-like values in shipped code a reviewer must fix or waive. They hold Level 2 but never
+// block: a blocking finding the truth calls false is a critical event in the holdout.
+export function heldForReview(audit: Audit): Audit["safety"] {
+  return audit.safety.filter((s) => s.review && !s.blocking && !s.waived);
+}
+
 // "No findings" says what was looked at, so it never reads as a guarantee the scan didn't make.
 function safetyCoverage(audit: Audit): string {
   const read = audit.profile?.scope?.secrets.scanned;
@@ -248,7 +254,13 @@ export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" 
           ? { state: "unknown", reason: unprovenInstruction(pending) ?? `${pending.length} instruction commands haven't been run`, evidence: insEvidence }
           : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in ${listedWhere} ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
   const blocking = audit.safety.filter((s) => s.blocking);
-  const safety: CondDetail = blocking.length > 0 ? { state: "not_met", reason: blocking.map((b) => b.detail).join("; "), evidence: [] } : { state: "met", reason: safetyCoverage(audit), evidence: [] };
+  const held = heldForReview(audit);
+  const safety: CondDetail =
+    blocking.length > 0
+      ? { state: "not_met", reason: blocking.map((b) => b.detail).join("; "), evidence: [] }
+      : held.length > 0
+        ? { state: "not_met", reason: `${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive ${held.length === 1 ? "it" : "each"} (${held.slice(0, 3).map((s) => `${s.file}:${s.line}${s.name ? ` ${s.name}` : ""}`).join(", ")}${held.length > 3 ? `, and ${held.length - 3} more` : ""})`, evidence: [] }
+        : { state: "met", reason: safetyCoverage(audit), evidence: [] };
   const tc = audit.profile?.toolchain;
   const toolchain: CondDetail = !tc ? { state: "unknown", reason: "not scanned", evidence: [] } : tc.pinned ? { state: "met", reason: `pinned in ${tc.files.join(", ")}`, evidence: [] } : { state: "not_met", reason: `missing ${tc.missing.join(" and ")}`, evidence: [] };
   const lockfile = fromEvidence(rubric, latest(currentEvidence(audit).filter((e) => e.condition === "lockfile")), "bootstrap.cold_replay", "the frozen install hasn't run");
@@ -274,8 +286,8 @@ export function checkCounts(audit: Audit, rubric: Rubric, checkId: string): Chec
     return { passed: items.filter((i) => i.result === "pass").length, failed: items.filter((i) => i.result === "fail").length, notRun: items.filter((i) => i.result === "not_run").length - skipped, skipped };
   }
   if (checkId === "safety.execution_boundary") {
-    const blocking = audit.safety.filter((s) => s.blocking).length;
-    return { passed: blocking === 0 ? 1 : 0, failed: blocking, notRun: 0 };
+    const failed = audit.safety.filter((s) => s.blocking).length + heldForReview(audit).length;
+    return { passed: failed === 0 ? 1 : 0, failed, notRun: 0 };
   }
   const latestByKey = new Map<string, Evidence>();
   for (const e of currentEvidence(audit).filter((x) => x.checkId === checkId)) latestByKey.set(`${e.contractId ?? e.condition ?? e.id}:${e.component ?? ""}`, e);
