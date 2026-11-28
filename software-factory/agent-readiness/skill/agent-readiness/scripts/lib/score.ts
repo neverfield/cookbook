@@ -200,11 +200,28 @@ function safetyCoverage(audit: Audit): string {
   return `no blocking safety findings${over}${listed ? `; ${listed} ${listed === 1 ? "item" : "items"} listed for review` : ""}`;
 }
 
-// From 2026-12-beta only a command in a file written for agents can hold Level 2: README and
-// CONTRIBUTING items, and paths anywhere, are listed for the reader and don't gate.
+// From 2026-12-beta only an item in a file written for agents can hold Level 2: README and
+// CONTRIBUTING items are listed for the reader and don't gate. Under "agent_commands" a path
+// anywhere is listed too; under "agent_commands_and_paths" a path in an agent file gates. The scan
+// takes paths only from code spans and links (static.ts), never from prose.
 export function gatingInstruction(rubric: Rubric, item: Audit["instructions"][number]): boolean {
-  if (rubric.severities?.instructions !== "agent_commands") return true;
-  return item.kind === "command" && agentFacing(item.source);
+  const severity = rubric.severities?.instructions;
+  switch (severity) {
+    case undefined:
+      return true;
+    case "agent_commands":
+      return item.kind === "command" && agentFacing(item.source);
+    case "agent_commands_and_paths":
+      return agentFacing(item.source);
+    default: {
+      const never: never = severity;
+      throw new Error(`unknown instruction severity ${String(never)}`);
+    }
+  }
+}
+
+function pathsGate(rubric: Rubric): boolean {
+  return rubric.severities?.instructions === "agent_commands_and_paths";
 }
 
 // An instruction that ran and failed for a reason the audit can't pin on the repo, as the reason.
@@ -220,14 +237,16 @@ export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" 
   const listed = items.filter((i) => i.result === "fail" && !gatingInstruction(rubric, i));
   const pending = gating.filter((i) => i.result === "not_run" && i.category === "replay");
   const insEvidence = items.map((i) => i.evidenceId).filter((x): x is string => Boolean(x));
+  const noun = failed.some((i) => i.kind === "path") ? (failed.length === 1 ? "item is" : "items are") : failed.length === 1 ? "command is" : "commands are";
+  const listedWhere = pathsGate(rubric) ? "the README or contributor guide" : "the README, contributor guide or a path";
   const instructions: CondDetail =
     failed.length > 0
-      ? { state: "not_met", reason: listed.length || gating.length < items.length ? `${failed.length} agent instruction ${failed.length === 1 ? "command is" : "commands are"} wrong` : `${failed.length} of ${items.length} instruction items are wrong`, evidence: insEvidence }
+      ? { state: "not_met", reason: listed.length || gating.length < items.length ? `${failed.length} agent instruction ${noun} wrong` : `${failed.length} of ${items.length} instruction items are wrong`, evidence: insEvidence }
       : pending.length > 0 && pending.every((i) => i.blocked)
         ? { state: "blocked", reason: `${pending.length} instruction commands couldn't be replayed: ${pending[0].blocked}`, evidence: insEvidence }
         : pending.length > 0
           ? { state: "unknown", reason: unprovenInstruction(pending) ?? `${pending.length} instruction commands haven't been run`, evidence: insEvidence }
-          : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in the README, contributor guide or a path ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
+          : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in ${listedWhere} ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
   const blocking = audit.safety.filter((s) => s.blocking);
   const safety: CondDetail = blocking.length > 0 ? { state: "not_met", reason: blocking.map((b) => b.detail).join("; "), evidence: [] } : { state: "met", reason: safetyCoverage(audit), evidence: [] };
   const tc = audit.profile?.toolchain;

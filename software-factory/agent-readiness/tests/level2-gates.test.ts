@@ -428,11 +428,28 @@ describe("instruction severities", () => {
     const readme = [item("README.md", "command", "make docs"), item("README.md", "path", "docs/guide.md"), item("CONTRIBUTING.md", "command", "npm run e2e")];
     const met = states(readme);
     assert.equal(met.state, "met");
-    assert.match(met.reason, /3 wrong items in the README, contributor guide or a path are listed and don't gate/);
+    assert.match(met.reason, /3 wrong items in the README or contributor guide are listed and don't gate/);
     assert.equal(states([...readme, item("AGENTS.md", "command", "npm run check")]).state, "not_met");
     assert.equal(states([item(".cursor/rules/testing.mdc", "command", "npm run check")]).state, "not_met");
-    assert.equal(states([item("AGENTS.md", "path", "src/old.ts")]).state, "met", "a stale path in AGENTS.md is listed, not gating");
     assert.equal(states(readme, "2026-11-beta").state, "not_met", "under 2026-11-beta every item gates");
+  });
+
+  test("a wrong path in an agent file holds Level 2; one in the README or contributor guide is listed", () => {
+    const states = (items: InstructionItem[]) => componentStates(makeAudit({ components: [{ id: "app", share: 1 }], instructions: items, rubric: "2026-12-beta" }), next, "app").instructions;
+    for (const source of ["AGENTS.md", "pkg/CLAUDE.md", ".cursor/rules/testing.mdc", ".cursor/skills/verify/SKILL.md", ".github/copilot-instructions.md"]) {
+      const s = states([item(source, "path", "src/old.ts"), { ...item("README.md", "command", "make docs"), result: "pass" }]);
+      assert.equal(s.state, "not_met", source);
+      assert.equal(s.reason, "1 agent instruction item is wrong", source);
+    }
+    assert.equal(states([item("AGENTS.md", "path", "src/old.ts"), item("AGENTS.md", "command", "npm run gone"), item("README.md", "path", "docs/guide.md")]).reason, "2 agent instruction items are wrong");
+    assert.equal(states([item("README.md", "path", "docs/guide.md"), item("CONTRIBUTING.md", "path", "docs/dev.md")]).state, "met");
+  });
+
+  test("under the 2026-12-beta severity before 0.2.1, a stale path in AGENTS.md was listed, not gating", () => {
+    const old = { ...next, severities: { instructions: "agent_commands" as const } };
+    const s = componentStates(makeAudit({ components: [{ id: "app", share: 1 }], instructions: [item("AGENTS.md", "path", "src/old.ts")], rubric: "2026-12-beta" }), old, "app").instructions;
+    assert.equal(s.state, "met");
+    assert.match(s.reason, /1 wrong item in the README, contributor guide or a path is listed and doesn't gate/);
   });
 
   test("a README command that couldn't be replayed doesn't leave the condition open", () => {
