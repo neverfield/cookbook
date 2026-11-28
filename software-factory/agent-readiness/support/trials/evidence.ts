@@ -133,7 +133,8 @@ export type EvidenceMode = { mode: "live"; why: string } | { mode: "record"; pro
 
 // SA_TRIALS_EVIDENCE=record writes the store, =replay reads it; unset, every trial runs live.
 // Recording in GitHub Actions is only for a push to a base branch, and replaying only for a pull
-// request: a scheduled (nightly) run, a dispatched one (the final head) and a base push stay live.
+// request: a scheduled (nightly) run, a dispatched one, a full one (SA_TRIALS_FULL=1, the final head's)
+// and a base push stay live.
 export function evidenceMode(env: Env, sha: string): EvidenceMode {
   const asked = env.SA_TRIALS_EVIDENCE ?? "";
   if (!asked) return { mode: "live", why: "SA_TRIALS_EVIDENCE is unset" };
@@ -145,6 +146,7 @@ export function evidenceMode(env: Env, sha: string): EvidenceMode {
     if (actions && !(event === "push" && BASE_REFS.includes(ref))) throw new Error(`only a push to a base branch (${BASE_REFS.join(", ")}) records trial evidence; this is a ${event} run on ${ref || "no ref"}`);
     return { mode: "record", provenance: { event, ref, sha, runId: actions ? (env.GITHUB_RUN_ID ?? null) : null, local: !actions } };
   }
+  if (env.SA_TRIALS_FULL === "1") return { mode: "live", why: "a full run (nightly or the final head's) stays live" };
   if (actions && event !== "pull_request") return { mode: "live", why: `a ${event} run stays live; only pull requests replay` };
   return { mode: "replay", why: actions ? "pull request" : "local replay, which counts for nothing in CI" };
 }

@@ -68,6 +68,8 @@ describe("trial evidence: who may write it", () => {
       assert.equal(evidenceMode({ ...actions, SA_TRIALS_EVIDENCE: "replay", GITHUB_EVENT_NAME: event, GITHUB_REF: BASE }, "x").mode, "live", event);
     }
     assert.equal(evidenceMode({ ...actions, SA_TRIALS_EVIDENCE: "replay", GITHUB_EVENT_NAME: "pull_request" }, "x").mode, "replay");
+    assert.equal(evidenceMode({ ...actions, SA_TRIALS_EVIDENCE: "replay", GITHUB_EVENT_NAME: "pull_request", SA_TRIALS_FULL: "1" }, "x").mode, "live", "a full run");
+    assert.equal(evidenceMode({ SA_TRIALS_EVIDENCE: "replay", SA_TRIALS_FULL: "1" }, "x").mode, "live", "the final head's serial pass on a VM");
     assert.equal(evidenceMode({}, "x").mode, "live", "unset means live");
     assert.throws(() => evidenceMode({ SA_TRIALS_EVIDENCE: "seal" }, "x"), /takes record or replay/);
   });
