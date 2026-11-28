@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "fd2efe92f57be23f9280baf0bb61d077f787fa6cd4af9632574a98aa707723aa",
+    "scriptsDigest": "6929321bf2421af55ee33e5ba5d793274ab544f4bf6ee9a8b580d25c64e22695",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -135,21 +135,24 @@
         "condition": "clean.install",
         "label": "installs in a clean environment",
         "state": "blocked",
-        "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM"
+        "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
+        "cite": "AR-01@0.5 Q1"
       },
       {
         "component": "healthy-node",
         "condition": "clean.build",
         "label": "builds in a clean environment",
         "state": "blocked",
-        "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM"
+        "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
+        "cite": "AR-01@0.5 Q1"
       },
       {
         "component": "healthy-node",
         "condition": "clean.test",
         "label": "passes every test in a clean environment",
         "state": "blocked",
-        "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM"
+        "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
+        "cite": "AR-01@0.5 Q1"
       }
     ],
     "unproven": true,
@@ -193,21 +196,24 @@
             "condition": "clean.install",
             "label": "installs in a clean environment",
             "state": "blocked",
-            "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM"
+            "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
+            "cite": "AR-01@0.5 Q1"
           },
           {
             "component": "healthy-node",
             "condition": "clean.build",
             "label": "builds in a clean environment",
             "state": "blocked",
-            "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM"
+            "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
+            "cite": "AR-01@0.5 Q1"
           },
           {
             "component": "healthy-node",
             "condition": "clean.test",
             "label": "passes every test in a clean environment",
             "state": "blocked",
-            "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM"
+            "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
+            "cite": "AR-01@0.5 Q1"
           }
         ],
         "scenarios": []
@@ -525,7 +531,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 81,
+        "durationMs": 84,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -537,7 +543,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 270,
+        "durationMs": 281,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -549,7 +555,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 103,
+        "durationMs": 107,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -561,7 +567,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 100,
+        "durationMs": 110,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -573,7 +579,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 152,
+        "durationMs": 167,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
@@ -629,7 +635,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "fd2efe92f57b"
+        "value": "6929321bf242"
       },
       {
         "label": "Planted faults",
@@ -685,7 +691,8 @@
       "ran": "`npm ci` (pass)",
       "where": "in a fresh copy on the host, with no container",
       "happened": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
-      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -694,7 +701,8 @@
       "ran": "`npm run build` (pass)",
       "where": "in a fresh copy on the host, with no container",
       "happened": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
-      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -703,7 +711,8 @@
       "ran": "`npm run test` (pass)",
       "where": "in a fresh copy on the host, with no container",
       "happened": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
-      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -712,7 +721,8 @@
       "ran": "`npm run lint` (pass), `npm run build` (pass) and `npm run test` (pass)",
       "where": "in a fresh copy on the host, with no container",
       "happened": "3 commands pass",
-      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone."
+      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "condition",
@@ -721,7 +731,8 @@
       "ran": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip); a comment added to src/pricing.js left the tests passing",
       "where": "in a fresh copy on the host, with no container",
       "happened": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip); a comment added to src/pricing.js left the tests passing",
-      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q3"
     },
     {
       "kind": "condition",
@@ -730,7 +741,8 @@
       "ran": "`npm run lint` (pass), `npm run build` (pass) and `npm run test` (pass)",
       "where": "in a fresh copy on the host, with no container",
       "happened": "5 instruction items check out",
-      "rule": "Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q4"
     },
     {
       "kind": "condition",
@@ -739,7 +751,8 @@
       "ran": "nothing ran for it",
       "where": "read from the audited commit's files, nothing ran",
       "happened": "no blocking safety findings from 12 secret patterns over 8 files; 1 item listed for review",
-      "rule": "Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q5"
     },
     {
       "kind": "condition",
@@ -748,7 +761,8 @@
       "ran": "nothing ran for it",
       "where": "read from the audited commit's files, nothing ran",
       "happened": "pinned in .nvmrc",
-      "rule": "Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -757,7 +771,8 @@
       "ran": "frozen install reproduced the lockfile",
       "where": "in a fresh copy on the host, with no container",
       "happened": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
-      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "instruction",

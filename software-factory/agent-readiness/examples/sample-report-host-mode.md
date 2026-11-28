@@ -226,7 +226,7 @@ Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** fd2efe92f57b
+- **Skill digest:** 6929321bf242
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** fresh copy on the host (no container runtime)
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity
