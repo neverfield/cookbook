@@ -99,33 +99,42 @@ const OWN_MODULE = /^module (?:\/work\/|\.\.?\/)\S+ is missing$/;
 // Paths the audit owns: its temp home, its caches, and the toolchains it fetched there.
 const AUDIT_PATH = /(?:readiness-home-|\/\.cache\/corepack\/|\/corepack\/v\d+\/)/;
 
-// F4: the failure's own signature, by kind of command. Null when the output shows none.
-function signatureOf(ev: AttributionInput, d: Diagnosis, strict: boolean): string | null {
-  const out = `${ev.outputTail ?? ""}\n${d.detail}`;
-  if (AUDIT_PATH.test(d.detail)) return null;
-  const kind = ev.kind ?? "test";
-  if (d.cause === "missing_tool" || d.cause === "missing_library") return `${d.detail} from the repo's declared image`;
-  if (d.cause === "missing_module" && OWN_MODULE.test(d.detail)) return `a file of the repo's own that is missing: ${d.detail.replace(/^module /, "").replace(/ is missing$/, "")}`;
-  if (kind === "test") {
-    if (d.cause === "service") return `${d.detail} in a test run`;
-    if (/^the runner reported \d+ failing tests but exited 0$/.test(d.detail)) return d.detail;
-    const counts = ev.context?.counts ?? (out ? testCounts(out) : null);
-    const named = out ? failingTests(out) : [];
-    const ranSome = counts ? counts.passed > 0 : false;
-    if (strict && !ranSome) return null;
-    if (counts && counts.failed > 0 && counts.total > 0) return `${counts.failed} of ${counts.total} tests failed by name`;
-    if (named.length) return `${named.length} ${named.length === 1 ? "test" : "tests"} failed by name (${named[0]})`;
-    // A row recorded without its output keeps only the diagnosis, which names the failing tests.
-    if (!out && d.cause === "unknown" && !d.fromTool && / failed$/.test(d.detail) && !/^(the )?(tests?|command|step|\w+ step)( run)? failed$/i.test(d.detail)) return `the runner named ${d.detail}`;
-    return null;
-  }
-  if (kind === "install") return INSTALL_SIGNATURE.test(out) || INSTALL_SIGNATURE.test(d.detail) ? `the package manager's own error about the repo's manifest or lockfile` : null;
+function testSignature(ev: AttributionInput, d: Diagnosis, out: string, strict: boolean): string | null {
+  if (d.cause === "service") return `${d.detail} in a test run`;
+  if (/^the runner reported \d+ failing tests but exited 0$/.test(d.detail)) return d.detail;
+  const counts = ev.context?.counts ?? testCounts(out);
+  const named = failingTests(out);
+  if (strict && !(counts && counts.passed > 0)) return null;
+  if (counts && counts.failed > 0 && counts.total > 0) return `${counts.failed} of ${counts.total} tests failed by name`;
+  if (named.length) return `${named.length} ${named.length === 1 ? "test" : "tests"} failed by name (${named[0]})`;
+  return null;
+}
+
+function installSignature(d: Diagnosis, out: string): string | null {
+  return INSTALL_SIGNATURE.test(out) || INSTALL_SIGNATURE.test(d.detail) ? "the package manager's own error about the repo's manifest or lockfile" : null;
+}
+
+function codeSignature(d: Diagnosis, out: string, lint: boolean): string | null {
   if (/so it rewrites code instead of checking it$/.test(d.detail)) return d.detail;
   if (d.cause === "compile") return `a compiler diagnostic: ${d.detail}`;
   if (d.fromTool && d.cause === "unknown") return `the build tool's own root error: ${d.detail.slice(0, 120)}`;
-  if (out && compilerError(out)) return `a compiler diagnostic: ${compilerError(out)!.slice(0, 120)}`;
-  if (out && (FILE_DIAGNOSTIC.test(out) || FILE_MESSAGE.test(out) || (kind === "lint" && LINT_DIAGNOSTIC.test(out)))) return `a ${kind === "lint" ? "linter" : "tool"} diagnostic that names a file`;
+  const compiled = compilerError(out);
+  if (compiled) return `a compiler diagnostic: ${compiled.slice(0, 120)}`;
+  if (FILE_DIAGNOSTIC.test(out) || FILE_MESSAGE.test(out) || (lint && LINT_DIAGNOSTIC.test(out))) return `a ${lint ? "linter" : "tool"} diagnostic that names a file`;
   return null;
+}
+
+// F4: the failure's own signature, by kind of command. A run of no known kind, such as a replayed
+// instruction, may show any of them. Null when the output shows none.
+function signatureOf(ev: AttributionInput, d: Diagnosis, strict: boolean): string | null {
+  const out = `${ev.outputTail ?? ""}\n${d.detail}`;
+  if (AUDIT_PATH.test(d.detail)) return null;
+  if (d.cause === "missing_tool" || d.cause === "missing_library") return `${d.detail} from the repo's declared image`;
+  if (d.cause === "missing_module" && OWN_MODULE.test(d.detail)) return `a file of the repo's own that is missing: ${d.detail.replace(/^module /, "").replace(/ is missing$/, "")}`;
+  if (ev.kind === "test") return testSignature(ev, d, out, strict);
+  if (ev.kind === "install") return installSignature(d, out);
+  if (ev.kind) return codeSignature(d, out, ev.kind === "lint");
+  return testSignature(ev, d, out, false) ?? installSignature(d, out) ?? codeSignature(d, out, true);
 }
 
 const undetermined = (detail: string): Attribution => ({ verdict: "undetermined", basis: "known_cause", detail });
