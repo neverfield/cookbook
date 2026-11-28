@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { canCutNetwork, detectDisposableVm, parseCanary, provesIn, runCanary } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
-import type { VmDetection } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
+import { DISPOSABLE_QUESTION, canCutNetwork, classifyMachine, detectDisposableVm, disposableAnswer, parseCanary, provesIn, runCanary, unclearMachineNote } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
+import type { DisposableAnswer, MachineProbe, VmDetection } from "../skill/agent-readiness/scripts/lib/proofenv.ts";
 import { NETWORK_ON, checkExecutors, evidenceFromPhase, hostExecutor, newBudget, recordNetwork, replay, runContract, vmExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor, Executors } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -53,14 +53,88 @@ async function scored(ex: Executor, preCanary = true) {
 }
 
 describe("proof environments", () => {
-  test("a Cursor Cloud Agent VM is detected from what the machine shows, and nothing the agent passes declares one", () => {
-    const vm = { CLOUD_AGENT_INJECTED_SECRET_NAMES: "", CURSOR_AGENT: "1" };
-    assert.deepEqual(detectDisposableVm(vm, "linux", (p) => p === "/exec-daemon")?.signals, ["/exec-daemon", "CLOUD_AGENT_INJECTED_SECRET_NAMES"]);
-    assert.equal(detectDisposableVm({ CURSOR_AGENT: "1" }, "linux", (p) => p === "/exec-daemon"), null, "a desktop agent sets CURSOR_AGENT too");
-    assert.equal(detectDisposableVm(vm, "linux", () => false), null, "no agent daemon, no VM");
-    assert.equal(detectDisposableVm(vm, "darwin", () => true), null, "Cursor's cloud VMs run Linux");
-    assert.equal(detectDisposableVm({ ...vm, SA_READINESS_VM_DETECT: "off" }, "linux", () => true), null, "the opt-out only takes proof away");
-    assert.equal(detectDisposableVm({ SA_READINESS_DISPOSABLE_VM: "1", SA_READINESS_VM_DETECT: "on" }, "linux", () => false), null, "there is no variable that declares one");
+  // A Linux machine with only the files, sockets, variables and texts given.
+  const machine = (over: Partial<{ env: NodeJS.ProcessEnv; files: string[]; sockets: string[]; texts: Record<string, string>; platform: string }> = {}): MachineProbe => ({
+    env: over.env ?? {},
+    platform: over.platform ?? "linux",
+    isFile: (p) => (over.files ?? []).includes(p),
+    isSocket: (p) => (over.sockets ?? []).includes(p),
+    read: (p) => over.texts?.[p] ?? "",
+  });
+  const draft = (disposable?: DisposableAnswer) => ({ id: "aud-x", environment: { ...(disposable ? { disposable } : {}) } });
+
+  test("detected: any one clear sign of a Cursor VM, a container or an ephemeral CI runner, and the detection names it", () => {
+    const one: [string, VmDetection["kind"], MachineProbe][] = [
+      ["the agent daemon in /exec-daemon", "cursor_cloud_agent", machine({ files: ["/exec-daemon/exec-daemon", "/exec-daemon/exec_daemon_version"] })],
+      ["CLOUD_AGENT_* secret-list variables", "cursor_cloud_agent", machine({ env: { CLOUD_AGENT_ALL_SECRET_NAMES: "" } })],
+      ["the pod's init as process 1", "cursor_cloud_agent", machine({ texts: { "/proc/1/cmdline": "/tini\0--\0/pod-daemon\0" } })],
+      ["the pod's identity socket at /run/cursor/api.sock", "cursor_cloud_agent", machine({ sockets: ["/run/cursor/api.sock"] })],
+      ["/.dockerenv", "container", machine({ files: ["/.dockerenv"] })],
+      ["/run/.containerenv", "container", machine({ files: ["/run/.containerenv"] })],
+      ["a container runtime's cgroup for process 1", "container", machine({ texts: { "/proc/1/cgroup": "0::/kubepods/besteffort/pod1/abc\n" } })],
+      ["a GitHub-hosted Actions runner (RUNNER_ENVIRONMENT=github-hosted)", "ci_runner", machine({ env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" } })],
+    ];
+    for (const [sign, kind, m] of one) {
+      assert.deepEqual(classifyMachine(m), { outcome: "detected", vm: { kind, label: detectDisposableVm(m)!.label, signals: [sign] } }, sign);
+      assert.equal(unclearMachineNote(m), null, sign);
+    }
+    assert.equal(detectDisposableVm(machine({ files: ["/exec-daemon/exec-daemon"] })), null, "a daemon binary without its version file isn't the daemon's sign");
+    assert.equal(detectDisposableVm(machine({ texts: { "/proc/1/cmdline": "/bin/sh\0-c\0echo /pod-daemon\0" } })), null, "process 1 must be the pod's init, not mention it");
+    assert.equal(detectDisposableVm(machine({ env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" } })), null, "a self-hosted runner isn't known to be ephemeral");
+  });
+
+  test("unclear: a hypervisor flag, WSL or a plain Linux box asks the user once, and a yes is declared by the user", () => {
+    for (const [what, m, hint] of [
+      ["a hypervisor flag", machine({ texts: { "/proc/cpuinfo": "flags\t\t: fpu hypervisor\n" } }), /it shows a CPU that reports a hypervisor/],
+      ["WSL", machine({ texts: { "/proc/version": "Linux version 5.15.167.4-microsoft-standard-WSL2" } }), /it shows WSL/],
+      ["a plain Linux box", machine(), /can't tell whether this machine is disposable\. Ask/],
+    ] as const) {
+      assert.deepEqual(classifyMachine(m)?.outcome, "unclear", what);
+      assert.equal(detectDisposableVm(m), null, `${what}: no answer, no disposable machine`);
+      const note = unclearMachineNote(m) ?? "";
+      assert.match(note, hint, what);
+      assert.ok(note.includes(`Ask the user once: "${DISPOSABLE_QUESTION}"`) && note.includes("readiness disposable --answer yes|no"), what);
+      const yes = disposableAnswer(draft(), "yes", "yes, it's a throwaway box", undefined, m);
+      assert.deepEqual(detectDisposableVm(m, yes), { kind: "declared", label: "a machine the user declared disposable", signals: [`declared by the user ("yes, it's a throwaway box")`] }, what);
+      assert.equal(unclearMachineNote(m, yes), null);
+    }
+  });
+
+  test("no answer possible: without an answer, or after a no, host mode runs and Level 1 stays unproven", () => {
+    const m = machine();
+    assert.equal(detectDisposableVm(m, null), null);
+    const no = disposableAnswer(draft(), "no", "no, that's my workstation", undefined, m);
+    assert.equal(detectDisposableVm(m, no), null);
+    assert.match(unclearMachineNote(m, no) ?? "", /said this machine isn't disposable, so host mode runs here and Level 1 is unproven/);
+    assert.equal(classifyMachine(machine({ platform: "darwin" })), null, "a Mac is never asked about");
+    assert.equal(classifyMachine(machine({ env: { SA_READINESS_VM_DETECT: "off" } })), null, "the opt-out only takes proof away");
+  });
+
+  test("an answer the agent writes itself is refused: the question pasted back, no words, a second answer, a detected machine, or a variable", () => {
+    const m = machine();
+    assert.throws(() => disposableAnswer(draft(), "yes", DISPOSABLE_QUESTION, undefined, m), /repeats the question/);
+    assert.throws(() => disposableAnswer(draft(), "yes", `Yes. ${DISPOSABLE_QUESTION.toLowerCase()} Yes`, undefined, m), /repeats the question/);
+    assert.throws(() => disposableAnswer(draft(), "yes", "  ", undefined, m), /user's own words/);
+    assert.throws(() => disposableAnswer(draft(), "maybe", "sure", undefined, m), /--answer yes or --answer no/);
+    assert.throws(() => disposableAnswer(draft({ answer: "no", note: "no", at: "t" }), "yes", "actually yes", undefined, m), /asked once per audit/);
+    assert.throws(() => disposableAnswer(draft(), "yes", "yes", undefined, machine({ files: ["/.dockerenv"] })), /No need to ask: the audit detected a container/);
+    assert.equal(detectDisposableVm(machine({ env: { SA_READINESS_DISPOSABLE: "1", SA_READINESS_VM_DETECT: "on" } })), null, "no variable declares one");
+  });
+
+  test("an answer written into the draft by hand, or through the command without the user's words, never counts", () => {
+    const repo = materialize("healthy-node");
+    assert.equal(readiness(repo, ["init", "--tier", "local-exec"]).code, 0);
+    const pasted = readiness(repo, ["disposable", "--answer", "yes", "--note", DISPOSABLE_QUESTION]);
+    assert.notEqual(pasted.code, 0);
+    assert.match(pasted.out, /repeats the question/);
+    const id = readFileSync(join(repo, ".agent-readiness/work/CURRENT"), "utf8").trim();
+    const f = join(repo, ".agent-readiness/work", id, "audit.json");
+    const d = JSON.parse(readFileSync(f, "utf8")) as Audit;
+    d.environment.disposable = { answer: "yes", note: "yes", at: d.createdAt };
+    writeFileSync(f, JSON.stringify(d, null, 2));
+    const r = readiness(repo, ["scan"]);
+    assert.notEqual(r.code, 0);
+    assert.match(r.out, /audit\.json was edited outside the scripts/);
   });
 
   test("whether a disposable VM proves Level 1 is the rubric's: older rubrics prove only in a container", () => {

@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { realpathSync, rmSync } from "node:fs";
 import { refreshAssetStatus } from "./assets.ts";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { weakening, weakeningText } from "./diff.ts";
+import { assessedLanguages, weakening, weakeningText } from "./diff.ts";
 import { ghJson } from "./gh.ts";
 import { HISTORY_BRANCH, appendHistory, loadSealedAudit, maskSecrets, readHistory, readRoadmap, readSealedFile, storeAudit, storeRecheck, writeLatest, writeRoadmap } from "./history.ts";
 import type { NamedValue } from "./history.ts";
@@ -50,8 +50,8 @@ export function sealStatusFor(scriptsDigest: string, keyed = Boolean(sealKey()))
   const m = releaseManifest();
   const seal = keyed ? "the seal is keyed" : "the seal is an unkeyed digest, which shows edits but not who sealed it";
   if (!m) return `Seal not verified: no release manifest ships with this copy; ${seal}`;
-  if (m.scriptsDigest === scriptsDigest) return `Scripts match the ${m.tag} manifest bundled with this copy; the published release isn't checked here, and ${seal}`;
-  return `Seal not verified: the scripts differ from release ${m.tag}; ${seal}`;
+  if (m.scriptsDigest === scriptsDigest) return m.candidate ? `Scripts match the ${m.tag} release candidate manifest bundled with this copy; that release isn't tagged yet, and ${seal}` : `Scripts match the ${m.tag} manifest bundled with this copy; the published release isn't checked here, and ${seal}`;
+  return `Seal not verified: the scripts differ from ${m.candidate ? "release candidate" : "release"} ${m.tag}; ${seal}`;
 }
 
 export interface ComponentResult {
@@ -80,7 +80,7 @@ export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], ta
   const levels = new Map<string, ComponentResult>();
   const scenarioLevels = new Map<string, Map<ScenarioId, LevelResult>>();
   const o = audit.outcomes;
-  const run = { production: !audit.seed.pinned && o?.source !== "file", from: o?.window.from, minOpened: rubric.level3.absoluteMinAgentPRs };
+  const run = { production: !audit.seed.pinned && !audit.clockPinned && o?.source !== "file", from: o?.window.from, minOpened: rubric.level3.absoluteMinAgentPRs };
   for (const c of comps) {
     const s = statesOf(states.get(c.id)!);
     const proven = componentLevel(rubric, s);
@@ -125,7 +125,7 @@ export function buildSealedReport(audit: Audit, rubric: Rubric, history: History
   const prevAuditLine = [...history].reverse().find((h) => h.kind === "audit");
   let weak: string | null = null;
   let previousOutcomes: { window: string; agent: OutcomeStats } | null = null;
-  if (prevAuditLine) weak = weakeningText(weakening(repo, prevAuditLine.commit, audit.repo.commit));
+  if (prevAuditLine) weak = weakeningText(weakening(repo, prevAuditLine.commit, audit.repo.commit, assessedLanguages(audit)));
   const prevWithOutcomes = [...history].reverse().find((h) => h.kind === "audit" && h.outcomes);
   if (prevWithOutcomes?.outcomes && audit.outcomes) {
     const [from, to] = prevWithOutcomes.outcomes.window.split(" to ");
@@ -154,6 +154,7 @@ export function buildSealedReport(audit: Audit, rubric: Rubric, history: History
     active: [...c.active],
     outcomes: o ? { window: `${o.window.from} to ${o.window.to}`, agent: o.agent, control: o.control, byComponent: o.byComponent, source: o.source } : null,
     seedPinned: audit.seed.pinned,
+    ...(audit.clockPinned ? { clockPinned: true } : {}),
   };
   const input: ModelInput = {
     audit,
@@ -261,6 +262,7 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
     applyWaivers(audit);
   }
   audit.seed.value = realSeed(audit, local);
+  if (process.env.SA_READINESS_NOW) audit.clockPinned = true;
   const storedAt = join(p.history, "audits", audit.id).replace(p.repo + "/", "");
   const history = trustedHistory(p, readHistory(p), log);
   const named = namedValues(audit);
@@ -419,16 +421,17 @@ export function verifySeal(p: Paths, ref: string, opts: { releaseRepo?: string; 
       }
     }
   } else if (m) {
-    if (m.scriptsDigest === audit.skill.scriptsDigest) lines.push(`OK: scripts match the bundled release manifest ${m.tag} (pass --release-repo and --release-ref in the external-systems tier to check the published one).`);
+    if (m.scriptsDigest === audit.skill.scriptsDigest) lines.push(m.candidate ? `OK: scripts match the bundled manifest of release candidate ${m.tag}, which isn't tagged yet.` : `OK: scripts match the bundled release manifest ${m.tag} (pass --release-repo and --release-ref in the external-systems tier to check the published one).`);
     else {
       ok = false;
       lines.push(`FAIL: the scripts that ran this audit don't match the release manifest ${m.tag}; they were edited.`);
     }
   }
   if (audit.seed.pinned) lines.push("NOTE: this audit pinned its planted-fault seed (eval run), so it isn't a production result.");
+  if (audit.clockPinned) lines.push("NOTE: this audit ran with SA_READINESS_NOW setting its clock (eval run), so it isn't a production result.");
   // Anyone can write a PR file, so outcomes read from one never stand as a production level.
   if (audit.outcomes?.source === "file") lines.push("NOTE: this audit's outcomes came from a recorded PR file, not GitHub, so it isn't a production result.");
-  const production = !audit.seed.pinned && audit.outcomes?.source !== "file";
+  const production = !audit.seed.pinned && !audit.clockPinned && audit.outcomes?.source !== "file";
   return { ok, production, lines };
 }
 
@@ -534,6 +537,7 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     active: [...active],
     outcomes: null,
     seedPinned: audit.seed.pinned,
+    ...(audit.clockPinned ? { clockPinned: true } : {}),
   };
   const record = { schema: "agent-readiness/recheck@1", id, from: audit.id, at: nowIso(), commit, environment: work.environment, results: judged.map(({ r, row, j }) => ({ id: r.cmd.id, kind: r.cmd.kind, component: r.cmd.component, status: RECORD_WORD[j.verdict], exitCode: r.outcome?.exitCode ?? null, diagnosis: r.diagnosis, ...(j.verdict === "blocked" || j.verdict === "undetermined" ? { reason: j.reason } : {}), ...(r.blocked ? { blocked: r.blocked } : {}), ...(row.attribution ? { attribution: row.attribution } : {}), note: r.note })) };
   storeRecheck(p, id, record, namedValues(audit));

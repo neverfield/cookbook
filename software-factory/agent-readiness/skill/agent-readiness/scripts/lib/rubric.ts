@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import type { EstimateRule } from "./mutate.ts";
 import { join } from "node:path";
 import type { ProofKind } from "./proofenv.ts";
-import type { CondId, Effort, Level, ScenarioId, SecretClass, Strength } from "./types.ts";
+import type { CondId, Effort, Level, ScenarioId, SecretClass, Strength, Where } from "./types.ts";
 import { SKILL_ROOT, readJson, readText, sha256 } from "./util.ts";
 
 export interface RubricCheck {
@@ -133,6 +133,14 @@ export function rubricDigest(version: string): string {
 // Where a pass proves Level 1, in words for the report.
 export function provingPlace(rubric: Rubric): string {
   return (rubric.proof?.environments ?? ["container"]).includes("disposable_vm") ? "a clean container or a disposable VM" : "a clean container";
+}
+
+// How a piece of evidence ran, for the evidence log and a drafted verify skill: by where it ran when
+// that was a disposable VM, which the rubric's clean_replay label ("ran in a clean container") would
+// misname, and by its strength otherwise.
+export const VM_LABEL = "ran on a disposable VM";
+export function evidenceLabel(rubric: Rubric, e: { strength: Strength; where: Where }): string {
+  return e.where === "disposable_vm" ? VM_LABEL : rubric.strengthLabels[e.strength];
 }
 
 export function strengthRank(rubric: Rubric, s: Strength): number {
