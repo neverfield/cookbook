@@ -423,6 +423,7 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   const canaryMissed = input.audit.evidence.some((e) => e.canary?.kind === "typecheck" && verdictOf(e, rubric) === "repo_fault" && rollup.setBy.includes(e.component ?? ""));
   const why: Partial<Record<CondId, string>> = {
     commands: failingKinds.length ? `${their} ${list(failingKinds)} ${failingKinds.length > 1 ? "commands fail" : "command fails"}` : canaryMissed ? `${their} type-check passes with a type error planted in the code` : `${their} checks don't all pass`,
+    "clean.offline": `${their} tests pass only with the network on`,
     faults: `${their} tests can't yet catch wrong changes`,
     instructions: `${their} agent instructions don't match the repo`,
     safety: !input.audit.safety.some((s) => s.blocking) && heldForReview(input.audit).length ? "values in the code that look like secrets need review" : input.audit.safety.filter((s) => s.blocking).every((s) => s.kind === "secret") ? "a secret is committed to the repo" : "normal work needs production access",
@@ -438,7 +439,7 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   return fit(`Agents can build and test ${names}, but ${but}${off}${share}.${readyLine}`, `Agents can build and test ${names}, but ${but}${off}${share}.`, `Agents can build and test ${names}, but ${but}${share}.`, `Agents can build and test ${names}, but ${but}.`);
 }
 
-const UNCHECKED: Partial<Record<CondId, string>> = { commands: "some of the commands", faults: "planted faults", instructions: "some agent instructions" };
+const UNCHECKED: Partial<Record<CondId, string>> = { "clean.offline": "the tests with the network cut", commands: "some of the commands", faults: "planted faults", instructions: "some agent instructions" };
 
 // The Level 1 condition that failed for a component, as a phrase that follows its name; cond is null
 // when none failed and its checks were only blocked or not run.
@@ -776,6 +777,8 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     const unlocked = new Map<string, string[]>();
     for (const [id, s] of input.states) if (s.lockfile.state === "not_met") unlocked.set(s.lockfile.reason, [...(unlocked.get(s.lockfile.reason) ?? []), id]);
     for (const [reason, ids] of unlocked) extra.push(ids.length === input.states.size ? `lockfile: ${reason}` : `lockfile: ${list(ids)}: ${reason}`);
+    const online = rubric.level2.includes("clean.offline") ? assessed.filter((c) => input.states.get(c.id)!["clean.offline"].state === "not_met").map((c) => c.id) : [];
+    if (online.length) extra.push(`tests need the network: ${list(online)}`);
     return { result: [r.result, ...extra].filter(Boolean).join("; "), ok: extra.length ? false : r.ok };
   }
   if (checkId === "verify.canonical_interface") return byComp(["commands"]);

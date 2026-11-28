@@ -98,11 +98,13 @@ describe("attribution: whose failure a failed step is", () => {
   };
   const pass = { exitCode: 0, output: "--- PASS: TestRecordAuthWithOAuth2 (0.01s)\nok\n" };
   const flake = { exitCode: 1, output: "--- FAIL: TestNotifyWatcher_SettingsUpdate (1.00s)\nFAIL\n" };
+  const answersOffline = { exitCode: 1, output: "--- FAIL: TestRecordAuthWithOAuth2 (0.01s)\n    dial tcp: lookup pocketbase.io: no such host\nFAIL\n" };
 
-  test("a rerun with the network on that passes is the only extra run", async () => {
-    const r = await flakyRun([pass]);
-    assert.equal(r.testRuns, 2);
+  test("a rerun with the network on that passes gets one more run with it cut, for the offline condition only", async () => {
+    const r = await flakyRun([pass, answersOffline]);
+    assert.equal(r.testRuns, 3);
     assert.equal(r.state, "met");
+    assert.equal(r.tests.length, 1, "the run with the network cut again isn't a clean.test row");
   });
 
   test("a rerun with the network on that fails gets one more try, and a pass there records the tests as flaky", async () => {
