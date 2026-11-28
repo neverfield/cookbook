@@ -184,7 +184,7 @@ export function level3Run(history: HistoryLine[], componentId: string, opts: Run
     }
     const s = h.outcomes?.byComponent?.[componentId];
     if (h.noLevel || !s || (h.levels[componentId] ?? 0) < 3) break;
-    if (opts.production && (h.seedPinned || h.outcomes?.source === "file")) break;
+    if (opts.production && (h.seedPinned || h.clockPinned || h.outcomes?.source === "file")) break;
     if ((opts.minOpened ?? 0) > s.opened) break;
     // A re-audit inside a window isn't a window of its own: skip it rather than end the run.
     const [from, to] = (h.outcomes?.window ?? "").split(" to ");

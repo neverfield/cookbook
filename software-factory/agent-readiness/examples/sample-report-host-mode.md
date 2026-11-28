@@ -38,7 +38,7 @@ This is the first audit, so there is nothing to compare yet. Rerun the audit aft
 
 > **Recommendation:** Decision needed: where to rerun this audit so it can prove Level 1, for example a CI job. Also name an owner for agent readiness.
 
-Next: Level 1, bootable. Blocked on this machine: healthy-node installs from the lockfile in a clean environment, healthy-node builds in a clean environment and healthy-node passes every test in a clean environment.
+Next: Level 1, bootable. Blocked on this machine: healthy-node installs in a clean environment, healthy-node builds in a clean environment and healthy-node passes every test in a clean environment.
 
 No actions are open: nothing in the repo blocks Level 1. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.
 
@@ -48,7 +48,7 @@ No actions are open: nothing in the repo blocks Level 1. Proving it needs a reru
 
 ### Level 1, bootable (later)
 
-Level 1 needs: installs from the lockfile in a clean environment, builds in a clean environment and passes every test in a clean environment.
+Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment.
 
 Its steps are added once the level below it is reached.
 
@@ -60,13 +60,13 @@ Its steps are added once the level below it is reached.
 
 ### Level 3, delegable (later, experimental)
 
-Level 3 means: agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10).
+Level 3 means: agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10). Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`).
 
 - [ ] Step 2: Set your Level 3 targets: unlocks a definition of Level 3 for this repo (later)
 
 ### Level 4, scalable (later, experimental)
 
-Level 4 means: those targets held over two back-to-back windows while agent PR volume at least doubled.
+Level 4 means: those targets held over two back-to-back windows while agent PR volume at least doubled. Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`).
 
 Its steps are added once the level below it is reached.
 
@@ -112,11 +112,11 @@ Repo level: Unproven on this machine (could be 1). The repo level is the lowest 
 
 What keeps Level 1 unproven on this machine:
 
-- `healthy-node`: installs from the lockfile in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM).
+- `healthy-node`: installs in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM).
 - `healthy-node`: builds in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM).
 - `healthy-node`: passes every test in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM).
 
-- **Standard level:** Level 1 needs: installs from the lockfile in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
+- **Standard level:** Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
 
 ### Agent PR outcomes
 
@@ -151,14 +151,14 @@ Every level, every unproven or not-assessed result and every finding, with what 
 
 | Result for | Result | What ran | Where it ran | What happened | Rule |
 |---|---|---|---|---|---|
-| repo | Unproven on this machine (could be 1) | the level rules over the active component, healthy-node | in a fresh copy on the host, because this machine has no container runtime | Set by healthy-node, held by healthy-node: installs from the lockfile in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM), healthy-node: builds in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) and healthy-node: passes every test in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM). | The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it. Unproven is a result of its own, not Level 0: no Level 1 check failed, and the ones left were blocked on this machine. |
-| healthy-node | Unproven on this machine (could be 1) | `node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass) | in a fresh copy on the host, with no container | Held unproven by installs from the lockfile in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM), builds in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) and passes every test in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) | Level 1 needs: installs from the lockfile in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine. |
+| repo | Unproven on this machine (could be 1) | the level rules over the active component, healthy-node | in a fresh copy on the host, because this machine has no container runtime | Set by healthy-node, held by healthy-node: installs in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM), healthy-node: builds in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) and healthy-node: passes every test in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM). | The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it. Unproven is a result of its own, not Level 0: no Level 1 check failed, and the ones left were blocked on this machine. |
+| healthy-node | Unproven on this machine (could be 1) | `node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass) | in a fresh copy on the host, with no container | Held unproven by installs in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM), builds in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) and passes every test in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine. |
 
 #### Conditions
 
 | Result for | Result | What ran | Where it ran | What happened | Rule |
 |---|---|---|---|---|---|
-| healthy-node: installs from the lockfile in a clean environment | blocked on this machine | `npm ci` (pass) | in a fresh copy on the host, with no container | passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM | Level 1 needs it: installs from the lockfile in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
+| healthy-node: installs in a clean environment | blocked on this machine | `npm ci` (pass) | in a fresh copy on the host, with no container | passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM | Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
 | healthy-node: builds in a clean environment | blocked on this machine | `npm run build` (pass) | in a fresh copy on the host, with no container | passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM | Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
 | healthy-node: passes every test in a clean environment | blocked on this machine | `npm run test` (pass) | in a fresh copy on the host, with no container | passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM | Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
 | healthy-node: build, lint, type-check and test commands pass | met | `npm run lint` (pass), `npm run build` (pass) and `npm run test` (pass) | in a fresh copy on the host, with no container | 3 commands pass | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. |
@@ -218,15 +218,15 @@ Evidence strength, weakest to strongest: stated in docs, read from files, ran on
 
 ## About this report
 
-Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production result. Scripts match the agent-readiness-v0.2.0 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest, which shows edits but not who sealed it.
+Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production result. Eval run with its clock set by SA_READINESS_NOW; not a production result. Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it.
 
 - **Audit:** aud-2026-10-27-dc50d7a-58b8
 - **Commit:** dc50d7a (clean tree)
 - **Rubric:** 2026-12-beta
 - **Permission tier:** local-exec
-- **Seal:** Scripts match the agent-readiness-v0.2.0 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest, which shows edits but not who sealed it
+- **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** ec54274f7483
+- **Skill digest:** 37727073ab7b
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** fresh copy on the host (no container runtime)
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity

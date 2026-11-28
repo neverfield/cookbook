@@ -28,6 +28,7 @@ function aboutLines(r: ReportJson): string[] {
   const fromFile = r.details.outcomes !== null && r.details.outcomes.source !== "GitHub through gh";
   const lines: string[] = [];
   if (r.audit.seedPinned) lines.push("Eval run with a pinned seed; not a production result.");
+  if (r.audit.clockPinned) lines.push("Eval run with its clock set by SA_READINESS_NOW; not a production result.");
   if (fromFile) lines.push("Outcomes come from a recorded PR file, not GitHub; not a production result.");
   lines.push(`${r.audit.sealStatus}.`);
   if (r.audit.staleCopy) lines.push(r.audit.staleCopy);
@@ -91,7 +92,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   out.push("## 1. Where am I now", "", `**${ex.heading}.**${changeSummary(r) ? ` ${changeSummary(r)}.` : ""}`, "", `**${ex.headline}**`, "");
   const move = nextMove(r);
   out.push(move ? `> **Next move${move.step !== null ? `, step ${move.step}` : ""}:** ${move.title}${move.experimental ? " (experimental)" : ""}. ${move.unlocks} Effort and owner: ${move.effort}${move.decision ? ` Decision: ${move.decision}.` : ""}` : `> **Next move:** ${ex.ask}`, "");
-  out.push(ladderLine(r), "", `${levelDefinition(r) ?? "No level is marked: this audit couldn't give one."} ${EXPERIMENTAL_NOTE}`, "");
+  out.push(ladderLine(r), "", `${levelDefinition(r) ?? "No level is marked: this audit couldn't give one."} ${EXPERIMENTAL_NOTE}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
   if ((r.progress?.history.length ?? 0) > 2) out.push(trendLine(r), "");
   for (const n of pageNumbers(r)) out.push(`- **${n.label}:** ${n.value}. ${n.comparison}.`);
   out.push("");
@@ -156,7 +157,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     const s = r.scale[L];
     const state = here !== null && here >= L ? "reached" : (here ?? -1) + 1 === L ? "next" : "later";
     const needs = L === 1 ? r.details.levelRules.level1 : L === 2 ? r.details.levelRules.level2 : `Level ${L} means: ${s.meaning.charAt(0).toLowerCase()}${s.meaning.slice(1).replace(/\.$/, "")}`;
-    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L) ? ", experimental" : ""})`, "", `${needs}.`, "");
+    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L) ? ", experimental" : ""})`, "", `${needs}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
     const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
     if (items.length) out.push(...items.map(step), "");
     else if (state !== "reached") out.push(state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached.", "");

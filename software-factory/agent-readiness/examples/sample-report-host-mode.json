@@ -9,9 +9,10 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "ec54274f7483ae637e8e8f56924d32e16bf7f7e54ad7e1de98fade722000388e",
+    "scriptsDigest": "37727073ab7bd504d8f1644dcc5b2f74c19d86159d899a49fd96802d8d30233b",
     "seedPinned": true,
-    "sealStatus": "Scripts match the agent-readiness-v0.2.0 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest, which shows edits but not who sealed it",
+    "clockPinned": true,
+    "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
     "staleCopy": null,
     "previous": null,
     "storedAt": ".agent-readiness/history/audits/aud-2026-10-27-dc50d7a-58b8",
@@ -132,7 +133,7 @@
       {
         "component": "healthy-node",
         "condition": "clean.install",
-        "label": "installs from the lockfile in a clean environment",
+        "label": "installs in a clean environment",
         "state": "blocked",
         "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM"
       },
@@ -190,7 +191,7 @@
           {
             "component": "healthy-node",
             "condition": "clean.install",
-            "label": "installs from the lockfile in a clean environment",
+            "label": "installs in a clean environment",
             "state": "blocked",
             "reason": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM"
           },
@@ -236,7 +237,7 @@
         "comparison": "Proving Level 1 needs a clean container or a disposable VM; counting the last 90 days"
       }
     ],
-    "nextLine": "Next: Level 1, bootable. Blocked on this machine: healthy-node installs from the lockfile in a clean environment, healthy-node builds in a clean environment and healthy-node passes every test in a clean environment.",
+    "nextLine": "Next: Level 1, bootable. Blocked on this machine: healthy-node installs in a clean environment, healthy-node builds in a clean environment and healthy-node passes every test in a clean environment.",
     "gaps": [],
     "ask": "Decision needed: where to rerun this audit so it can prove Level 1, for example a CI job. Also name an owner for agent readiness.",
     "coverage": "The level covers 1 component. Level 1 isn't provable on this machine: it has no container runtime, so setup ran in a fresh copy on the host. Listed for review, not blocking: host mode was allowed: the repo's commands ran on this machine as this user, outside a container, with a throwaway home and no account credentials, but they could read this user's local files; it isn't a sandbox, and Level 1 can't be proved there.",
@@ -430,9 +431,10 @@
       "Whether the lint command catches anything"
     ],
     "levelRules": {
-      "level1": "Level 1 needs: installs from the lockfile in a clean environment, builds in a clean environment and passes every test in a clean environment",
+      "level1": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment",
       "level2": "Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access",
-      "scenarios": []
+      "scenarios": [],
+      "levels3and4": "Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`)"
     },
     "outcomes": null,
     "assets": [
@@ -523,7 +525,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 92,
+        "durationMs": 76,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -535,7 +537,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 317,
+        "durationMs": 321,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -547,7 +549,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 122,
+        "durationMs": 101,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -559,7 +561,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 115,
+        "durationMs": 103,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -571,7 +573,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 183,
+        "durationMs": 189,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
@@ -619,7 +621,7 @@
       },
       {
         "label": "Seal",
-        "value": "Scripts match the agent-readiness-v0.2.0 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest, which shows edits but not who sealed it"
+        "value": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it"
       },
       {
         "label": "Integrity",
@@ -627,7 +629,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "ec54274f7483"
+        "value": "37727073ab7b"
       },
       {
         "label": "Planted faults",
@@ -664,7 +666,7 @@
       "result": "Unproven on this machine (could be 1)",
       "ran": "the level rules over the active component, healthy-node",
       "where": "in a fresh copy on the host, because this machine has no container runtime",
-      "happened": "Set by healthy-node, held by healthy-node: installs from the lockfile in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM), healthy-node: builds in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) and healthy-node: passes every test in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM).",
+      "happened": "Set by healthy-node, held by healthy-node: installs in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM), healthy-node: builds in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) and healthy-node: passes every test in a clean environment, blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM).",
       "rule": "The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it. Unproven is a result of its own, not Level 0: no Level 1 check failed, and the ones left were blocked on this machine."
     },
     {
@@ -673,17 +675,17 @@
       "result": "Unproven on this machine (could be 1)",
       "ran": "`node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass)",
       "where": "in a fresh copy on the host, with no container",
-      "happened": "Held unproven by installs from the lockfile in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM), builds in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) and passes every test in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM)",
-      "rule": "Level 1 needs: installs from the lockfile in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine."
+      "happened": "Held unproven by installs in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM), builds in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM) and passes every test in a clean environment: blocked on this machine (passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM)",
+      "rule": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine."
     },
     {
       "kind": "condition",
-      "subject": "healthy-node: installs from the lockfile in a clean environment",
+      "subject": "healthy-node: installs in a clean environment",
       "result": "blocked on this machine",
       "ran": "`npm ci` (pass)",
       "where": "in a fresh copy on the host, with no container",
       "happened": "passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM",
-      "rule": "Level 1 needs it: installs from the lockfile in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
+      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo."
     },
     {
       "kind": "condition",

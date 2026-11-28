@@ -30,7 +30,7 @@ import { makeRecipe } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
 import { loadSealedAudit, readHistory } from "./history.ts";
 import { paths, plantSeed, refreshTree } from "./workspace.ts";
-import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, normalizedEnv, offlineCommand, provesIn, runCanary, vmNotDetectedNote } from "./proofenv.ts";
+import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, normalizedEnv, offlineCommand, provesIn, runCanary, thisMachine, unclearMachineNote } from "./proofenv.ts";
 import type { Canary, ProofEnv, VmDetection } from "./proofenv.ts";
 import { loadRubric } from "./rubric.ts";
 import { lease } from "./session.ts";
@@ -1360,7 +1360,7 @@ export function recordNetwork(audit: Audit, exs: Executors): void {
 // budgetTotalMinutes: the replay's whole budget, which bounds how long its containers live.
 export function makeExecutors(audit: Audit, copyDir: string, runtimePref: string, log: (s: string) => void, imageOverride?: string, allowHost?: boolean, repoWide = true, vmDetected?: VmDetection | null, budgetTotalMinutes?: number): Executors {
   assertPlatformSupported();
-  const vm = vmDetected === undefined ? detectDisposableVm() : vmDetected;
+  const vm = vmDetected === undefined ? detectDisposableVm(thisMachine(), audit.environment.disposable ?? null) : vmDetected;
   const lifetimeSec = containerLifetimeSec(budgetTotalMinutes ?? loadRubric(audit.rubric).budgets.totalMinutes);
   const exs = pickExecutors(audit, copyDir, runtimePref, log, imageOverride, allowHost, repoWide, vm, lifetimeSec);
   recordProofEnv(audit, exs.repo, vm);
@@ -1446,8 +1446,11 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
   delete audit.environment.imageDigest;
   delete audit.environment.images;
   const image = wanted[0]?.image ?? plan[0].image;
-  const unseen = !runtime && !vm ? vmNotDetectedNote() : null;
-  if (unseen) log(unseen);
+  const unseen = !runtime && !vm && hostAllowed(allowHost) ? unclearMachineNote(thisMachine(), audit.environment.disposable ?? null) : null;
+  if (unseen) {
+    log(unseen);
+    audit.environment.machineNote = unseen;
+  } else delete audit.environment.machineNote;
   if (hostAllowed(allowHost)) {
     audit.environment.containerRuntime = null;
     audit.environment.image = null;

@@ -63,6 +63,9 @@ export interface ReleaseManifest {
   version: string;
   tag: string;
   scriptsDigest: string;
+  // True until the release passes its gate and the tag is made; `npm run release-manifest -- --release`
+  // drops it in the commit the tag points to.
+  candidate?: boolean;
 }
 
 export function releaseManifest(): ReleaseManifest | null {
@@ -428,6 +431,7 @@ export function assertDraft(audit: Audit): void {
 
 export function saveDraft(p: Paths, audit: Audit): void {
   assertDraft(audit);
+  if (process.env.SA_READINESS_NOW) audit.clockPinned = true;
   writeJson(join(p.work, audit.id, "audit.json"), audit);
   const f = digestFile(p, audit.id);
   if (!f || !exists(dirname(f))) fail(`${audit.id}'s temp folder is gone, so the draft can't be saved with its digest. Start again with \`readiness init --force\`.`);

@@ -236,7 +236,7 @@ function summary(r: ReportJson): string {
   out.push(`<p class="headline">${esc(ex.headline)}</p>`);
   out.push(`<div class="ladder">${ladderSvg(r)}</div>`, ladderText(r));
   const def = levelDefinition(r);
-  out.push(`<p class="def">${def ? `${esc(def)} ` : "No level is marked: this audit couldn't give one. "}${esc(EXPERIMENTAL_NOTE)}</p>`);
+  out.push(`<p class="def">${def ? `${esc(def)} ` : "No level is marked: this audit couldn't give one. "}${esc(EXPERIMENTAL_NOTE)}${(markedLevel(r) ?? 0) >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</p>`);
   const move = nextMove(r);
   if (move) {
     out.push(`<div class="move" id="next-move"><p class="what">Next move${move.step !== null ? ` · step ${move.step}` : ""}${move.experimental ? ' <span class="exp">experimental</span>' : ""}</p><h3>${inline(move.title)}</h3><p>${inline(move.unlocks)}</p><dl class="facts"><dt>Effort and owner</dt><dd>${inline(move.effort)}</dd>${move.decision ? `<dt>Decision</dt><dd>${inline(move.decision)}.</dd>` : ""}</dl><p class="small" style="margin:var(--s-3) 0 0"><a href="#${anchor(move.itemId)}">How to do it, and the evidence</a></p></div>`);
@@ -326,7 +326,7 @@ function roadmap(r: ReportJson): string {
       const state = here !== null && here >= L ? "reached" : (here ?? -1) + 1 === L ? "next" : "later";
       const needs = L === 1 ? r.details.levelRules.level1 : L === 2 ? r.details.levelRules.level2 : `Level ${L} means: ${s.meaning.charAt(0).toLowerCase()}${s.meaning.slice(1).replace(/\.$/, "")}`;
       const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
-      out.push(`<div class="lvl ${state}"><div class="tag">${state}${isExperimental(L) ? '<br><span class="exp" style="margin:0">experimental</span>' : ""}</div><div><h3>Level ${L}, ${esc(s.plain)}</h3><div class="small muted">${esc(needs)}.</div>`);
+      out.push(`<div class="lvl ${state}"><div class="tag">${state}${isExperimental(L) ? '<br><span class="exp" style="margin:0">experimental</span>' : ""}</div><div><h3>Level ${L}, ${esc(s.plain)}</h3><div class="small muted">${esc(needs)}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</div>`);
       if (items.length) out.push(`<ul>${items.map((g) => `<li><strong>Step ${g.orders.length > 1 ? `${g.orders[0]} to ${g.orders[g.orders.length - 1]}` : g.orders[0]}${g.done ? ", done" : ""}:</strong> ${inline(g.title)} <span class="status">· unlocks ${inline(g.unlocks)} · ${esc(g.statusText)}</span></li>`).join("")}</ul>`);
       else if (state !== "reached") out.push(`<p class="small muted" style="margin:var(--s-1) 0 0">${state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached."}</p>`);
       out.push(`</div></div>`);
@@ -455,6 +455,7 @@ function about(r: ReportJson): string {
   const fromFile = r.details.outcomes !== null && r.details.outcomes.source !== "GitHub through gh";
   const lines: string[] = [];
   if (r.audit.seedPinned) lines.push("Eval run with a pinned seed; not a production result.");
+  if (r.audit.clockPinned) lines.push("Eval run with its clock set by SA_READINESS_NOW; not a production result.");
   if (fromFile) lines.push("Outcomes come from a recorded PR file, not GitHub; not a production result.");
   lines.push(`${r.audit.sealStatus}.`);
   if (r.audit.staleCopy) lines.push(r.audit.staleCopy);

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { fail, nowIso } from "./util.ts";
 import type { Executor } from "./replay.ts";
 import type { Rubric } from "./rubric.ts";
 
@@ -37,8 +38,11 @@ export interface ProofEnv {
 }
 
 export interface VmDetection {
-  kind: "cursor_cloud_agent";
+  // How the machine was found disposable: a sign of a Cursor Cloud Agent VM, a container, an
+  // ephemeral CI runner, or the user's answer to the audit's question.
+  kind: "cursor_cloud_agent" | "container" | "ci_runner" | "declared";
   label: string;
+  // The signs that fired, or "declared by the user" with their words.
   signals: string[];
 }
 
@@ -47,23 +51,111 @@ export interface VmDetection {
 // same on every machine.
 export const VM_DETECT_ENV = "SA_READINESS_VM_DETECT";
 
-// A disposable cloud VM is detected, never declared: a flag or a variable the agent could set
-// would let any laptop prove Level 1. A Cursor Cloud Agent runs on a Linux VM made for the run,
-// with the agent's daemon at /exec-daemon and the run's secrets listed in CLOUD_AGENT_* variables;
-// a desktop agent has neither. The report names the signals it saw.
-// The line a Linux run with no container runtime logs when neither sign of a cloud VM is there, so a
-// renamed signal shows up as a visible line rather than a silent "unproven".
-export function vmNotDetectedNote(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform, exists: (p: string) => boolean = existsSync): string | null {
-  if (env[VM_DETECT_ENV] === "off" || platform !== "linux") return null;
-  if (exists("/exec-daemon") || Object.keys(env).some((k) => k.startsWith("CLOUD_AGENT_"))) return null;
-  return "This Linux machine shows neither sign of a Cursor Cloud Agent VM (/exec-daemon and CLOUD_AGENT_* variables), so it isn't treated as a disposable VM.";
+export interface MachineProbe {
+  env: NodeJS.ProcessEnv;
+  platform: string;
+  isFile: (p: string) => boolean;
+  isSocket: (p: string) => boolean;
+  read: (p: string) => string;
 }
 
-export function detectDisposableVm(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform, exists: (p: string) => boolean = existsSync): VmDetection | null {
-  if (env[VM_DETECT_ENV] === "off" || platform !== "linux") return null;
-  const vars = ["CLOUD_AGENT_INJECTED_SECRET_NAMES", "CLOUD_AGENT_ALL_SECRET_NAMES"].filter((k) => env[k] !== undefined);
-  if (!exists("/exec-daemon") || vars.length === 0) return null;
-  return { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["/exec-daemon", ...vars] };
+const safe = <T>(f: () => T, fallback: T): T => {
+  try {
+    return f();
+  } catch {
+    return fallback;
+  }
+};
+
+export const thisMachine = (): MachineProbe => ({
+  env: process.env,
+  platform: process.platform,
+  isFile: (p) => safe(() => statSync(p).isFile(), false),
+  isSocket: (p) => safe(() => statSync(p).isSocket(), false),
+  read: (p) => safe(() => readFileSync(p, "utf8"), ""),
+});
+
+// Whether this machine is disposable, in three outcomes (Andrew, Nov 27). Detected: one clear sign
+// is enough, and the report names it. Unclear: a Linux machine with no clear sign, which the agent
+// asks the user about once (`readiness disposable`). Not a question: another OS, or detection off.
+// Any one sign can be faked by whoever sets one variable or makes one file, which the README says;
+// these lists are the one place to tighten it.
+type Sign = { kind: VmDetection["kind"]; name: string; seen: (m: MachineProbe) => boolean };
+const CLEAR_SIGNS: Sign[] = [
+  { kind: "cursor_cloud_agent", name: "the agent daemon in /exec-daemon", seen: (m) => m.isFile("/exec-daemon/exec-daemon") && m.isFile("/exec-daemon/exec_daemon_version") },
+  { kind: "cursor_cloud_agent", name: "CLOUD_AGENT_* secret-list variables", seen: (m) => ["CLOUD_AGENT_INJECTED_SECRET_NAMES", "CLOUD_AGENT_ALL_SECRET_NAMES"].some((k) => m.env[k] !== undefined) },
+  { kind: "cursor_cloud_agent", name: "the pod's init as process 1", seen: (m) => m.read("/proc/1/cmdline").split("\0").some((a) => a === "/pod-daemon") },
+  { kind: "cursor_cloud_agent", name: "the pod's identity socket at /run/cursor/api.sock", seen: (m) => m.isSocket("/run/cursor/api.sock") },
+  { kind: "container", name: "/.dockerenv", seen: (m) => m.isFile("/.dockerenv") },
+  { kind: "container", name: "/run/.containerenv", seen: (m) => m.isFile("/run/.containerenv") },
+  { kind: "container", name: "a container runtime's cgroup for process 1", seen: (m) => /\b(docker|kubepods|containerd|libpod|lxc)\b/.test(m.read("/proc/1/cgroup")) },
+  { kind: "ci_runner", name: "a GitHub-hosted Actions runner (RUNNER_ENVIRONMENT=github-hosted)", seen: (m) => m.env.GITHUB_ACTIONS === "true" && m.env.RUNNER_ENVIRONMENT === "github-hosted" },
+];
+// Hints that a machine may be disposable but don't show it: every Linux VM and WSL2 report them.
+const HINTS: { name: string; seen: (m: MachineProbe) => boolean }[] = [
+  { name: "a CPU that reports a hypervisor", seen: (m) => /^flags\s*:.*\bhypervisor\b/m.test(m.read("/proc/cpuinfo")) },
+  { name: "WSL", seen: (m) => /microsoft/i.test(m.read("/proc/version")) },
+];
+const LABELS: Record<VmDetection["kind"], string> = { cursor_cloud_agent: "a Cursor Cloud Agent VM", container: "a container", ci_runner: "an ephemeral CI runner", declared: "a machine the user declared disposable" };
+
+export type MachineVerdict = { outcome: "detected"; vm: VmDetection } | { outcome: "unclear"; hints: string[] } | null;
+
+export function classifyMachine(m: MachineProbe = thisMachine()): MachineVerdict {
+  if (m.env[VM_DETECT_ENV] === "off" || m.platform !== "linux") return null;
+  const seen = CLEAR_SIGNS.filter((s) => s.seen(m));
+  if (seen.length) return { outcome: "detected", vm: { kind: seen[0].kind, label: LABELS[seen[0].kind], signals: seen.map((s) => s.name) } };
+  return { outcome: "unclear", hints: HINTS.filter((h) => h.seen(m)).map((h) => h.name) };
+}
+
+// The user's answer to the audit's question, recorded in the draft by `readiness disposable`.
+export interface DisposableAnswer {
+  answer: "yes" | "no";
+  note: string;
+  at: string;
+}
+
+export const DISPOSABLE_QUESTION = "Is this machine disposable, safe for the audit to run repo code on?";
+
+// The one place that decides whether host mode runs on a disposable machine: a clear sign, or on an
+// unclear machine the user's yes. A no, or no answer, leaves host mode, where Level 1 is unproven.
+export function detectDisposableVm(m: MachineProbe = thisMachine(), answer: DisposableAnswer | null = null): VmDetection | null {
+  const v = classifyMachine(m);
+  if (!v) return null;
+  if (v.outcome === "detected") return v.vm;
+  return answer?.answer === "yes" ? { kind: "declared", label: LABELS.declared, signals: [`${DECLARED} ("${answer.note}")`] } : null;
+}
+
+// Checks an answer before `readiness disposable` records it: only on a machine the audit asks about,
+// once per audit, and in the user's own words, never the question pasted back.
+export function disposableAnswer(audit: { id: string; environment: { disposable?: DisposableAnswer } }, answer: string | undefined, note: string, clean: (s: string) => string = (s) => s, m: MachineProbe = thisMachine()): DisposableAnswer {
+  if (answer !== "yes" && answer !== "no") fail(`Pass --answer yes or --answer no: the user's answer to "${DISPOSABLE_QUESTION}"`);
+  const words = note.trim();
+  if (!words) fail("Pass --note with the user's own words. Record an answer only after the user gives it; never answer the question yourself.");
+  const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/\s+/g, " ").trim();
+  if (plain(words).includes(plain(DISPOSABLE_QUESTION))) fail("The note repeats the question. Ask the user, and pass their answer in their words.");
+  const v = classifyMachine(m);
+  if (!v) fail("This machine isn't one the audit asks about: it isn't Linux, or SA_READINESS_VM_DETECT is off. Host mode here never proves Level 1.");
+  if (v.outcome === "detected") fail(`No need to ask: the audit detected ${v.vm.label} (${v.vm.signals.join(", ")}).`);
+  if (audit.environment.disposable) fail(`${audit.id} already holds the user's answer (${audit.environment.disposable.answer}); the question is asked once per audit.`);
+  return { answer, note: clean(words).slice(0, 300), at: nowIso() };
+}
+
+// How the report names why a machine counted as disposable: the signs that fired, or the user's answer.
+export const DECLARED = "declared by the user";
+export function vmBasis(signals: string[] | undefined): string {
+  if (!signals?.length) return "";
+  return signals[0].startsWith(DECLARED) ? signals.join(" and ") : `detected by ${signals.join(" and ")}`;
+}
+
+// The line a Linux run with no container runtime logs when it can't tell whether the machine is
+// disposable: the question to ask, or what the recorded no means.
+export function unclearMachineNote(m: MachineProbe = thisMachine(), answer: DisposableAnswer | null = null): string | null {
+  const v = classifyMachine(m);
+  if (v?.outcome !== "unclear") return null;
+  if (answer?.answer === "no") return "The user said this machine isn't disposable, so host mode runs here and Level 1 is unproven.";
+  if (answer?.answer === "yes") return null;
+  const hints = v.hints.length ? ` (it shows ${v.hints.join(" and ")}, which any Linux VM does)` : "";
+  return `The audit can't tell whether this machine is disposable${hints}. Ask the user once: "${DISPOSABLE_QUESTION}" Record their answer with \`readiness disposable --answer yes|no --note "<their words>"\` and replay; without one, host mode runs here and Level 1 is unproven.`;
 }
 
 // Which environments prove Level 1 is the rubric's: rubrics before proof.environments prove only
