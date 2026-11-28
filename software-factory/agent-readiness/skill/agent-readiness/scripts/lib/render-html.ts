@@ -1,4 +1,4 @@
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, fmtDuration, levelResult, levelShort, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, stepOf, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, fmtDuration, levelResult, levelShort, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, stateWord, stepOf, waiverHint } from "./format.ts";
 import type { Level, ReportJson } from "./types.ts";
 
 // report.html: the same sealed report.json as report.md, as one self-contained page. Inline CSS and
@@ -415,7 +415,7 @@ function details(r: ReportJson): string {
   for (const c of comps.excluded) out.push(`<tr><td><code>${esc(c.id)}</code></td><td><code>${esc(c.path)}</code></td><td>${esc(c.toolchain)}</td><td class="num">${c.reason.startsWith("not a component") ? "n/a" : `${Math.round(c.changeShare * 100)}%`}</td><td>not assessed: ${esc(c.reason)}</td></tr>`);
   const noResults = r.maturity.outcome === "not_assessed";
   out.push(`</tbody></table><p class="small">Repo level: ${esc(levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => `${l} ${r.scale[l].name}`))}. ${esc(r.maturity.rule)}</p>`);
-  if (r.maturity.capReasons.length) out.push(`<p class="small">${esc(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level}:`)}</p><ul class="small">${r.maturity.capReasons.map((c) => `<li>${c.component === "*" ? "Repo" : `<code>${esc(c.component)}</code>`}: ${esc(c.label)}, ${esc(c.state === "blocked" ? "blocked on this machine" : c.state === "unknown" ? "not proven" : "not met")} (${esc(c.reason)}).</li>`).join("")}</ul>`);
+  if (r.maturity.capReasons.length) out.push(`<p class="small">${esc(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level}:`)}</p><ul class="small">${r.maturity.capReasons.map((c) => `<li>${c.component === "*" ? "Repo" : `<code>${esc(c.component)}</code>`}: ${esc(c.label)}, ${esc(stateWord(c.state))} (${esc(c.reason)}).</li>`).join("")}</ul>`);
   out.push(`<p class="small"><strong>Standard level:</strong> ${esc(r.details.levelRules.level1)}. ${esc(r.details.levelRules.level2)}.${r.details.levelRules.scenarios.map((s) => ` <strong>${esc(s.label)} scenario:</strong> ${esc(s.bar)}.`).join("")}</p>`);
   const oc = r.details.outcomes;
   out.push(`<h3>Agent PR outcomes</h3>`);

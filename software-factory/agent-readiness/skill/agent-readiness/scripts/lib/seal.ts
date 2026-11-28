@@ -6,7 +6,7 @@ import { assessedLanguages, weakening, weakeningText } from "./diff.ts";
 import { ghJson } from "./gh.ts";
 import { HISTORY_BRANCH, appendHistory, loadSealedAudit, maskSecrets, readHistory, readRoadmap, readSealedFile, storeAudit, storeRecheck, writeLatest, writeRoadmap } from "./history.ts";
 import type { NamedValue } from "./history.ts";
-import type { LevelResult } from "./levels.ts";
+import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { activeComponents, capAt, componentLevel, level3Run, outcomeLevel, partialCoverage, previousAtLevel3, recheckStates, repoLevel, scenariosFor, statesOf } from "./levels.ts";
 import { emptyStats } from "./outcomes.ts";
 import { budgetFloors, checkExecutors, makeExecutors, newBudget, phaseRow, reapOrphans, registryValuesOf, revealMutants, runContracts, workspacePackages } from "./replay.ts";
@@ -57,7 +57,7 @@ export function sealStatusFor(scriptsDigest: string, keyed = Boolean(sealKey()))
 export interface ComponentResult {
   level: Level;
   couldBe: Level | null;
-  outcomeReasons: string[];
+  outcomeReasons: OutcomeReason[];
   unproven?: boolean;
   undetermined?: boolean;
 }
@@ -69,11 +69,11 @@ export interface Computed {
   // Tier 3: only the scenarios a user added, under the components they apply to.
   scenarioLevels: Map<string, Map<ScenarioId, LevelResult>>;
   // Tier 1: the repo rollup over the active components.
-  repo: { level: Level; couldBe: Level | null; setBy: string[]; outcomeReasons: string[]; unproven?: boolean; undetermined?: boolean };
+  repo: { level: Level; couldBe: Level | null; setBy: string[]; outcomeReasons: OutcomeReason[]; unproven?: boolean; undetermined?: boolean };
   active: Set<string>;
 }
 
-export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], targets: Targets | null = null): Computed {
+export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], targets: Targets | null = null, owner: string | null = null): Computed {
   const comps = audit.profile!.components.filter((c) => c.assessed);
   const states = new Map<string, CompStates>();
   for (const c of comps) states.set(c.id, componentStates(audit, rubric, c.id));
@@ -84,7 +84,7 @@ export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], ta
   for (const c of comps) {
     const s = statesOf(states.get(c.id)!);
     const proven = componentLevel(rubric, s);
-    const measured = outcomeLevel(rubric, { level2: proven.level === 2, targets, outcomes: o ? { agent: o.byComponent[c.id] ?? emptyStats(), control: o.control, truncated: o.truncated, windowDays: o.window.days } : null, previousAtLevel3: previousAtLevel3(history, c.id), level3Run: level3Run(history, c.id, run) });
+    const measured = outcomeLevel(rubric, { level2: proven.level === 2, targets, outcomes: o ? { agent: o.byComponent[c.id] ?? emptyStats(), control: o.control, truncated: o.truncated, windowDays: o.window.days } : null, previousAtLevel3: previousAtLevel3(history, c.id), level3Run: level3Run(history, c.id, run), owner });
     levels.set(c.id, { level: measured.level ?? proven.level, couldBe: measured.level ? null : proven.couldBe, outcomeReasons: measured.reasons, ...(!measured.level && proven.unproven ? { unproven: true } : {}), ...(!measured.level && proven.undetermined ? { undetermined: true } : {}) });
     const m = new Map<ScenarioId, LevelResult>();
     for (const id of scenariosFor(rubric, audit.scenarios ?? [], c.id)) m.set(id, componentLevel(rubric, s, id));
@@ -92,7 +92,7 @@ export function compute(audit: Audit, rubric: Rubric, history: HistoryLine[], ta
   }
   const active = activeComponents(rubric, audit.profile!.components, history);
   const r = repoLevel(new Map([...levels.entries()].map(([id, l]) => [id, { level: l.level, couldBe: l.couldBe, missing: [], unknown: [], ...(l.unproven ? { unproven: true } : {}), ...(l.undetermined ? { undetermined: true } : {}) }])), active);
-  const outcomeReasons = [...new Set(r.setBy.flatMap((id) => levels.get(id)?.outcomeReasons ?? []))];
+  const outcomeReasons = [...new Map(r.setBy.flatMap((id) => levels.get(id)?.outcomeReasons ?? []).map((x) => [x.text, x])).values()];
   return { states, levels, scenarioLevels, repo: { ...r, outcomeReasons }, active };
 }
 
@@ -118,7 +118,7 @@ export function supportDocIn(repo: string): string | null {
 export function buildSealedReport(audit: Audit, rubric: Rubric, history: HistoryLine[], prevRoadmap: Roadmap | null, repo: string, storedAt: string, previousReport: ReportJson | null = null): SealedReport {
   if (!audit.profile) fail("Run `readiness scan` before sealing.");
   refreshAssetStatus(audit.assets, audit.instructions);
-  const c = compute(audit, rubric, history, prevRoadmap?.targets ?? null);
+  const c = compute(audit, rubric, history, prevRoadmap?.targets ?? null, prevRoadmap?.owner ?? null);
   const noResults = noRealResults(audit, c.states);
   // With no real results there is nothing to plan fixes from; only the decisions stay open.
   const rm = updateRoadmap(prevRoadmap, { audit, rubric, components: audit.profile.components, states: c.states, active: c.active, outcomes: audit.outcomes, decisionsOnly: Boolean(noResults) });

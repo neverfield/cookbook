@@ -1,4 +1,4 @@
-import { levelResult } from "./format.ts";
+import { levelResult, stateWord } from "./format.ts";
 import type { ModelInput } from "./model.ts";
 import { INSTRUCTION_RULES, SAFETY_RULES } from "./static.ts";
 import type { Audit, CondId, CondState, Evidence, Explanation, InstructionItem, ReportJson, ReportWaivers, SafetyFinding } from "./types.ts";
@@ -7,13 +7,12 @@ import type { Rubric } from "./rubric.ts";
 import { vmBasis } from "./proofenv.ts";
 import { usedWaivers } from "./waivers.ts";
 
-const STATE_WORD: Record<CondState, string> = { met: "met", not_met: "not met", unknown: "not proven", blocked: "blocked on this machine" };
-
 const STATE_RULE: Record<CondState, string> = {
   met: "Met means it ran at the strength the check requires and passed.",
   not_met: "Not met means it ran and failed, or the repo lacks what it needs.",
   unknown: "Not proven means it didn't run, or ran below the strength the check requires.",
   blocked: "Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+  not_measured: "Not yet measured means the audit lacked an input the condition is measured from; that never counts against the repo.",
 };
 
 const STATIC_PLACE = "read from the audited commit's files, nothing ran";
@@ -105,7 +104,7 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
     const evs = contract.map((k) => [...audit.evidence].reverse().find((e) => e.contractId === k.id)).filter((e): e is Evidence => Boolean(e));
     const ran = contract.length ? list(contract.map((k) => { const e = evs.find((x) => x.contractId === k.id); return `${commandAt(k.command, k.cwd)} (${e ? verdictWord(e, rubric) : "not run"})`; }), 6) : "no command: the scan found none to run";
     const result = levelResult(c);
-    const held = c.capReasons.map((k) => `${k.label}: ${STATE_WORD[k.state]} (${k.reason})`);
+    const held = c.capReasons.map((k) => `${k.label}: ${stateWord(k.state)} (${k.reason})`);
     const happened = c.level === null ? "no level: the audit has no real check results to give one from" : held.length ? `Held ${c.unproven ? "unproven" : `at Level ${c.level}`} by ${list(held, 6)}` : c.level >= 4 ? "every condition up to Level 4 is met" : `every Level ${c.level} condition is met`;
     out.push({ kind: "level", subject: c.id, result, ran, where: evs.length ? places(audit, evs) : environmentLine(input), happened, rule: c.unproven ? `${rules} Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine.` : rules });
   }
@@ -141,7 +140,7 @@ function conditions(input: ModelInput): Explanation[] {
       const evs = evidenceFor(audit, d.evidence);
       const offline = (c === "clean.test" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
       const canary = c === "commands" && rubric.canary?.typecheck ? ` ${CANARY_RULE}` : "";
-      out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: STATE_WORD[d.state], ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary });
+      out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: stateWord(d.state), ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary });
     }
   }
   return out;
@@ -181,7 +180,7 @@ function repoLevel(input: ModelInput, report: ReportJson): Explanation {
   const m = report.maturity;
   const active = [...input.active];
   const result = levelResult({ level: m.outcome === "not_assessed" ? null : m.level, couldBe: m.couldBe, unproven: m.unproven, status: m.status });
-  const held = m.capReasons.map((k) => `${k.component === "*" ? "repo" : k.component}: ${k.label}, ${STATE_WORD[k.state]} (${k.reason})`);
+  const held = m.capReasons.map((k) => `${k.component === "*" ? "repo" : k.component}: ${k.label}, ${stateWord(k.state)} (${k.reason})`);
   const share = report.executive.unassessed?.share ?? 0;
   const coverage = share > 0.5 ? ` It covers only ${Math.round((1 - share) * 1000) / 10}% of recent changes: ${report.executive.unassessed!.text}.` : "";
   const happened = report.maturity.outcome === "not_assessed" ? report.executive.headline : `${m.setBy.length ? `Set by ${list(m.setBy)}` : "No component sets it"}${held.length ? `, held by ${list(held, 6)}` : ""}.${coverage}`;

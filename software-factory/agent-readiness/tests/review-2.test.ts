@@ -216,11 +216,11 @@ describe("fixes from the second independent review", () => {
     const base = { level2: true, targets, previousAtLevel3: null, level3Run: [] };
     const longWindow = outcomeLevel(next, { ...base, outcomes: { agent: stats(25, 22, 20, 2), control, windowDays: 365 } });
     assert.equal(longWindow.level, null);
-    assert.match(longWindow.reasons[0], /measured over a 30-day window; this one was 365 days/);
+    assert.match(longWindow.reasons[0].text, /measured over a 30-day window; this one was 365 days/);
     const fewCi = { ...stats(25, 22, 1, 2), firstTimeCiKnown: 1 };
     const r = outcomeLevel(next, { ...base, outcomes: { agent: fewCi, control, windowDays: 30 } });
     assert.equal(r.level, null);
-    assert.match(r.reasons.join("; "), /only 1 agent PRs have a finished first CI run/);
+    assert.match(r.reasons.map((x) => x.text).join("; "), /only 1 agent PRs have a finished first CI run/);
   });
 
   test("seal leaves out history lines that don't match a sealed audit", () => {

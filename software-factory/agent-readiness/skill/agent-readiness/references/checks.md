@@ -82,9 +82,9 @@ Part 5 lists six signals read from files. None of them sets a level or appears i
 
 An environment setup whose install or start uses `sudo` is listed in the agent assets as not a working setup, and `draft-skill` never puts a sudo command into agent setup.
 
-## Met, not met, blocked and unknown
+## Met, not met, blocked, unknown and not yet measured
 
-Every condition ends in one of four states. Met and not met come from a run at the strength the check needs. Blocked means a limit of this machine kept the deciding run from happening. Unknown means it didn't run for another reason, such as the time budget. A level needs every condition met.
+Every condition ends in one of five states. Met and not met come from a run at the strength the check needs. Blocked means a limit of this machine kept the deciding run from happening. Unknown means it didn't run for another reason, such as the time budget. Not yet measured (from 2026-12-beta's Nov 28 amendment) means the audit lacked an input the condition is measured from: Level 3 targets or an owner nobody has recorded, PR outcomes the audit didn't read, or, for Level 4, an earlier window. It never counts against the repo and never makes a result unproven. A level needs every condition met.
 
 No real results, no level: when no Level 1 check ran and passed, or failed for a reason in the repo, the report gives no level, plans no actions, adds no roadmap steps and says why. That covers an audit where no component could be assessed, where every check was blocked on this machine, and the read-only tier.
 

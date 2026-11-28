@@ -12,7 +12,7 @@
 
 Level ladder: 0 Not bootable → 1 Bootable → **[2 Verifiable]** → 3 Delegable → 4 Scalable
 
-Level 2 means: agents can check their own work: the commands pass, the tests catch planted faults, the instructions are accurate and normal work needs no production access. Level 3 (experimental) needs: agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10). Levels 3 and 4 are experimental: they measure agent PR outcomes, and this version doesn't yet validate them end to end. Level 2 is the proven top of this version.
+Level 2 means: agents can check their own work: the commands pass, the tests catch planted faults, the instructions are accurate and normal work needs no production access. Level 3 (experimental) needs: agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10), and the repo has a recorded owner. Levels 3 and 4 are experimental: they measure agent PR outcomes, and this version doesn't yet validate them end to end. Level 2 is the proven top of this version.
 
 - **Components ready for agents:** 1 of 1. Every active component is at Level 2. Level 3 (experimental) is measured on agent PRs, not components.
 - **Agent PRs that pass CI the first time:** not measured. Not measured yet: give the audit read access to pull requests, then rerun it to measure this.
@@ -23,7 +23,7 @@ Level 2 means: agents can check their own work: the commands pass, the tests cat
 - **Components:** `.` (package.json).
 - **Commands:** `npm ci` (install; from readiness); `npm run build` (build, healthy-node; from package.json scripts.build); `npm run lint` (lint, healthy-node; from package.json scripts.lint); `npm run test` (test, healthy-node; from package.json scripts.test).
 - **Where they ran:** fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES), network cut for the tests.
-- **Toolchains the doctor found:** this machine: v22.14.0, 10.9.2.
+- **Toolchains the doctor found:** this machine: v22.23.4, 10.9.9.
 - **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of dc50d7a.
 
 </details>
@@ -36,7 +36,7 @@ This is the first audit, so there is nothing to compare yet. Rerun the audit aft
 
 > **Recommendation:** Decision needed: the merge rate, first-time CI pass rate and review load that mean agents handle work here. Also name an owner for agent readiness.
 
-Next: Level 3, delegable. It needs outcome targets your team sets and agent PRs that meet them: no Level 3 targets are recorded.
+Next: Level 3, delegable. It needs outcome targets your team sets, a recorded owner, and agent PRs that meet them: no Level 3 targets are recorded.
 
 1. **Set your Level 3 targets.** Needs a decision.
 
@@ -68,7 +68,7 @@ Level 2 needs: build, lint, type-check and test commands pass, tests catch plant
 
 ### Level 3, delegable (next, experimental)
 
-Level 3 means: agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10). Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`).
+Level 3 means: agent PRs meet the outcome targets your team set, over at least 20 agent PRs in the window (never fewer than 10), and the repo has a recorded owner. Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`).
 
 - [ ] Step 2: Give agents work in healthy-node: unlocks measured agent work in healthy-node (can start now)
 - [ ] Step 3: Set your Level 3 targets: unlocks a definition of Level 3 for this repo (next, alongside step 1)
@@ -141,7 +141,7 @@ Repo level: 2 Verifiable. The repo level is the lowest level among active compon
 
 What holds the repo at Level 2:
 
-- Repo: agent PRs meet the team's targets, not met (no Level 3 targets are recorded).
+- Repo: agent PRs meet the team's targets, not yet measured (no Level 3 targets are recorded).
 
 - **Standard level:** Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
 
@@ -178,8 +178,8 @@ Every level, every unproven or not-assessed result and every finding, with what 
 
 | Result for | Result | What ran | Where it ran | What happened | Rule |
 |---|---|---|---|---|---|
-| repo | Level 2 | the level rules over the active component, healthy-node | in a fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES, with the network cut for the tests | Set by healthy-node, held by repo: agent PRs meet the team's targets, not met (no Level 3 targets are recorded). | The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it. |
-| healthy-node | Level 2 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass) | in a fresh copy on a disposable VM, with no container | Held at Level 2 by agent PRs meet the team's targets: not met (no Level 3 targets are recorded) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
+| repo | Level 2 | the level rules over the active component, healthy-node | in a fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES, with the network cut for the tests | Set by healthy-node, held by repo: agent PRs meet the team's targets, not yet measured (no Level 3 targets are recorded). | The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it. |
+| healthy-node | Level 2 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass) | in a fresh copy on a disposable VM, with no container | Held at Level 2 by agent PRs meet the team's targets: not yet measured (no Level 3 targets are recorded) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
 
 #### Conditions
 
@@ -253,7 +253,7 @@ Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 37727073ab7b
+- **Skill digest:** 9f7e4a2c6c58
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES), network cut for the tests
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity

@@ -40,7 +40,7 @@ const DONE_WHEN = ["commands", "faults", "instructions"];
 describe("rubric 2026-12-beta", () => {
   test("is the rubric new audits use, and lists what changed", () => {
     assert.equal(latestRubricVersion(), "2026-12-beta");
-    assert.equal((next.changes ?? []).length, 14);
+    assert.equal((next.changes ?? []).length, 15);
   });
 
   test("is written as JSON.stringify(rubric, null, 2), so a reformat never moves its digest", () => {
@@ -48,7 +48,7 @@ describe("rubric 2026-12-beta", () => {
     assert.equal(JSON.stringify(JSON.parse(text), null, 2) + "\n", text);
   });
 
-  test("changes only the type-check canary, the revert window, where a pass proves Level 1, the fault estimate, secret classes, instruction severities, three templates, three done-whens, one check's why, the not-assessed list, the unowned share, the folder-name hint's share, the Level 0 attribution rule, part 1's narration limits and the clean-environment labels", () => {
+  test("changes only the type-check canary, the revert window, where a pass proves Level 1, the fault estimate, secret classes, instruction severities, three templates, three done-whens, one check's why, the not-assessed list, the unowned share, the folder-name hint's share, the Level 0 attribution rule, part 1's narration limits, the clean-environment labels, and (Nov 28) the Level 3 owner and not-yet-measured outcomes", () => {
     const strip = (r: typeof next) => {
       const c = structuredClone(r) as Partial<typeof next> & Record<string, unknown>;
       delete c.version;
@@ -58,10 +58,14 @@ describe("rubric 2026-12-beta", () => {
       delete c.safety;
       delete c.severities;
       delete c.attribution;
+      const { owner: _o, unmeasured: _u, ...level3 } = r.level3;
+      c.level3 = level3;
+      c.scale = r.scale.map((x) => (x.level === 3 ? { ...x, meaning: x.meaning.replace(/, and the repo has a recorded owner\.$/, ".") } : x));
       const { killRate: _k, estimate: _e, caughtRuns: _r, scoped: _s, identity: _i, timeoutFactor: _t, minRunSec: _m, ...mutation } = r.mutation;
       c.mutation = mutation as typeof r.mutation;
       c.outcomes = { ...r.outcomes, revertDays: undefined, metrics: r.outcomes.metrics.filter((m) => m !== "reverted_within_days") };
       const { "commands:canary": _c, drive: _d, "safety:secret": _s2, ...templates } = r.templates;
+      templates.owner = { ...templates.owner, why: templates.owner.why.replace(/ Level 3 needs a recorded owner\.$/, "") };
       // The done-when and the step that proves it, for the steps whose done-when names a new audit.
       for (const id of DONE_WHEN) templates[id] = { ...templates[id], doneWhen: "", steps: templates[id].steps.map((s) => (/^Prove it/.test(s.title) ? { ...s, detail: "" } : s)) };
       // The Level 1 install no longer says "from the lockfile": a lockfile gates only the repo-wide scenario.
@@ -82,6 +86,8 @@ describe("rubric 2026-12-beta", () => {
     assert.deepEqual(next.templates["safety:secret"].steps.map((s) => s.title), ["Rotate first", "Move the values out", "Prove it"]);
     assert.equal(Object.keys(next.templates).indexOf("drive"), Object.keys(next.templates).indexOf("delegate") + 1, "the drive step comes right after giving agents work");
     assert.deepEqual([next.components.unowned, next.components.satelliteHintShare, beta.components.unowned, beta.components.satelliteHintShare], ["counted", 0.5, undefined, undefined]);
+    assert.deepEqual([next.level3.owner, next.level3.unmeasured, beta.level3.owner, beta.level3.unmeasured], ["required", "not_measured", undefined, undefined]);
+    assert.match(next.changes!.at(-1)!, /^Amended Nov 28, 2026/);
     assert.deepEqual([next.attribution, beta.attribution], [{ level0: "attributed", reruns: ["network", "tool"] }, undefined]);
     assert.deepEqual([next.part1.maxHeadlineWords, next.part1.maxGapWords, next.part1.levelNames, beta.part1.maxGapWords], [40, undefined, undefined, 22]);
     assert.deepEqual(["clean.install", "clean.build", "clean.test"].map((c) => next.conditions[c as keyof typeof next.conditions].label), ["installs in a clean environment", "builds in a clean environment", "passes every test in a clean environment"]);

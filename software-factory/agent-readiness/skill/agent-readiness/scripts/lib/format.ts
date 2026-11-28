@@ -1,5 +1,5 @@
 import { describeRate } from "./outcomes.ts";
-import type { Level, ReportJson } from "./types.ts";
+import type { CondState, Level, ReportJson } from "./types.ts";
 import { EMOJI, fmtDate, fmtShortDate, wordCount } from "./util.ts";
 import { WAIVER_FILE } from "./waivers.ts";
 
@@ -11,6 +11,26 @@ export const RERUN_NOTE = "Each command keeps the network on, where the audit ra
 // but never derive it a second way.
 
 export { EMOJI, WAIVER_FILE, describeRate, fmtDate, fmtShortDate, wordCount };
+
+// A condition state in the words every report surface uses.
+export function stateWord(state: CondState): string {
+  switch (state) {
+    case "met":
+      return "met";
+    case "not_met":
+      return "not met";
+    case "unknown":
+      return "not proven";
+    case "blocked":
+      return "blocked on this machine";
+    case "not_measured":
+      return "not yet measured";
+    default: {
+      const never: never = state;
+      return never;
+    }
+  }
+}
 
 export function list(items: string[]): string {
   if (items.length <= 1) return items.join("");
