@@ -42,8 +42,12 @@ export function seedAudit(ws: Workspace, c: EvalCase, opts: { daysAgo?: number; 
   harness(ws, c, args, { now });
 }
 
+export const OWNER = "Platform team";
+
+// Targets and an owner, both of which Level 3 needs.
 export function seedTargets(ws: Workspace, c: EvalCase): void {
   harness(ws, c, ["roadmap", "targets", ...TARGETS]);
+  harness(ws, c, ["roadmap", "owner", OWNER]);
 }
 
 export function seedRecheck(ws: Workspace, c: EvalCase, daysAgo = 0): void {
