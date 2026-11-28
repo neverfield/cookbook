@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "2ec59a881fdc77784c67410054115c5c4c6f6af0bbcea8b7f6979414c9fc4aa6",
+    "scriptsDigest": "b5dbd84a2bb1dbb3566f7c1a39e95ad0c699626031d7b8d2eb9ff15f7e57e71a",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -525,7 +525,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 73,
+        "durationMs": 70,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -549,7 +549,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 104,
+        "durationMs": 98,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -561,7 +561,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 101,
+        "durationMs": 96,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -573,7 +573,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 158,
+        "durationMs": 150,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
@@ -629,7 +629,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "2ec59a881fdc"
+        "value": "b5dbd84a2bb1"
       },
       {
         "label": "Planted faults",
