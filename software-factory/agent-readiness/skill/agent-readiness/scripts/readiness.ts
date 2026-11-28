@@ -190,7 +190,7 @@ function cmdScan(a: Args): void {
   if (agentWork && audit.tier !== "external-systems") log(`Agent work in the history (${agentWork}). Offer --tier external-systems so the report can measure agent PRs against other PRs; it reads pull requests through gh.`);
   log(`Contract: ${audit.contract.length} commands. Instructions: ${audit.instructions.length} items, ${instructionCounts(audit, rubric)}. Safety: ${blocking.length} blocking, ${audit.safety.length - blocking.length} listed.`);
   if (a.flags.strict) {
-    // Only an item that holds a level fails the check; a wrong README line or path is listed in the report.
+    // Only an item that holds a level fails the check; a wrong README or CONTRIBUTING line is listed in the report.
     const wrong = audit.instructions.filter((i) => i.result === "fail" && gatingInstruction(rubric, i));
     for (const i of wrong) log(`  wrong instruction ${i.source}:${i.line} \`${i.text}\`: ${i.reason}`);
     for (const s of blocking) log(`  blocking safety finding ${s.file}${s.line ? ":" + s.line : ""}: ${s.detail}`);
