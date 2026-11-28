@@ -117,6 +117,6 @@ describe("advice conditioned on class and file", () => {
     const audit = JSON.parse(readFileSync(join(repo, report.audit.storedAt, "audit.json"), "utf8"));
     assert.deepEqual(audit.safety.filter((s: { blocking: boolean }) => s.blocking), []);
     assert.ok(audit.safety.some((s: { rule: string; file: string }) => s.rule === "secret-generic" && s.file === "src/mediabot/clients/movies.py"));
-    assert.match(text, /no blocking safety findings from \d+ secret patterns over \d+ files; \d+ items? listed for review/);
+    assert.match(text, /\d+ values? needs? review: fix or waive/, "a generic value in shipped code holds Level 2 for review, without blocking");
   });
 });

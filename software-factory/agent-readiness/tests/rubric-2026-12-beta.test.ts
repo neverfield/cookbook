@@ -64,7 +64,7 @@ describe("rubric 2026-12-beta", () => {
       const { killRate: _k, estimate: _e, caughtRuns: _r, scoped: _s, identity: _i, timeoutFactor: _t, minRunSec: _m, ...mutation } = r.mutation;
       c.mutation = mutation as typeof r.mutation;
       c.outcomes = { ...r.outcomes, revertDays: undefined, metrics: r.outcomes.metrics.filter((m) => m !== "reverted_within_days") };
-      const { "commands:canary": _c, drive: _d, "safety:secret": _s2, ...templates } = r.templates;
+      const { "commands:canary": _c, drive: _d, "safety:secret": _s2, "safety:review": _s3, ...templates } = r.templates;
       templates.owner = { ...templates.owner, why: templates.owner.why.replace(/ Level 3 needs a recorded owner\.$/, "") };
       // The done-when and the step that proves it, for the steps whose done-when names a new audit.
       for (const id of DONE_WHEN) templates[id] = { ...templates[id], doneWhen: "", steps: templates[id].steps.map((s) => (/^Prove it/.test(s.title) ? { ...s, detail: "" } : s)) };
@@ -83,6 +83,8 @@ describe("rubric 2026-12-beta", () => {
     assert.deepEqual([next.proof?.environments, beta.proof], [["container", "disposable_vm"], undefined]);
     assert.deepEqual([next.mutation.killRate, beta.mutation.killRate, next.mutation.caughtRuns, next.mutation.scoped, next.mutation.identity, next.severities?.instructions], [undefined, 0.6, 1, true, "fault", "agent_commands_and_paths"]);
     assert.deepEqual(next.safety?.blockingSecretClasses, ["provider_token", "private_key", "url_credential"]);
+    assert.deepEqual(next.safety?.reviewSecretClasses, ["generic_assignment"]);
+    assert.equal(Object.keys(next.templates).indexOf("safety:review"), Object.keys(next.templates).indexOf("safety:secret") + 1);
     assert.deepEqual(next.templates["safety:secret"].steps.map((s) => s.title), ["Rotate first", "Move the values out", "Prove it"]);
     assert.equal(Object.keys(next.templates).indexOf("drive"), Object.keys(next.templates).indexOf("delegate") + 1, "the drive step comes right after giving agents work");
     assert.deepEqual([next.components.unowned, next.components.satelliteHintShare, beta.components.unowned, beta.components.satelliteHintShare], ["counted", 0.5, undefined, undefined]);

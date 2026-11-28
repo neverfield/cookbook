@@ -13,7 +13,7 @@ import type { Rubric } from "./rubric.ts";
 import { evidenceLabel, provingPlace } from "./rubric.ts";
 import { vmBasis } from "./proofenv.ts";
 import type { CompStates } from "./score.ts";
-import { UNDETERMINED, blockedBy, checkCounts, gatingInstruction } from "./score.ts";
+import { UNDETERMINED, blockedBy, checkCounts, gatingInstruction, heldForReview } from "./score.ts";
 import { RECORD_WORD, countVerdicts, verdictOf } from "./verdict.ts";
 import { sampledScope } from "./scope.ts";
 import type { ComponentResult } from "./seal.ts";
@@ -403,7 +403,7 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
     commands: failingKinds.length ? `${their} ${list(failingKinds)} ${failingKinds.length > 1 ? "commands fail" : "command fails"}` : canaryMissed ? `${their} type-check passes with a type error planted in the code` : `${their} checks don't all pass`,
     faults: `${their} tests can't yet catch wrong changes`,
     instructions: `${their} agent instructions don't match the repo`,
-    safety: input.audit.safety.filter((s) => s.blocking).every((s) => s.kind === "secret") ? "a secret is committed to the repo" : "normal work needs production access",
+    safety: !input.audit.safety.some((s) => s.blocking) && heldForReview(input.audit).length ? "values in the code that look like secrets need review" : input.audit.safety.filter((s) => s.blocking).every((s) => s.kind === "secret") ? "a secret is committed to the repo" : "normal work needs production access",
   };
   // Only a condition that failed is a "but"; one blocked here is named as unchecked, never as failing.
   const stateOf = (c: CondId) => rollup.setBy.map((id) => input.states.get(id)?.[c].state ?? "unknown");
@@ -676,7 +676,7 @@ function coverageLine(input: ModelInput): string {
   }
   if (ranTestsInContainer(audit)) line += " Tests and planted faults ran in a clean container with the network switched off, so a test that needs the internet fails here.";
   // Findings that don't block are still named, such as host mode being able to read local files.
-  const listed = audit.safety.filter((s) => !s.blocking && !s.waived).sort((a, b) => Number(a.kind === "secret") - Number(b.kind === "secret"));
+  const listed = audit.safety.filter((s) => !s.blocking && !s.waived && !s.review).sort((a, b) => Number(a.kind === "secret") - Number(b.kind === "secret"));
   if (listed.length) {
     const banned = (t: string) => input.rubric.part1.bannedTerms.some((b) => t.toLowerCase().includes(b.toLowerCase()));
     const shown = listed.slice(0, 5).map((s) => {
@@ -774,10 +774,12 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
   }
   if (checkId === "safety.execution_boundary") {
     const blocking = audit.safety.filter((s) => s.blocking);
-    const listed = audit.safety.filter((s) => !s.blocking);
+    const held = heldForReview(audit);
+    const listed = audit.safety.filter((s) => !s.blocking && !held.includes(s));
+    const outcome = blocking.length ? `failed: ${list(blocking.map((b) => b.detail))}` : held.length ? "not met" : "passed";
     const unread = notCheckedFor("manifestScripts", (audit.profile?.components ?? []).filter((c) => c.assessed).map((c) => c.language));
     const scope = unread.length ? `; install hooks and deploy scripts in manifests are not checked for ${list(unread)}` : "";
-    return { result: `${blocking.length ? `failed: ${list(blocking.map((b) => b.detail))}` : "passed"}${listed.length ? `; ${listed.length} ${listed.length === 1 ? "item" : "items"} listed for review` : ""}${scope}`, ok: blocking.length === 0 };
+    return { result: `${outcome}${held.length ? `; ${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive` : ""}${listed.length ? `; ${listed.length} ${listed.length === 1 ? "item" : "items"} listed for review` : ""}${scope}`, ok: blocking.length === 0 && held.length === 0 };
   }
   return { result: "", ok: null };
 }
@@ -1184,7 +1186,7 @@ const WAIVABLE_CHECK: Partial<Record<CondId, string>> = { instructions: "context
 function waiverStep(check: string): { title: string; detail: string } {
   return {
     title: "Waive a finding that is a false positive",
-    detail: `If a finding is wrong, don't change the repo to satisfy it: commit an entry to ${WAIVER_FILE} with "check": "${check}", "match" (the file or file:line), "reason" (why it is a false positive) and "by" (who reviewed it). The next audit reads the file from its commit and lists each waiver in part 5. A waiver can't cover a Level 1 check.`,
+    detail: `If a finding is wrong, don't change the repo to satisfy it: commit an entry to ${WAIVER_FILE} with "check": "${check}", "match" (the file, file:line, or file#name for a value assigned to that name), "reason" (why it is a false positive) and "by" (who reviewed it). The next audit reads the file from its commit and lists each waiver in part 5. A waiver can't cover a Level 1 check.`,
   };
 }
 

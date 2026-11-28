@@ -168,11 +168,11 @@ function safety(audit: Audit): Explanation[] {
   return audit.safety.map((s) => ({
     kind: "safety" as const,
     subject: s.file === "." ? "this audit" : `${s.file}${s.line ? `:${s.line}` : ""}`,
-    result: s.waived ? "waived" : s.blocking ? "blocks Level 2" : "listed for review",
+    result: s.waived ? "waived" : s.blocking ? "blocks Level 2" : s.review ? "holds Level 2 until reviewed" : "listed for review",
     ran: s.kind === "host_mode" ? "the repo's commands, in host mode" : "the secret and script scan",
     where: s.kind === "host_mode" ? "on the host, with --allow-host" : STATIC_PLACE,
     happened: s.waived ? `${s.waived.was}; waived by ${s.waived.waiver} (${s.waived.by}): ${s.waived.reason}` : s.detail,
-    rule: SAFETY_RULES[s.rule ?? SAFETY_FALLBACK[s.kind]] ?? SAFETY_RULES.secret,
+    rule: (s.review ? SAFETY_RULES["secret-review"] : SAFETY_RULES[s.rule ?? SAFETY_FALLBACK[s.kind]]) ?? SAFETY_RULES.secret,
   }));
 }
 

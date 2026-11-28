@@ -100,22 +100,30 @@ export interface SecretFinding {
   // Null when shipped; otherwise the kind of file that isn't (test, generated, docs or example).
   notShipped: string | null;
   blocking: boolean;
+  // Holds Level 2 until fixed or waived; never set together with blocking.
+  review?: boolean;
+  // For a generic assignment: the name the value is assigned to.
+  name?: string;
   rule: "secret" | "secret-not-shipped" | "secret-example" | "secret-no-key" | "secret-generic";
   detail: string;
 }
 
 // `blockingClasses`: the classes that block when found in shipped code. Rubrics before 2026-12-beta
-// name none, and every class blocks.
-export function secretFindings(file: string, text: string, notShipped: string | null, blockingClasses?: readonly SecretClass[]): SecretFinding[] {
+// name none, and every class blocks. `reviewClasses`: of the rest, the classes held for review in
+// shipped code; test, example, documentation and no-key findings stay listed only.
+export function secretFindings(file: string, text: string, notShipped: string | null, blockingClasses?: readonly SecretClass[], reviewClasses?: readonly SecretClass[]): SecretFinding[] {
   const lines = text.split("\n");
   return scanText(text).map((hit) => {
     const line = lines[hit.line - 1] ?? "";
     const masked = hit.name ? `${hit.name} = "…" (${hit.length} characters)` : "";
-    const base = { class: hit.class, type: hit.type, file, line: hit.line, masked, tracked: true as const, notShipped };
+    const base = { class: hit.class, type: hit.type, file, line: hit.line, masked, tracked: true as const, notShipped, ...(hit.name ? { name: hit.name } : {}) };
     if (notShipped) return { ...base, blocking: false, rule: "secret-not-shipped" as const, detail: `${hit.type} in a ${notShipped} file, listed for review` };
     if (hit.example || DOCUMENTED_EXAMPLES.test(line)) return { ...base, blocking: false, rule: "secret-example" as const, detail: `${hit.type}: a documented example value, listed for review` };
     if (hit.class === "private_key" && !pemHasKey(lines, hit.line - 1)) return { ...base, blocking: false, rule: "secret-no-key" as const, detail: "a private key header with no key after it, listed for review" };
-    if (blockingClasses && !blockingClasses.includes(hit.class)) return { ...base, blocking: false, rule: "secret-generic" as const, detail: `${masked}: a value assigned to a name that sounds secret, with no provider's token shape, listed for review` };
+    if (blockingClasses && !blockingClasses.includes(hit.class)) {
+      if (reviewClasses?.includes(hit.class)) return { ...base, blocking: false, review: true, rule: "secret-generic" as const, detail: `${masked}: a value assigned to a name that sounds secret, with no provider's token shape, in shipped code; it needs review: fix or waive it` };
+      return { ...base, blocking: false, rule: "secret-generic" as const, detail: `${masked}: a value assigned to a name that sounds secret, with no provider's token shape, listed for review` };
+    }
     return { ...base, blocking: true, rule: "secret" as const, detail: hit.type };
   });
 }
