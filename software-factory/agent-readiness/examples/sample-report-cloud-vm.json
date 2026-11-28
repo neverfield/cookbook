@@ -9,9 +9,10 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "ec54274f7483ae637e8e8f56924d32e16bf7f7e54ad7e1de98fade722000388e",
+    "scriptsDigest": "37727073ab7bd504d8f1644dcc5b2f74c19d86159d899a49fd96802d8d30233b",
     "seedPinned": true,
-    "sealStatus": "Scripts match the agent-readiness-v0.2.0 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest, which shows edits but not who sealed it",
+    "clockPinned": true,
+    "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
     "staleCopy": null,
     "previous": null,
     "storedAt": ".agent-readiness/history/audits/aud-2026-10-27-dc50d7a-58b8",
@@ -502,9 +503,10 @@
       "Whether the lint command catches anything"
     ],
     "levelRules": {
-      "level1": "Level 1 needs: installs from the lockfile in a clean environment, builds in a clean environment and passes every test in a clean environment",
+      "level1": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment",
       "level2": "Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access",
-      "scenarios": []
+      "scenarios": [],
+      "levels3and4": "Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`)"
     },
     "outcomes": null,
     "assets": [
@@ -592,10 +594,10 @@
         "check": "bootstrap.cold_replay",
         "component": null,
         "ran": "node --version && npm --version",
-        "where": "ran in a clean container",
+        "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 84,
+        "durationMs": 75,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -604,10 +606,10 @@
         "check": "bootstrap.cold_replay",
         "component": null,
         "ran": "npm ci",
-        "where": "ran in a clean container",
+        "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 264,
+        "durationMs": 258,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -616,10 +618,10 @@
         "check": "verify.canonical_interface",
         "component": "healthy-node",
         "ran": "npm run lint",
-        "where": "ran in a clean container",
+        "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 110,
+        "durationMs": 104,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -628,10 +630,10 @@
         "check": "bootstrap.cold_replay",
         "component": "healthy-node",
         "ran": "npm run build",
-        "where": "ran in a clean container",
+        "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 107,
+        "durationMs": 101,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -640,10 +642,10 @@
         "check": "bootstrap.cold_replay",
         "component": "healthy-node",
         "ran": "npm run test",
-        "where": "ran in a clean container",
+        "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 183,
+        "durationMs": 169,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
@@ -652,7 +654,7 @@
         "check": "bootstrap.cold_replay",
         "component": null,
         "ran": "frozen install reproduced the lockfile",
-        "where": "ran in a clean container",
+        "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "frozen install reproduced the lockfile",
         "durationMs": null,
@@ -664,7 +666,7 @@
         "check": "verify.behavioral_oracle",
         "component": "healthy-node",
         "ran": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip); a comment added to src/pricing.js left the tests passing",
-        "where": "ran in a clean container",
+        "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip); a comment added to src/pricing.js left the tests passing",
         "durationMs": null,
@@ -691,7 +693,7 @@
       },
       {
         "label": "Seal",
-        "value": "Scripts match the agent-readiness-v0.2.0 manifest bundled with this copy; the published release isn't checked here, and the seal is an unkeyed digest, which shows edits but not who sealed it"
+        "value": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it"
       },
       {
         "label": "Integrity",
@@ -699,7 +701,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "ec54274f7483"
+        "value": "37727073ab7b"
       },
       {
         "label": "Planted faults",
@@ -742,16 +744,16 @@
       "ran": "`node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass)",
       "where": "in a fresh copy on a disposable VM, with no container",
       "happened": "Held at Level 2 by agent PRs meet the team's targets: not met (no Level 3 targets are recorded)",
-      "rule": "Level 1 needs: installs from the lockfile in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets."
+      "rule": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets."
     },
     {
       "kind": "condition",
-      "subject": "healthy-node: installs from the lockfile in a clean environment",
+      "subject": "healthy-node: installs in a clean environment",
       "result": "met",
       "ran": "`npm ci` (pass)",
       "where": "in a fresh copy on a disposable VM, with no container",
       "happened": "install passed",
-      "rule": "Level 1 needs it: installs from the lockfile in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
     },
     {
       "kind": "condition",
