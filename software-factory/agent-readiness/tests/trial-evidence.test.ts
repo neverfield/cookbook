@@ -83,7 +83,8 @@ describe("trial evidence: who may write it", () => {
     assert.match(download, /if: github\.event_name == 'pull_request'/);
     assert.match(download, /event=push&branch=\$BASE_REF&head_sha=\$BASE_SHA/);
     assert.match(download, /select\(\.event == \\"push\\" and \.head_branch == \\"\$BASE_REF\\"/);
-    assert.equal((ci.match(/upload-artifact/g) ?? []).length, 1, "nothing else uploads evidence");
+    assert.equal((ci.match(/name: trial-evidence-/g) ?? []).length, 1, "nothing else uploads evidence");
+    assert.equal((ci.match(/trial-evidence-\*/g) ?? []).length, 1, "only the pull request's step downloads it");
   });
 });
 
