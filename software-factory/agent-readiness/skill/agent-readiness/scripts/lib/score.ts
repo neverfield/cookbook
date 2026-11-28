@@ -17,8 +17,8 @@ export interface CondDetail {
 
 export type CompStates = Record<CondId, CondDetail>;
 
-const COMPONENT_CONDS: CondId[] = ["clean.install", "clean.build", "clean.test", "commands", "faults"];
-const REPO_CONDS: CondId[] = ["instructions", "safety", "toolchain", "lockfile"];
+const COMPONENT_CONDS: CondId[] = ["clean.install", "clean.build", "clean.test", "commands", "faults", "lockfile"];
+const REPO_CONDS: CondId[] = ["instructions", "safety", "toolchain"];
 
 function latest(evs: Evidence[]): Evidence | undefined {
   return evs[evs.length - 1];
@@ -173,12 +173,20 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   if (states.faults.state === "unknown" && states["clean.test"].state === "blocked" && !faults?.skipped) {
     states.faults = { state: "blocked", reason: "not checked: the clean test run was blocked on this machine", evidence: states.faults.evidence };
   }
+  states.lockfile = lockfileState(audit, rubric, componentId);
   const repo = repoStates(audit, rubric);
   states.instructions = repo.instructions;
   states.safety = repo.safety;
   states.toolchain = repo.toolchain;
-  states.lockfile = repo.lockfile;
   return states;
+}
+
+// The component's own lockfile row. An audit replayed before the condition was per component has
+// one row for the repo, `*`, which then stands for every component.
+function lockfileState(audit: Audit, rubric: Rubric, componentId: string): CondDetail {
+  const rows = currentEvidence(audit).filter((e) => e.condition === "lockfile");
+  const own = rows.filter((e) => e.component === componentId);
+  return fromEvidence(rubric, latest(own.length ? own : rows.filter((e) => e.component === "*")), "bootstrap.cold_replay", "the frozen install hasn't run");
 }
 
 // Says what was checked and what wasn't run, so a list of skipped commands never reads as verified.
@@ -236,7 +244,7 @@ function unprovenInstruction(pending: Audit["instructions"]): string | null {
   return i ? `${UNDETERMINED}${i.source}:${i.line} \`${i.text}\` is ${i.reason!}${pending.length > 1 ? `; ${pending.length - 1} more instruction ${pending.length === 2 ? "command hasn't" : "commands haven't"} been shown right or wrong` : ""}` : null;
 }
 
-export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" | "safety" | "toolchain" | "lockfile", CondDetail> {
+export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" | "safety" | "toolchain", CondDetail> {
   const items = audit.instructions;
   const gating = items.filter((i) => gatingInstruction(rubric, i));
   const failed = gating.filter((i) => i.result === "fail");
@@ -263,8 +271,7 @@ export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" 
         : { state: "met", reason: safetyCoverage(audit), evidence: [] };
   const tc = audit.profile?.toolchain;
   const toolchain: CondDetail = !tc ? { state: "unknown", reason: "not scanned", evidence: [] } : tc.pinned ? { state: "met", reason: `pinned in ${tc.files.join(", ")}`, evidence: [] } : { state: "not_met", reason: `missing ${tc.missing.join(" and ")}`, evidence: [] };
-  const lockfile = fromEvidence(rubric, latest(currentEvidence(audit).filter((e) => e.condition === "lockfile")), "bootstrap.cold_replay", "the frozen install hasn't run");
-  return { instructions, safety, toolchain, lockfile };
+  return { instructions, safety, toolchain };
 }
 
 // failed counts the repo's failures only; a failure blocked on this machine or undetermined has its own count.

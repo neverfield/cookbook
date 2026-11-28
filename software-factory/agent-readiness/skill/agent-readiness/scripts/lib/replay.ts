@@ -770,37 +770,46 @@ export function lockfilesToCompare(profile: Profile, tree: string, installCmds: 
   return [...out].sort();
 }
 
-// The lockfile condition, by each ecosystem's rule (languages/): every install the audit chose pins
-// what it installs, is frozen, and leaves its lockfiles as committed. `tree` is the audited commit,
-// so a lockfile the install wrote doesn't count as committed.
-function lockfileEvidence(audit: Audit, ex: Executor, profile: Profile, tree: string, copyDir: string, before: Map<string, string>, installCmds: ContractCommand[]): void {
-  let result: "pass" | "fail" = "pass";
-  let summary = "frozen install reproduced the lockfile";
-  const units = installCmds.filter((c) => c.source === "readiness");
-  const failWith = (why: string, cwd = ".") => {
-    result = "fail";
-    summary = units.length > 1 && cwd !== "." ? `${cwd}: ${why}` : why;
-  };
-  if (units.length === 0 && profile.lockfiles.length === 0) failWith("no lockfile is committed");
-  for (const u of units) {
-    const eco = installEcosystem(profile, u);
-    const unpinned = eco ? eco.unpinned(tree, u.cwd) : profile.lockfiles.length === 0 ? "no lockfile is committed" : null;
-    if (unpinned) {
-      failWith(unpinned, u.cwd);
-      break;
+const within = (dir: string, path: string) => dir === path || path.startsWith(`${dir}/`);
+
+// The lockfile condition, one row per component, by each ecosystem's rule (languages/): every
+// install that installs the component (its own, or the repo-wide one when it has none) pins what it
+// installs, is frozen, and leaves as committed the lockfiles in the component's folder and in the
+// folders those installs ran in. `tree` is the audited commit, so a lockfile the install wrote
+// doesn't count as committed.
+function lockfileEvidence(audit: Audit, ex: Executor, profile: Profile, tree: string, copyDir: string, before: Map<string, string>, installCmds: ContractCommand[], components: Set<string>): void {
+  for (const comp of profile.components.filter((c) => components.has(c.id))) {
+    const own = installCmds.filter((c) => c.component === comp.id);
+    const units = (own.length ? own : installCmds.filter((c) => c.component === "*")).filter((c) => c.source === "readiness");
+    let result: "pass" | "fail" = "pass";
+    let summary = "frozen install reproduced the lockfile";
+    const failWith = (why: string, cwd = ".") => {
+      result = "fail";
+      summary = units.length > 1 && cwd !== "." ? `${cwd}: ${why}` : why;
+    };
+    if (units.length === 0 && profile.lockfiles.length === 0) failWith("no lockfile is committed");
+    for (const u of units) {
+      const eco = installEcosystem(profile, u);
+      const unpinned = eco ? eco.unpinned(tree, u.cwd) : profile.lockfiles.length === 0 ? "no lockfile is committed" : null;
+      if (unpinned) {
+        failWith(unpinned, u.cwd);
+        break;
+      }
+      if (!eco?.install(tree, u.cwd, { ignoreScripts: false }).frozen) {
+        failWith("the install isn't frozen", u.cwd);
+        break;
+      }
     }
-    if (!eco?.install(tree, u.cwd, { ignoreScripts: false }).frozen) {
-      failWith("the install isn't frozen", u.cwd);
-      break;
+    if (result === "pass") {
+      const folders = [comp.path, ...units.map((u) => u.cwd)];
+      for (const [f, digest] of before) {
+        if (!folders.some((d) => (d === "." ? dirname(f) === "." : within(d, dirname(f))))) continue;
+        const now = exists(join(copyDir, f)) ? sha256(readText(join(copyDir, f))) : "";
+        if (now !== digest) failWith(`the install changed ${f}`);
+      }
     }
+    addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: comp.id, strength: ex.strength, where: ex.where, result, summary, image: ex.image ?? undefined });
   }
-  if (result === "pass") {
-    for (const [f, digest] of before) {
-      const now = exists(join(copyDir, f)) ? sha256(readText(join(copyDir, f))) : "";
-      if (now !== digest) failWith(`the install changed ${f}`);
-    }
-  }
-  addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: "*", strength: ex.strength, where: ex.where, result, summary, image: ex.image ?? undefined });
 }
 
 export const NO_MUTANTS = "planted faults skipped by --no-mutants";
@@ -1609,10 +1618,10 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
   // When this machine blocked the shared install, the components' own frozen installs stand in for it.
   const installs = allInstalls.some((r) => r.cmd.fallbackFor) ? allInstalls.filter((r) => r.cmd.fallbackFor || !r.blocked) : allInstalls;
   const installed = installs.length > 0 && installs.every((r) => r.status === "pass");
-  if (installed) lockfileEvidence(audit, ex, profile, tree, copyDir, before, installs.map((r) => r.cmd));
+  if (installed) lockfileEvidence(audit, ex, profile, tree, copyDir, before, installs.map((r) => r.cmd), components);
   else if (installs.some((r) => r.blocked) && installs.every((r) => r.status === "pass" || r.blocked)) {
     const blocked = installs.find((r) => r.blocked)!.blocked!;
-    addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: "*", strength: ex.strength, where: ex.where, result: "not_run", summary: "the frozen install couldn't run on this machine", blocked, image: ex.image ?? undefined });
+    for (const comp of components) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "the frozen install couldn't run on this machine", blocked, image: ex.image ?? undefined });
   }
   if (rubric.canary?.typecheck) {
     for (const comp of components) {

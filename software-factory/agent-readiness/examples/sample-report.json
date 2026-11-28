@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "4ee5091949f1eb77107b7b5f0d3c6bccd31ba081d0909197a4dd10755383fcad",
+    "scriptsDigest": "fd2efe92f57be23f9280baf0bb61d077f787fa6cd4af9632574a98aa707723aa",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -390,7 +390,7 @@
       "impact": 0.228,
       "effort": "medium",
       "evidence": [
-        "ev-015"
+        "ev-017"
       ]
     }
   ],
@@ -696,7 +696,7 @@
         "result": "passed: api, shared and worker",
         "ok": true,
         "counts": {
-          "passed": 8,
+          "passed": 10,
           "failed": 0,
           "blocked": 0,
           "undetermined": 0,
@@ -710,7 +710,9 @@
           "ev-009",
           "ev-010",
           "ev-011",
-          "ev-012"
+          "ev-012",
+          "ev-013",
+          "ev-014"
         ]
       },
       {
@@ -757,9 +759,9 @@
           "notRun": 1
         },
         "evidence": [
-          "ev-013",
-          "ev-014",
-          "ev-015"
+          "ev-015",
+          "ev-016",
+          "ev-017"
         ]
       },
       {
@@ -776,11 +778,11 @@
           "skipped": 0
         },
         "evidence": [
-          "ev-016",
-          "ev-017",
           "ev-018",
           "ev-019",
-          "ev-020"
+          "ev-020",
+          "ev-021",
+          "ev-022"
         ]
       },
       {
@@ -1124,7 +1126,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 137,
+        "durationMs": 156,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && node --version && npm --version'\\'''",
         "supersededBy": null
       },
@@ -1136,7 +1138,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 9048,
+        "durationMs": 9258,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh'\\'''",
         "supersededBy": null
       },
@@ -1148,7 +1150,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 187,
+        "durationMs": 197,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/api && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1160,7 +1162,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 171,
+        "durationMs": 196,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/shared && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1172,7 +1174,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 192,
+        "durationMs": 219,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/worker && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1184,7 +1186,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "start passed",
-        "durationMs": 2289,
+        "durationMs": 2288,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && bash scripts/agent-start.sh'\\'''",
         "supersededBy": null
       },
@@ -1196,7 +1198,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (1 of 1 tests)",
-        "durationMs": 240,
+        "durationMs": 255,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/api && npm run test)'\\'''",
         "supersededBy": null
       },
@@ -1208,7 +1210,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (3 of 3 tests)",
-        "durationMs": 231,
+        "durationMs": 254,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/shared && npm run test)'\\'''",
         "supersededBy": null
       },
@@ -1220,14 +1222,14 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (2 of 2 tests)",
-        "durationMs": 255,
+        "durationMs": 253,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/worker && npm run test)'\\'''",
         "supersededBy": null
       },
       {
         "id": "ev-012",
         "check": "bootstrap.cold_replay",
-        "component": null,
+        "component": "api",
         "ran": "frozen install reproduced the lockfile",
         "where": "ran in a clean container",
         "result": "pass",
@@ -1238,6 +1240,30 @@
       },
       {
         "id": "ev-013",
+        "check": "bootstrap.cold_replay",
+        "component": "shared",
+        "ran": "frozen install reproduced the lockfile",
+        "where": "ran in a clean container",
+        "result": "pass",
+        "summary": "frozen install reproduced the lockfile",
+        "durationMs": null,
+        "repro": null,
+        "supersededBy": null
+      },
+      {
+        "id": "ev-014",
+        "check": "bootstrap.cold_replay",
+        "component": "worker",
+        "ran": "frozen install reproduced the lockfile",
+        "where": "ran in a clean container",
+        "result": "pass",
+        "summary": "frozen install reproduced the lockfile",
+        "durationMs": null,
+        "repro": null,
+        "supersededBy": null
+      },
+      {
+        "id": "ev-015",
         "check": "verify.behavioral_oracle",
         "component": "api",
         "ran": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: negate_condition, change_constant, drop_throw_or_return, boundary_flip); a comment added to packages/api/src/orders.js left the tests passing",
@@ -1249,7 +1275,7 @@
         "supersededBy": null
       },
       {
-        "id": "ev-014",
+        "id": "ev-016",
         "check": "verify.behavioral_oracle",
         "component": "shared",
         "ran": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing",
@@ -1261,7 +1287,7 @@
         "supersededBy": null
       },
       {
-        "id": "ev-015",
+        "id": "ev-017",
         "check": "verify.behavioral_oracle",
         "component": "worker",
         "ran": "caught 0 of 1 new planted faults (0%): inconclusive, between 0% and 73%, too few to tell strong tests from weak ones; at least 3 must give a clear result; a comment added to packages/worker/src/retry.js left the tests passing; 0 of the 5 faults the last audit missed are now caught, planted again and not counted; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10, change_constant at packages/worker/src/retry.js:2",
@@ -1273,62 +1299,62 @@
         "supersededBy": null
       },
       {
-        "id": "ev-016",
+        "id": "ev-018",
         "check": "context.instructions_verified",
         "component": null,
         "ran": "npm run lint -w api",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": ".cursor/rules/style.mdc:6 `npm run lint -w api` replays",
-        "durationMs": 181,
+        "durationMs": 196,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm run lint -w api'\\'''",
-        "supersededBy": null
-      },
-      {
-        "id": "ev-017",
-        "check": "context.instructions_verified",
-        "component": null,
-        "ran": "npm run test -w shared",
-        "where": "ran in a clean container",
-        "result": "pass",
-        "summary": "AGENTS.md:6 `npm run test -w shared` replays",
-        "durationMs": 234,
-        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm run test -w shared'\\'''",
-        "supersededBy": null
-      },
-      {
-        "id": "ev-018",
-        "check": "context.instructions_verified",
-        "component": null,
-        "ran": "npm test",
-        "where": "ran in a clean container",
-        "result": "pass",
-        "summary": "AGENTS.md:7 `npm test` replays",
-        "durationMs": 465,
-        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm test'\\'''",
         "supersededBy": null
       },
       {
         "id": "ev-019",
         "check": "context.instructions_verified",
         "component": null,
-        "ran": "node --version && npm --version",
+        "ran": "npm run test -w shared",
         "where": "ran in a clean container",
         "result": "pass",
-        "summary": ".cursor/skills/verify/SKILL.md:15 `node --version && npm --version` replays",
-        "durationMs": 121,
-        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && node --version && npm --version'\\'''",
+        "summary": "AGENTS.md:6 `npm run test -w shared` replays",
+        "durationMs": 247,
+        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm run test -w shared'\\'''",
         "supersededBy": null
       },
       {
         "id": "ev-020",
         "check": "context.instructions_verified",
         "component": null,
+        "ran": "npm test",
+        "where": "ran in a clean container",
+        "result": "pass",
+        "summary": "AGENTS.md:7 `npm test` replays",
+        "durationMs": 488,
+        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm test'\\'''",
+        "supersededBy": null
+      },
+      {
+        "id": "ev-021",
+        "check": "context.instructions_verified",
+        "component": null,
+        "ran": "node --version && npm --version",
+        "where": "ran in a clean container",
+        "result": "pass",
+        "summary": ".cursor/skills/verify/SKILL.md:15 `node --version && npm --version` replays",
+        "durationMs": 120,
+        "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && node --version && npm --version'\\'''",
+        "supersededBy": null
+      },
+      {
+        "id": "ev-022",
+        "check": "context.instructions_verified",
+        "component": null,
         "ran": "npm run test",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": ".cursor/skills/verify/SKILL.md:56 `npm run test` replays",
-        "durationMs": 465,
+        "durationMs": 474,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm run test'\\'''",
         "supersededBy": null
       }
@@ -1360,7 +1386,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "4ee5091949f1"
+        "value": "fd2efe92f57b"
       },
       {
         "label": "Planted faults",
@@ -1502,7 +1528,7 @@
     },
     {
       "kind": "condition",
-      "subject": "repo: a frozen install reproduces the lockfile",
+      "subject": "api: a frozen install reproduces the lockfile",
       "result": "met",
       "ran": "frozen install reproduced the lockfile",
       "where": "in a clean docker container (node:22-bookworm)",
@@ -1556,6 +1582,15 @@
     },
     {
       "kind": "condition",
+      "subject": "shared: a frozen install reproduces the lockfile",
+      "result": "met",
+      "ran": "frozen install reproduced the lockfile",
+      "where": "in a clean docker container (node:22-bookworm)",
+      "happened": "frozen install reproduced the lockfile",
+      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+    },
+    {
+      "kind": "condition",
       "subject": "worker: installs in a clean environment",
       "result": "met",
       "ran": "`bash scripts/agent-install.sh` (pass)",
@@ -1598,6 +1633,15 @@
       "where": "not run",
       "happened": "caught 0 of 1 new planted faults (0%): inconclusive, between 0% and 73%, too few to tell strong tests from weak ones; at least 3 must give a clear result; a comment added to packages/worker/src/retry.js left the tests passing; 0 of the 5 faults the last audit missed are now caught, planted again and not counted; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10, change_constant at packages/worker/src/retry.js:2",
       "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not proven means it didn't run, or ran below the strength the check requires."
+    },
+    {
+      "kind": "condition",
+      "subject": "worker: a frozen install reproduces the lockfile",
+      "result": "met",
+      "ran": "frozen install reproduced the lockfile",
+      "where": "in a clean docker container (node:22-bookworm)",
+      "happened": "frozen install reproduced the lockfile",
+      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
     },
     {
       "kind": "instruction",

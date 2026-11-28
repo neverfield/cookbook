@@ -25,7 +25,7 @@ No level is marked: this audit couldn't give one. Levels 3 and 4 are experimenta
 - **Components:** `.` (package.json).
 - **Commands:** `npm ci` (install; from readiness); `npm run build` (build, healthy-node; from package.json scripts.build); `npm run lint` (lint, healthy-node; from package.json scripts.lint); `npm run test` (test, healthy-node; from package.json scripts.test).
 - **Where they ran:** fresh copy on the host (no container runtime).
-- **Toolchains the doctor found:** this machine: v22.23.4, 10.9.9.
+- **Toolchains the doctor found:** this machine: v22.14.0, 10.9.2.
 - **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of dc50d7a.
 
 </details>
@@ -166,7 +166,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | repo: agent instructions are accurate | met | `npm run lint` (pass), `npm run build` (pass) and `npm run test` (pass) | in a fresh copy on the host, with no container | 5 instruction items check out | Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Met means it ran at the strength the check requires and passed. |
 | repo: normal work needs no production access | met | nothing ran for it | read from the audited commit's files, nothing ran | no blocking safety findings from 12 secret patterns over 8 files; 1 item listed for review | Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed. |
 | repo: toolchain versions are pinned | met | nothing ran for it | read from the audited commit's files, nothing ran | pinned in .nvmrc | Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
-| repo: a frozen install reproduces the lockfile | blocked on this machine | frozen install reproduced the lockfile | in a fresh copy on the host, with no container | passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM | Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
+| healthy-node: a frozen install reproduces the lockfile | blocked on this machine | frozen install reproduced the lockfile | in a fresh copy on the host, with no container | passed in host mode, which ran on this machine and could read its local files, so it isn't a sandbox; Level 1 needs a clean container or a disposable VM | Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
 
 #### Agent instructions
 
@@ -201,7 +201,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | `ev-005` | `verify.canonical_interface` | healthy-node | npm run lint (ran on host, under 1 s) | pass: lint passed |
 | `ev-006` | `bootstrap.cold_replay` | healthy-node | npm run build (ran on host, under 1 s) | pass: build passed |
 | `ev-007` | `bootstrap.cold_replay` | healthy-node | npm run test (ran on host, under 1 s) | pass: test passed (5 of 5 tests) |
-| `ev-008` | `bootstrap.cold_replay` | repo | (ran on host) | pass: frozen install reproduced the lockfile |
+| `ev-008` | `bootstrap.cold_replay` | healthy-node | (ran on host) | pass: frozen install reproduced the lockfile |
 | `ev-009` | `verify.behavioral_oracle` | healthy-node | (ran on host) | pass: caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip); a comment added to src/pr |
 
 Rerun a step from a clean checkout of `dc50d7a`. Each command keeps the network on, where the audit ran tests and planted faults offline, and it writes into the folder it runs in: run it in a fresh clone, not your working checkout.
@@ -226,7 +226,7 @@ Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 4ee5091949f1
+- **Skill digest:** fd2efe92f57b
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** fresh copy on the host (no container runtime)
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity
