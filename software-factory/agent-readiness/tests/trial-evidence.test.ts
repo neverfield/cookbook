@@ -25,6 +25,7 @@ import {
   sha256,
   undeclared,
   writeEvidence,
+  withoutScriptsDigest,
   writeManifest,
 } from "../support/trials/evidence.ts";
 import type { Provenance, TrialEvidence } from "../support/trials/evidence.ts";
@@ -170,6 +171,15 @@ describe("trial evidence: the whole report.json is compared", () => {
     assert.deepEqual(undeclared("zap", diff, declared), ["components.included[1]", "extra"]);
     assert.deepEqual(undeclared("dotenv", diff, declared), ["components.included[1]", "maturity.level"]);
     assert.deepEqual(undeclared("zap", ["maturity.levelCap"], declared), ["maturity.levelCap"], "a path covers what's under it, not a longer name");
+  });
+
+  test("each report's own scripts digest is set aside, and nothing else", () => {
+    const report = (digest: string, label: string) => ({ audit: { scriptsDigest: digest }, details: { record: [{ label: "Skill digest", value: digest.slice(0, 12) }, { label, value: "x" }] } });
+    const a = "a".repeat(64);
+    const b = "b".repeat(64);
+    assert.deepEqual(diffJson(withoutScriptsDigest(report(a, "Seal")), withoutScriptsDigest(report(b, "Seal"))), []);
+    assert.deepEqual(diffJson(withoutScriptsDigest(report(a, "Seal")), withoutScriptsDigest(report(b, "Sealed"))), ["details.record[1].label"]);
+    assert.equal(withoutScriptsDigest(null), null);
   });
 });
 

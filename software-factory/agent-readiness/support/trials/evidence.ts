@@ -232,6 +232,14 @@ export function notReplayable(ev: TrialEvidence | undefined, inputs: string, exe
   return null;
 }
 
+// The report with its own scripts digest, in full and as shown, replaced: it names the code that made
+// it, so it differs for any change to the scripts and says nothing about what the change did.
+export function withoutScriptsDigest(report: unknown): unknown {
+  const digest = (report as { audit?: { scriptsDigest?: unknown } } | null)?.audit?.scriptsDigest;
+  if (typeof digest !== "string" || digest.length < 12) return report;
+  return JSON.parse(JSON.stringify(report).split(digest).join("<scripts digest>").split(digest.slice(0, 12)).join("<scripts digest>"));
+}
+
 // Every path at which two JSON values differ, as `a.b[2].c`.
 export function diffJson(a: unknown, b: unknown, path = ""): string[] {
   if (a === b) return [];

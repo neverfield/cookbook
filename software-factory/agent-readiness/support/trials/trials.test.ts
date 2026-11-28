@@ -14,7 +14,7 @@ import { BUDGET_OUT } from "../../skill/agent-readiness/scripts/lib/scope.ts";
 import { headlineCauseErrors } from "../evals/lib/part1.ts";
 import type { ReportJson } from "../../skill/agent-readiness/scripts/lib/types.ts";
 import { readiness, SKILL, SUPPORT } from "../tools/fixture.ts";
-import { HOOK, HOOK_CALLS_ENV, HOOK_MISS_ENV, HOOK_MODE_ENV, HOOK_SCRIPTS_ENV, declaredChanges, diffJson, evidenceMode, executorDigest, loadStore, notReplayable, planDigest, sha256, undeclared, writeEvidence, writeManifest } from "./evidence.ts";
+import { HOOK, HOOK_CALLS_ENV, HOOK_MISS_ENV, HOOK_MODE_ENV, HOOK_SCRIPTS_ENV, declaredChanges, diffJson, evidenceMode, executorDigest, loadStore, notReplayable, planDigest, sha256, undeclared, withoutScriptsDigest, writeEvidence, writeManifest } from "./evidence.ts";
 import type { RecordedCall, Store, TrialEvidence } from "./evidence.ts";
 import { acquireHost } from "./host-lock.ts";
 import { minutesOf, parseShard, shards } from "./shards.ts";
@@ -360,7 +360,7 @@ async function replayTrial(t: Trial, ev: TrialEvidence): Promise<{ run: TrialRun
   if (!existsSync(`${files.calls}.made`)) return { abandoned: `the audit ended without the hook's record of the calls it made (exit ${run.code}): ${run.out.trim().split("\n").slice(-3).join(" | ")}` };
   const made = JSON.parse(readFileSync(`${files.calls}.made`, "utf8")) as string[];
   if (planDigest(made) !== ev.plan) return { abandoned: "the replay made the recorded calls in another order" };
-  return { run: { ...run, reportDiff: diffJson(ev.report, run.report) } };
+  return { run: { ...run, reportDiff: diffJson(withoutScriptsDigest(ev.report), withoutScriptsDigest(run.report)) } };
 }
 
 // Live, with every container call recorded; then replayed at once with the same code, which must give
