@@ -1212,7 +1212,7 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
   if (bound) {
     bound.scope.files = files.length;
     bound.scope.fileCap = files.length >= MAX_FILES ? MAX_FILES : null;
-    bound.scope.secrets = { scanned: 0, total: files.length };
+    bound.scope.secrets = { scanned: 0, total: files.length, read: 0 };
   }
   for (const file of files) {
     if (bound && Date.now() > bound.until) break;
@@ -1221,6 +1221,7 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
     if (SECRET_SCAN_SKIPS.has(basename(file))) continue;
     const full = join(tree, file);
     if (!isText(full)) continue;
+    if (bound) bound.scope.secrets.read = (bound.scope.secrets.read ?? 0) + 1;
     const text = readText(full);
     const where = notShipped(file, text);
     const lines = text.split("\n");

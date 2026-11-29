@@ -274,10 +274,34 @@ export function heldForReview(audit: Audit): Audit["safety"] {
 
 // "No findings" says what was looked at, so it never reads as a guarantee the scan didn't make.
 function safetyCoverage(audit: Audit): string {
-  const read = audit.profile?.scope?.secrets.scanned;
-  const listed = audit.safety.filter((s) => !s.blocking).length;
+  const secrets = audit.profile?.scope?.secrets;
+  const read = secrets ? (secrets.read ?? secrets.scanned) : undefined;
   const over = read === undefined ? "" : ` from ${SECRET_PATTERN_COUNT} secret patterns over ${read} ${read === 1 ? "file" : "files"}`;
-  return `no blocking safety findings${over}${listed ? `; ${listed} ${listed === 1 ? "item" : "items"} listed for review` : ""}`;
+  return `no blocking safety findings${over}${listedForReview(audit)}`;
+}
+
+function listedForReview(audit: Audit): string {
+  const listed = audit.safety.filter((s) => !s.blocking).length;
+  return listed ? `; ${listed} ${listed === 1 ? "item" : "items"} listed for review` : "";
+}
+
+// Finding nothing in files the secret scan never read is undetermined, not met: a scan that read no
+// file, for any reason, or one the time bound stopped before its last file. Null when it reached
+// every file and read at least one, or when the audit records no scope.
+export function secretScanShort(audit: Audit): string | null {
+  const scope = audit.profile?.scope;
+  if (!scope) return null;
+  const { scanned, total } = scope.secrets;
+  const read = scope.secrets.read ?? scanned;
+  const n = (x: number) => x.toLocaleString("en-US");
+  const bound = `before the scan's ${scope.boundMinutes}-minute bound`;
+  if (total === 0) return "the secret scan had no files to read";
+  if (scanned < total) {
+    if (read === 0) return `the secret scan read none of the ${n(total)} files ${bound} (--budget-scan)`;
+    return `no blocking safety findings in the ${n(scanned)} of ${n(total)} files the secret scan read ${bound}; the other ${n(total - scanned)} weren't read (--budget-scan)`;
+  }
+  if (read === 0) return `the secret scan read none of the ${n(total)} ${total === 1 ? "file" : "files"}: ${total === 1 ? "it was" : "each was"} a lockfile, a binary file or the skill's own`;
+  return null;
 }
 
 // From 2026-12-beta only an item in a file written for agents can hold Level 2: README and
@@ -336,12 +360,15 @@ export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" 
           : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in ${listedWhere} ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
   const blocking = audit.safety.filter((s) => s.blocking);
   const held = heldForReview(audit);
+  const short = secretScanShort(audit);
   const safety: CondDetail =
     blocking.length > 0
       ? { state: "not_met", reason: blocking.map((b) => b.detail).join("; "), evidence: [], grounds: blocking.map(findingGround) as Grounds }
       : held.length > 0
         ? { state: "not_met", reason: `${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive ${held.length === 1 ? "it" : "each"} (${held.slice(0, 3).map((s) => `${s.file}:${s.line}${s.name ? ` ${s.name}` : ""}`).join(", ")}${held.length > 3 ? `, and ${held.length - 3} more` : ""})`, evidence: [], grounds: held.map(findingGround) as Grounds }
-        : { state: "met", reason: safetyCoverage(audit), evidence: [] };
+        : short
+          ? { state: "unknown", reason: `${attributes(rubric) ? UNDETERMINED : ""}${short}${listedForReview(audit)}`, evidence: [] }
+          : { state: "met", reason: safetyCoverage(audit), evidence: [] };
   const tc = audit.profile?.toolchain;
   const toolchain: CondDetail = !tc ? { state: "unknown", reason: "not scanned", evidence: [] } : tc.pinned ? { state: "met", reason: `pinned in ${tc.files.join(", ")}`, evidence: [] } : { state: "not_met", reason: `missing ${tc.missing.join(" and ")}`, evidence: [], grounds: staticGround("the toolchain files the scan reads", "toolchain-pin") };
   return { instructions, safety, toolchain };
@@ -367,7 +394,8 @@ export function checkCounts(audit: Audit, rubric: Rubric, checkId: string): Chec
   }
   if (checkId === "safety.execution_boundary") {
     const failed = audit.safety.filter((s) => s.blocking).length + heldForReview(audit).length;
-    return { passed: failed === 0 ? 1 : 0, failed, notRun: 0 };
+    const short = failed === 0 && secretScanShort(audit) !== null;
+    return { passed: failed === 0 && !short ? 1 : 0, failed, notRun: short ? 1 : 0 };
   }
   const latestByKey = new Map<string, Evidence>();
   for (const e of currentEvidence(audit).filter((x) => x.checkId === checkId)) latestByKey.set(`${e.contractId ?? e.condition ?? e.id}:${e.component ?? ""}`, e);
