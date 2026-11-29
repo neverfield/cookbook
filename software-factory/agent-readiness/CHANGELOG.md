@@ -112,6 +112,7 @@ New audits use rubric `2026-12-beta`. Audits sealed under earlier rubrics are ne
 ### Known issues
 
 - **A false "secrets need review" headline.** On some repositories the headline adds "values in the code that look like secrets need review" for values that aren't secrets. Among the pinned trials, cleo and flexget show it. Fixed in 0.3.
+- **Host mode crashes on some Go repos.** Cleanup can't delete Go's read-only module cache, so the audit stops with `EACCES` and exits 1 without a seal (seen on zap). Docker mode is unaffected. Fixed in 0.3.
 
 ### For contributors
 

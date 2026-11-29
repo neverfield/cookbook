@@ -32,14 +32,17 @@ jobs:
         with:
           node-version-file: software-factory/agent-readiness/.nvmrc
       # The base's copy decides, so a PR can't loosen the rules it is judged by. A base from before
-      # the ledger has no copy that prints it, so this PR's copy runs once, until it lands.
+      # the ledger (or from before the tool) has no copy that prints it, so this PR's copy runs once,
+      # until it lands.
       - name: Instrument freeze and assertion ledger
         env:
           SA_PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           tool="$RUNNER_TEMP/instrument-freeze.ts"
-          git show "origin/${{ github.base_ref }}:software-factory/agent-readiness/support/tools/instrument-freeze.ts" > "$tool"
-          if ! grep -q "ledgerOf" "$tool"; then
+          if ! git show "origin/${{ github.base_ref }}:software-factory/agent-readiness/support/tools/instrument-freeze.ts" > "$tool" 2>/dev/null; then
+            echo "The base has no instrument-freeze.ts; running this pull request's copy."
+            tool=support/tools/instrument-freeze.ts
+          elif ! grep -q "ledgerOf" "$tool"; then
             echo "The base's instrument-freeze.ts has no assertion ledger yet; running this pull request's copy."
             tool=support/tools/instrument-freeze.ts
           fi

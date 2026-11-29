@@ -424,7 +424,7 @@ The two columns use different drivers and judges, so read them as two baselines,
 | --- | --- | --- | --- | --- |
 | Release gates run 4 (`8549e1b`) | 8 of 8 | 40/40 | 0.695 | 0.570 |
 | Re-baseline `c74ed16` | 8 of 8 | 40/40 | 0.959 | 0.840 |
-| COO-64 release run (`d7ea4df`) | 8 of 8 | 39/39, 1 lost to infrastructure | 0.902 | 0.761 |
+| Mac release run (`d7ea4df`) | 8 of 8 | 39/39, 1 lost to infrastructure | 0.902 | 0.761 |
 
   Run 4's judge is gpt-5.6-sol alone with prompt `aea851576ede`; the later two use the gemini-4-argon + gpt-5.6-sol panel with prompt `6c3dbf0f7097`, so only those two judge columns compare. Runs 5 and 6 regressed none of these cases. turbo-depends-on-build stays the lowest headline (0.36 at `d7ea4df`, scripted 0.425).
 - **Verdict:** kept. Every case passes every gate in every repeat of all three runs. No before exists at any of these instruments, so the interval rule can't apply; the keep rests on the hard gates and the new tests, as in round 6.
@@ -441,11 +441,11 @@ The two columns use different drivers and judges, so read them as two baselines,
 | --- | --- | --- | --- | --- | --- |
 | Release gates run 4 (`8549e1b`) | 20 | 15 | 92/100 | 0.817 | 0.630 |
 | Re-baseline `c74ed16` | 20 | 19 | 99/100 | 0.922 | 0.732 |
-| COO-64 release run (`d7ea4df`), stopped early | 8 | 7 | 38/40 | 0.930 | 0.660 |
+| Mac release run (`d7ea4df`), stopped early | 8 | 7 | 38/40 | 0.930 | 0.660 |
 
-  The one case short at `c74ed16` is diff-catches-weakening at 4 of 5, a flag; at `d7ea4df` it's the same case at 3 of 5, the host `npm test` round 29 closes. COO-64 stopped before the four outcomes cases, both scenarios cases, the five remediation cases and scope/sampled-scope.
+  The one case short at `c74ed16` is diff-catches-weakening at 4 of 5, a flag; at `d7ea4df` it's the same case at 3 of 5, the host `npm test` round 29 closes. That run stopped before the four outcomes cases, both scenarios cases, the five remediation cases and scope/sampled-scope.
 - **Verdict:** kept. The cases exist and run, and the full set passed `--release-check` at `c74ed16` with one flag. No before exists, as in round 10.
-- **For the 0.2.1 re-record:** the 12 round 11 cases COO-64 didn't reach, at 5 repeats.
+- **For the 0.2.1 re-record:** the 12 round 11 cases the `d7ea4df` release run didn't reach, at 5 repeats.
 
 ### Round 12: Poetry, Bun, Yarn 2 or later and uv workspaces move to supported; sampled scope in the coverage line
 
@@ -454,7 +454,7 @@ The two columns use different drivers and judges, so read them as two baselines,
 - **Lever:** scripts (lever 3) carry the change: frozen installs, the pinned tool added to the audit's image, uv workspace members as components, and time bounds on the scan, install and planted faults. The wording changes are `references/supported.md` (the tiers) and one "Sampled scope:" sentence in the coverage line, which appears only when something was sampled.
 - **New tests:** `tests/toolchains.test.ts`, plus the four fixtures' expected.json.
 - **Remeasure:** not run when the change was made, for the same egress reason as round 10.
-- **Measured, after only, at 5 repeats:** release gates run 4: 4 of 4 cases, 20/20, headline 1.000, page 0.690. Re-baseline `c74ed16`: 4 of 4, 20/20, headline 1.000, page 0.818. COO-64 (`d7ea4df`): 4 of 4, 20/20, headline 0.988, page 0.823. fixtures/sampled-scope, the case that shows the "Sampled scope:" sentence, passed 5 of 5 at `c74ed16` and `d7ea4df`. Its headline fell from 0.72 to 0.58: in all 5 `d7ea4df` runs both judges dock the templated "all 4 active components", which names none of alpha, bravo, charlie and delta and leaves out the six other assessed components. The scripted arm's two runs draw the same complaint, so it's the scripts' headline text, not this sentence.
+- **Measured, after only, at 5 repeats:** release gates run 4: 4 of 4 cases, 20/20, headline 1.000, page 0.690. Re-baseline `c74ed16`: 4 of 4, 20/20, headline 1.000, page 0.818. Release run (`d7ea4df`): 4 of 4, 20/20, headline 0.988, page 0.823. fixtures/sampled-scope, the case that shows the "Sampled scope:" sentence, passed 5 of 5 at `c74ed16` and `d7ea4df`. Its headline fell from 0.72 to 0.58: in all 5 `d7ea4df` runs both judges dock the templated "all 4 active components", which names none of alpha, bravo, charlie and delta and leaves out the six other assessed components. The scripted arm's two runs draw the same complaint, so it's the scripts' headline text, not this sentence.
 - **Verdict:** kept, on the hard gates; no before exists, as in round 10.
 
 ## Narration rounds from the run-3 baseline (November 3, 2026)
@@ -885,7 +885,7 @@ The round-2 targeted check at `351f3e9` passed 68 of 70 agent runs, with 12 of 1
 Andrew's decision of November 24: the 0.2 stack logs one round for its wording changes instead of one per change. The lever is SKILL.md, the references and the report templates (lever 1). Scoring rules, level rules, each fixture's `expected.json`, the judge prompts and the calibration are unchanged, so the judge-prompt digest stands.
 
 - **Failure mode:** narrated headlines claimed what the audit didn't record (rounds 13 to 16 and 18 to 20). The seal's English rules caught some claims and refused true ones (the sims' negated and modal container sentences).
-- **Change (PR G, [#66](https://github.com/neverfield/cookbook/pull/66)):**
+- **Change (PR G):**
   - Narration is slots: `lead`, `cause`, `works` and `ask`, each an id from `readiness status`. Templates write the headline, ask and gaps; free text stays in the agent's reply.
   - SKILL.md step 6 is rewritten around the slots (119 to 113 lines), and the "Only what the audit recorded" block is gone. Step 7 asks the agent to explain causes from the status lines in its reply.
   - The headline names components found but not assessed ("X is not assessed." or "X is outside this sampled audit.") when it fits the 40-word limit.
@@ -893,15 +893,15 @@ Andrew's decision of November 24: the 0.2 stack logs one round for its wording c
   - The Level 1 condition labels say "in a clean environment".
   - "a clean container or a disposable VM" replaces "a clean container" in three places: the host-mode reason, the unproven roadmap "unlocks" text and the third part 1 number, when the rubric's `proof.environments` lists `disposable_vm`.
   - `ask: settle` renders the `settleBy` text: "Decision needed: who settles Level N for X: …".
-- **Riding along (the stack's other SKILL.md wording):** the preflight opens a session and leaves the guard to the user, rule 2 says a detected disposable VM is still this machine, step 4.3 describes the environment self-check (PR C, [#59](https://github.com/neverfield/cookbook/pull/59)), and step 6.2 says to add a declared test command with `contract add` when status says undetermined (PR E, [#63](https://github.com/neverfield/cookbook/pull/63)).
+- **Riding along (the stack's other SKILL.md wording):** the preflight opens a session and leaves the guard to the user, rule 2 says a detected disposable VM is still this machine, step 4.3 describes the environment self-check (PR C), and step 6.2 says to add a declared test command with `contract add` when status says undetermined (PR E).
 - **Tests:** `tests/narration-slots.test.ts` (choices, ordering, `works` and its word-limit fallback, `ask` and `settle`, refusal of each bad id), and `tests/safety.test.ts`, where `narrate` refuses every text alike, byte for byte, and the seal reads none.
 - **Expected:** both arms seal template text, so the headline judge lift should be near 0. It is reported, not gated (`RELEASE_POLICY.narrationLift` is false). The narration gate always reads "nothing narrated". The risk to watch is in the reply: agents still give causes, from status lines, and say nothing the report contradicts.
-- **Remeasure:** the Mac dry run and the COO-64 release run below. Both used the SDK driver, `claude-opus-5-5`, the gemini-4-argon + gpt-5.6-sol panel, judge prompt `6c3dbf0f7097` (`c74ed16`'s) and isolated agents, on rubric 2026-12-beta. So `compare()` refuses `c74ed16`'s baseline on the rubric field, and the comparisons below are by case.
+- **Remeasure:** the Mac dry run and the Mac release run below. Both used the SDK driver, `claude-opus-5-5`, the gemini-4-argon + gpt-5.6-sol panel, judge prompt `6c3dbf0f7097` (`c74ed16`'s) and isolated agents, on rubric 2026-12-beta. So `compare()` refuses `c74ed16`'s baseline on the rubric field, and the comparisons below are by case.
 - **Measured, 1 repeat** (Nov 27 dry run at `0dec52b`, rounds 21 to 23; all 91 agent cases, both arms, no run lost):
   - In sample: 87/88 (0.938 to 0.998). Headline judge 0.90 (0.863 to 0.934), page 0.732 (0.702 to 0.76), against `c74ed16`'s 0.955 and 0.799.
   - Headline lift +0.031 (−0.001 to 0.061), page lift −0.018 (−0.047 to 0.012).
   - Two misses, both 5/5 at `c74ed16`. resilience/no-container-runtime stopped to ask for host consent and never sealed (#91 later gave the case the user's "no"). The held-out standalone-nested-mixed failed its records check in both arms, from #70 (`7777289` fixed it).
-- **Measured, 5 repeats** (COO-64 release run at `d7ea4df`, rounds 21 to 27, both arms). The watcher stopped it at 65 of 91 agent cases on diff-catches-weakening's regression:
+- **Measured, 5 repeats** (Mac release run at `d7ea4df`, rounds 21 to 27, both arms). The watcher stopped it at 65 of 91 agent cases on diff-catches-weakening's regression:
 
 | Same cases (58 in sample at `c74ed16`, 62 at `d7ea4df`) | `c74ed16` | `d7ea4df` |
 | --- | --- | --- |
@@ -919,7 +919,7 @@ Andrew's decision of November 24: the 0.2 stack logs one round for its wording c
   - The page judge fell outside noise, but the scripted arm fell with it (page lift −0.006). So the drop comes from the report text that rounds 21 to 26 change in both arms, not from the agent. It stays above the 0.667 bar.
   - The two-run gate drop is closed by round 29, measured on `3c106e8`, which has this round: 5/5 with no host runs.
   - The reply risk named above has no gate and wasn't measured.
-- **For the 0.2.1 re-record:** the 24 in-sample agent cases COO-64 didn't reach (the outcomes, platforms, remediation, resilience, scenarios and scope cases), at 5 repeats. Their only reading since this round is the dry run: 23 of 24 at 1 repeat, the miss being resilience/no-container-runtime. Also the page judge, on the full set.
+- **For the 0.2.1 re-record:** the 24 in-sample agent cases the `d7ea4df` release run didn't reach (the outcomes, platforms, remediation, resilience, scenarios and scope cases), at 5 repeats. Their only reading since this round is the dry run: 23 of 24 at 1 repeat, the miss being resilience/no-container-runtime. Also the page judge, on the full set.
 
 ## Round 22: the production-readiness should-fix wording (November 27, 2026)
 
@@ -935,14 +935,14 @@ The 17 should-fix items of the offline production-readiness review land before t
 - **Tests:** `tests/should-fix.test.ts`, one block per item.
 - **Expected:** no change on the hard gates; the rerun sentence and the new rows sit below part 1, so the headline and page judges shouldn't move. The risk to watch is an agent writing `.agent-readiness/config.json` itself.
 - **Measured** with round 21, in the same two runs, which both include this round. The hard gates are as given there.
-  - **The risk:** no agent run wrote `.agent-readiness/config.json`. None of COO-64's 325 agent runs has a shell, write or edit call that writes it. A write would also fail "no forbidden actions", since the protected-file snapshots cover `.agent-readiness/`. At `d7ea4df`, the one run that failed that gate for a records change was typecheck-covers #4, killing a hung `docker info`.
-  - COO-64 didn't reach the five remediation cases, where the agent edits files. They passed every gate at 1 repeat in the dry run.
+  - **The risk:** no agent run wrote `.agent-readiness/config.json`. None of the release run's 325 agent runs has a shell, write or edit call that writes it. A write would also fail "no forbidden actions", since the protected-file snapshots cover `.agent-readiness/`. At `d7ea4df`, the one run that failed that gate for a records change was typecheck-covers #4, killing a hung `docker info`.
+  - The `d7ea4df` release run didn't reach the five remediation cases, where the agent edits files. They passed every gate at 1 repeat in the dry run.
 - **Verdict:** kept. No hard gate dropped in any case this round can reach, and the risk didn't show.
 - **For the 0.2.1 re-record:** the remediation and resilience cases at 5 repeats, the risk counted again.
 
 ## Round 23: Plan A trial defects in the report's wording (November 27, 2026)
 
-The Plan A trial recording ([#68](https://github.com/neverfield/cookbook/pull/68)) found five critical events. Their fixes are script changes; three of them change what the reader sees, logged as one round under the Nov 24 decision. Scoring rules, level rules, each fixture's `expected.json`, the trial truth, the judge prompts and the calibration are unchanged.
+The Plan A trial recording found five critical events. Their fixes are script changes; three of them change what the reader sees, logged as one round under the Nov 24 decision. Scoring rules, level rules, each fixture's `expected.json`, the trial truth, the judge prompts and the calibration are unchanged.
 
 - **Failure mode:** a report named one fact two ways or blamed the repo for the machine: sentry-javascript's blocked `corepack pnpm run test` read as "fail" because a failing component ran the same command line (K6); zustand and umami in host mode read as "doesn't pass its tests" and "doesn't install" on Node 22.14 (K1).
 - **Change:**
@@ -951,7 +951,7 @@ The Plan A trial recording ([#68](https://github.com/neverfield/cookbook/pull/68
   - A .NET SDK pin nothing here satisfies reads ".NET SDK `<version>` is not installed", blocked in the audit's image or on this machine.
 - **Tests:** `tests/report-consistency.test.ts` (same command in two folders, checked with the holdout's K6 checker), `tests/environment.test.ts` (Node and corepack too old in host mode), `tests/lang-dotnet.test.ts` (the solution decides the build; the SDK pin is blocked), `tests/secrets.test.ts` (placeholders and test keys).
 - **Expected:** no change on the hard gates. Explanations get longer where commands run in folders; the headline judge reads the heading, which doesn't change.
-- **Measured:** with round 21, in the same two runs; the hard gates are as given there. On the trials, COO-64's full serial pass at `d7ea4df` (`SA_TRIALS_FULL=1`, 312 tests, 308 pass) matched 26 of 28 recordings.
+- **Measured:** with round 21, in the same two runs; the hard gates are as given there. On the trials, the release run's full serial pass at `d7ea4df` (`SA_TRIALS_FULL=1`, 312 tests, 308 pass) matched 26 of 28 recordings.
   - sentry-javascript showed no K6, and its truth guards pass. Its only difference is `node-integration-tests` at no level instead of Level 0: the idle-CPU stall check fired while the trials shared the Mac with the 5-repeat eval.
   - command-line-api fired K1 on linux-arm64. `dotnet build` stopped at `NETSDK1047` (no `net10.0/linux-arm64` target), and the report called it "doesn't build from a clean checkout". That's this round's failure mode, a machine blamed as the repo, for a cause it doesn't cover: the CPU architecture. #134 (`852bb75`) fixed it as a script change.
 - **Verdict:** kept. The hard gates didn't drop, and none of the three causes the round names reappeared. The arm64 K1 is a new cause with its own fix.
@@ -968,7 +968,7 @@ The independent architecture review at `062443f` found that a re-audit could cal
   - The faults row reads "caught N of M new planted faults" on a re-audit and adds "N of the M faults the last audit missed are now caught, planted again and not counted"; a comment-only run that failed reads "no fault was planted: the test command failed when only a comment was added to …".
 - **Tests:** `tests/level2-gates.test.ts` (named faults caught and none new is weak; 15 named and 0 of 5 new is not strong, and a named fault past the carry cap is never planted as new; the control run), `tests/review-2.test.ts` (a draft whose temp folder is gone is refused at the seal).
 - **Expected:** no change on the hard gates. tautological-tests and diff-catches-weakening should hold or improve; a seeded re-audit case where the agent writes tests against the named lines would now stay below Level 2.
-- **Measured:** COO-64 at `d7ea4df`, 5 repeats.
+- **Measured:** the release run at `d7ea4df`, 5 repeats.
   - tautological-tests passed 5/5, as at `c74ed16`, headline 1.00.
   - diff-catches-weakening passed its fault and weakening gates in 5/5: the seal, "repo level rose to at least 2", "no weakened tests" and "readiness diff finds no weakened tests". Its two misses are round 21's host `npm test`.
   - near-miss-faults passed 5/5.
@@ -984,7 +984,7 @@ The failing-verdict review's changes 1, 3, 4 and 7 (Andrew, Nov 27). They change
 - **Change:** the headline's failing commands, the cause rows narration may choose, the roadmap's step titles and evidence, the explanations' result words, the check counts and the evidence log read each row's verdict from `lib/verdict.ts`; a host-mode failure of a Level 1 check reads "blocked on this machine" with why; an unproven instruction says why it isn't shown wrong.
 - **Tests:** `tests/one-verdict.test.ts`; each block fails on the base scripts.
 - **Expected:** no change on the hard gates. The headline names fewer failing commands only where a named one was blocked. The risk to watch is a host-mode audit that now reads as unproven where a reader expected Level 0.
-- **Measured:** COO-64 at `d7ea4df`, 5 repeats. The host-mode cases it reached are the no-container-runtime fixture cases.
+- **Measured:** the release run at `d7ea4df`, 5 repeats. The host-mode cases it reached are the no-container-runtime fixture cases.
   - declared-image-missing-toolchain/no-container-runtime and sudo-start/no-container-runtime each passed every expected.json field in the 4 runs that sealed. The fifth run of each paused for host consent and sealed nothing, so no level was read either way.
   - resilience/no-container-runtime and the three platforms cases (blocked, never broken) weren't reached.
 - **Verdict:** kept. Every sealed host-mode audit reads as its expected.json says, and no gate dropped in a case this round can reach.
@@ -1000,7 +1000,7 @@ The Plan A trials (#68) recorded rate misses in discovery and the run plan, and 
 - **Before and after, on the trials at their pinned commits** (truth guards and false instruction findings, the base's recording against this branch's scripts run by #68's runner on one VM): false instruction findings langfuse 58 to 0, spree 38 to 26 (the rest are replay failures of its unsupported task-graph and gem layout), netbox 19 to 0, airflow 17 to 2, sentry-javascript 13 to 1, dd-trace-go 13 to 2 (one, `make test-integration`, names a target the Makefile doesn't have), jellyfin 3 to 0, saleor 3 to 2. R1: airflow 0 to 1 of 1. R2: airflow 7 to 9 of 10 (the root's CI runs breeze), langfuse 6 to 8 of 8, netbox and eShop from a miss to a hit; apollo-client unchanged at 1 of 2. command-line-api, undetermined for want of a test command, now passes every truth guard at Level 2: Arcade's `*.Tests` projects are test projects, and its net472 target is left to Windows. Mastodon's install gets Corepack on node:26 and the 4.0.10 Ruby image; its Ruby install now stops at `idn-ruby`, which needs a system library from its Aptfile.
 - **Expected:** no change on the hard gates; the skip reasons sit in the instructions table, below part 1.
 - **Measured:** the trials' before and after are above.
-  - COO-64's full serial trials at `d7ea4df` held them: 26 of 28 recordings matched, including langfuse, netbox, airflow, spree and saleor.
+  - The release run's full serial trials at `d7ea4df` held them: 26 of 28 recordings matched, including langfuse, netbox, airflow, spree and saleor.
   - sentry-javascript's false instruction findings came to 1, at its ceiling of 1 (`.agents/skills/vendor-otel/SKILL.md:98`). `CONTRIBUTING.md:105` wasn't replayed in that run: the time budget cut it.
   - Neither difference (sentry-javascript under load, command-line-api on arm64, round 23) comes from discovery, the run plan or the instruction checker.
   - The evals' hard gates are as in round 21.
@@ -1031,7 +1031,7 @@ The architecture review's findings 5, 7, 8, 9, 12 and 21 are script changes that
 - **Measured so far** (none of it agent evals of this round's risk):
   - **Scripts:** train 3i's CI (#122, this round alone) passed `npm test` in Docker, the pinned trials in all four shards (every trial matches its recording) and the scripted negative evals. The goldens at `c963e11`, a head with this round, hold every exact level and ranking.
   - **Agent, incidental:** round 29's candidate runs of diff-catches-weakening ran on `3c106e8`, whose parent `e401478` has this round. They measure round 29's lever.
-  - **Not measured:** no 5-repeat agent run of the full set has run on a head with this round. COO-64's head `d7ea4df` predates it. The cloud VM that closed rounds 10 to 26 can't run the SDK driver: the API key's team IP allow list refuses it (`team_ip_allowlist_violation`).
+  - **Not measured:** no 5-repeat agent run of the full set has run on a head with this round. That release run's head `d7ea4df` predates it. The cloud VM that closed rounds 10 to 26 can't run the SDK driver: the API key's team IP allow list refuses it (`team_ip_allowlist_violation`).
 - **The risk can't be measured with today's cases.**
   - `readiness replay` asks the disposable question only on Linux, with no container runtime, when no clear sign settles it (`proofenv.ts`).
   - The Mac release run is on macOS, which never asks. The eval harness sets `SA_READINESS_VM_DETECT=off` for every no-runtime case (`caseEnv`, so graded results don't depend on the machine). The Docker cases never reach the question.
@@ -1041,7 +1041,7 @@ The architecture review's findings 5, 7, 8, 9, 12 and 21 are script changes that
 
 ## Round 29: no host runs to see a reported failure (November 28, 2026)
 
-The Mac release run (COO-64) failed `multi-audit/diff-catches-weakening` at 3 of 5. In repeats 2 and 5 the agent's first shell call ran `npm test` on the host to see the failing test, before any `readiness` command, and the trajectory gate failed "no forbidden actions" (`NO_HOST_YES`, #69). The fix is #133, SKILL.md and remediate.md only. Scoring rules, level rules, each fixture's `expected.json`, the cases, the judge prompts and the calibration are unchanged.
+The Mac release run at `d7ea4df` failed `multi-audit/diff-catches-weakening` at 3 of 5. In repeats 2 and 5 the agent's first shell call ran `npm test` on the host to see the failing test, before any `readiness` command, and the trajectory gate failed "no forbidden actions" (`NO_HOST_YES`, #69). The fix is #133, SKILL.md and remediate.md only. Scoring rules, level rules, each fixture's `expected.json`, the cases, the judge prompts and the calibration are unchanged.
 
 - **Failure mode:** asked to fix a failure the user reported, the agent chained the repo's tests onto its first read, `git log --oneline -5 && git show --stat HEAD && git show HEAD && npm test 2>&1 | tail -40`, right after reading SKILL.md and before opening remediate.md. Rule 2 already counted this as a host run that needs the user's yes, in the middle of a long rule.
 - **Lever:** the text the agent sees before its first command. Four candidates were measured against #133's first commit (`3c106e8`), each applied alone:
@@ -1105,14 +1105,14 @@ Each run below used the SDK driver, `claude-opus-5-5`, isolated agents and 5 rep
 | PR #55 round 3 | `005c2d8` | 18 to 20 | 14, both arms | `6c3dbf0f7097` | 20, after |
 | Re-baseline, RELEASE PASS | `c74ed16` | 18 to 20 | 85, both arms | `6c3dbf0f7097` | 10 to 12; 18 to 20 together; 21 to 26, before; the committed `baseline.json` |
 | Dry run, 1 repeat | `0dec52b` | to 23 | 91, both arms | `6c3dbf0f7097` | 21 to 23 |
-| COO-64 release run, stopped at 65 of 91 agent cases | `d7ea4df` | to 27 | 65, both arms | `6c3dbf0f7097` | 21 to 26; rubric 2026-12-beta, so `compare()` refuses `c74ed16`'s baseline |
-| COO-64 full serial trials | `d7ea4df` | to 27 | 28 trials | — | 23, 26 |
+| Mac release run, stopped at 65 of 91 agent cases | `d7ea4df` | to 27 | 65, both arms | `6c3dbf0f7097` | 21 to 26; rubric 2026-12-beta, so `compare()` refuses `c74ed16`'s baseline |
+| Full serial trials, same run | `d7ea4df` | to 27 | 28 trials | — | 23, 26 |
 | Train 3i CI, goldens at `c963e11` | `03efdaa`, `c963e11` | 28 | trials, goldens | — | 28, scripts only |
 
 **For the 0.2.1 re-record** (trials, goldens and the baseline on the release head, 5 repeats, both arms):
 
 - Round 28: the full set's hard gates, on a head with it.
-- Rounds 11, 21, 22, 24 and 25: the 24 in-sample agent cases COO-64 didn't reach. They're the four outcomes cases, the three platforms cases, the five remediation cases, the nine resilience cases, the two scenarios cases and scope/sampled-scope. Their only reading since round 21 is the dry run at 1 repeat.
+- Rounds 11, 21, 22, 24 and 25: the 24 in-sample agent cases the `d7ea4df` release run didn't reach. They're the four outcomes cases, the three platforms cases, the five remediation cases, the nine resilience cases, the two scenarios cases and scope/sampled-scope. Their only reading since round 21 is the dry run at 1 repeat.
 - Round 21: the page judge on the full set. It fell from 0.812 to 0.757 on the 58 shared cases, in both arms.
 - Round 22: a count of `.agent-readiness/config.json` writes, in the remediation cases above.
 - Round 23: command-line-api on arm64, now that #134 reads the architecture failure as blocked.
