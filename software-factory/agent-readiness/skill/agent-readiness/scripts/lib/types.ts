@@ -115,7 +115,9 @@ export interface ScanScope {
   boundMinutes: number;
   files: number;
   fileCap: number | null;
-  secrets: { scanned: number; total: number };
+  // `scanned` counts the files the scan reached before its bound; `read`, those whose text the
+  // patterns ran over, without lockfiles, binary files and the skill's own. Absent in older audits.
+  secrets: { scanned: number; total: number; read?: number };
   assetHistory: { read: number; total: number };
 }
 
