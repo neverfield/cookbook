@@ -106,6 +106,17 @@ describe("offline tests at Level 2 (2026-12-beta, option 5A)", () => {
     assert.equal(level(vm).level, 2);
   });
 
+  test("on a VM that can't cut the network, the headline names the network as what kept Level 2 from being proved, not a container runtime", () => {
+    const vm = makeAudit({ components: [{ id: "app", share: 1, faults: "pass", where: "disposable_vm" }] });
+    for (const e of vm.evidence) e.strength = "clean_replay";
+    vm.environment.containerRuntime = null;
+    vm.environment.proofEnv = { kind: "disposable_vm", id: "vm", imageSource: null, network: "on", canary: { ok: true, checks: [] }, proves: true };
+    const r = reportFor(vm);
+    assert.deepEqual([r.maturity.level, r.maturity.outcome], [1, "blocked"]);
+    assert.match(r.executive.headline, /^Level 2 couldn't be proved for app because the network couldn't be cut for the tests on this machine\./);
+    assert.doesNotMatch(r.executive.headline, /container runtime/);
+  });
+
   test("it follows the clean test run until that is met", () => {
     const blocked = makeAudit({ components: [{ id: "app", share: 1, test: "not_run" }] });
     blocked.evidence.find((e) => e.condition === "clean.test")!.blocked = "no container runtime on this machine";
