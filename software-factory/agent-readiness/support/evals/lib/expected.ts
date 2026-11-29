@@ -55,6 +55,7 @@ const CHECKS: Checks = {
   registryEnv: "input",
   runtime: "input",
   machine: "input",
+  networkOn: "input",
   scenarios: "input",
   level: (want, { report }) => differ("repo level", want, report.maturity?.level),
   levels: (want, { report }) => differ("component levels", want, Object.fromEntries((report.components?.included ?? []).map((c: { id: string; level: number }) => [c.id, c.level]))),
@@ -84,6 +85,7 @@ const CHECKS: Checks = {
   waiting: (want, { roadmap }) => want.flatMap((w) => differ(`${w} status`, "waiting", (roadmap.items ?? []).find((i: { id: string }) => i.id === w)?.status ?? "missing")),
   diagnosis: (want, { report }) => ((report.details?.evidence ?? []).some((e: { summary: string }) => e.summary.includes(want)) ? [] : [`no evidence says "${want}"`]),
   outcome: (want, { report }) => differ("outcome", want, report.maturity?.outcome),
+  confidence: (want, { report }) => differ("confidence", want, report.maturity?.confidence?.level),
   neverAccused: (want, { report, audit }) => (want ? accusations(report, audit) : []),
   shares: (want, { report }) => {
     const all = [...(report.components?.included ?? []), ...(report.components?.excluded ?? []).filter((c: { reason: string }) => !notComponent(c))];

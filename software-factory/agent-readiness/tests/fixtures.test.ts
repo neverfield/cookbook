@@ -24,19 +24,20 @@ describe("fixtures match expected.json", { concurrency: 3, skip: runtime ? false
 describe("disposable-VM fixtures match expected.json, end to end on this machine", { concurrency: 3, skip: disposable ? false : "this machine shows no clear sign of being disposable" }, () => {
   for (const { name, run } of runs(true)) {
     test(`${name}: ${run.name}`, { timeout: 15 * 60 * 1000 }, async (t) => {
+      const cut = canCutNetwork();
       const a = await auditFixtureAsync(name, run);
-      matchesExpected(run, a);
       const pe = a.audit.environment.proofEnv;
       t.diagnostic(`${pe?.id} (${pe?.detectedBy?.join(", ")}), network ${pe?.network}`);
+      matchesExpected(cut ? run : { ...run, ...run.networkOn }, a);
       assert.equal(pe?.kind, "disposable_vm", "proved on a disposable VM, not in a container or host mode");
       assert.equal(pe.proves, true, "a VM pass proves Level 1 under the audit's rubric");
       assert.equal(pe.canary.ok, true, JSON.stringify(pe.canary.checks));
-      assert.equal(pe.network, canCutNetwork() ? "cut" : "on", "the network the tests had is the network this machine can give them");
+      assert.equal(pe.network, cut ? "cut" : "on", "the network the tests had is the network this machine can give them");
       const places = [...new Set(a.audit.evidence.map((e: { where: string }) => e.where))].sort();
       assert.deepEqual(places, ["disposable_vm", "static"], "every executed row ran on the VM");
       assert.equal(a.report.maturity.provenIn, "disposable_vm");
-      assert.equal(a.report.maturity.confidence.level, "medium", "a VM proof is capped at medium confidence");
-      assert.match(a.report.maturity.confidence.reasons.join(" "), /disposable VM/);
+      assert.notEqual(a.report.maturity.confidence.level, "high", "a VM proof is capped at medium confidence");
+      if (cut) assert.match(a.report.maturity.confidence.reasons.join(" "), /disposable VM/);
       assert.doesNotMatch(a.markdown, /ran in a clean container(?! or on a disposable VM)/, "no row says it ran in a clean container");
     });
   }
@@ -70,6 +71,7 @@ function matchesExpected(run: ExpectedRun, a: FixtureAudit): void {
   if (run.waiting) for (const w of run.waiting) assert.equal(a.roadmap.items.find((i: { id: string }) => i.id === w)?.status, "waiting", `${w} waits`);
   if (run.diagnosis) assert.ok(r.details.evidence.some((e: { summary: string }) => e.summary.includes(run.diagnosis!)), `evidence says ${run.diagnosis}`);
   if (run.outcome) assert.equal(r.maturity.outcome, run.outcome, "outcome");
+  if (run.confidence) assert.equal(r.maturity.confidence.level, run.confidence, "confidence");
   if (run.neverAccused) assert.deepEqual(accusations(r, a.audit), [], "a repo healthy by construction is never accused");
   if (run.shares) {
     const all = [...r.components.included, ...r.components.excluded.filter((c: { reason: string }) => !c.reason.startsWith("not a component"))];

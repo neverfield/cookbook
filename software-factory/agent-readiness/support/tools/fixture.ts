@@ -153,7 +153,11 @@ export interface ExpectedRun {
   // disposable-VM detection on (--runtime none --allow-host): the path a cloud agent's VM takes. It
   // runs only on a machine that shows a clear sign of being disposable, such as a CI runner.
   machine?: "disposable_vm";
+  // For a disposable_vm run on a machine that can't cut the tests' network: the fields that differ
+  // there, since a check that needs the network cut is then blocked on that machine.
+  networkOn?: Partial<ExpectedRun>;
   outcome?: "proven" | "blocked" | "not_assessed";
+  confidence?: "high" | "medium" | "low";
   shares?: Record<string, number>;
   satellites?: string[];
   assets?: Record<string, boolean>;
