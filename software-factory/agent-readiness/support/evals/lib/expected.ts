@@ -54,6 +54,7 @@ const CHECKS: Checks = {
   name: "input",
   registryEnv: "input",
   runtime: "input",
+  machine: "input",
   scenarios: "input",
   level: (want, { report }) => differ("repo level", want, report.maturity?.level),
   levels: (want, { report }) => differ("component levels", want, Object.fromEntries((report.components?.included ?? []).map((c: { id: string; level: number }) => [c.id, c.level]))),

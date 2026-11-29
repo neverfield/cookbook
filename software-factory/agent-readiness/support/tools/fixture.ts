@@ -3,6 +3,7 @@ import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { VM_DETECT_ENV } from "../../skill/agent-readiness/scripts/lib/proofenv.ts";
 
 export const SUPPORT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const ACCELERATOR = resolve(SUPPORT, "..");
@@ -148,6 +149,10 @@ export interface ExpectedRun {
   registryEnv?: Record<string, string>;
   // "none" audits as on a machine with no container runtime: unproven, since host mode needs --allow-host.
   runtime?: "none";
+  // "disposable_vm" audits with no container runtime, in host mode on the user's yes, with
+  // disposable-VM detection on (--runtime none --allow-host): the path a cloud agent's VM takes. It
+  // runs only on a machine that shows a clear sign of being disposable, such as a CI runner.
+  machine?: "disposable_vm";
   outcome?: "proven" | "blocked" | "not_assessed";
   shares?: Record<string, number>;
   satellites?: string[];
@@ -217,6 +222,10 @@ function fixtureArgs(fixture: string, run: ExpectedRun, opts: { seed?: string; i
   if (exp.outcomes) args.push("--outcomes-input", materializePrs(fixture, now, exp.outcomes));
   if (opts.image) args.push("--image", opts.image);
   if (run.runtime) args.push("--runtime", run.runtime);
+  if (run.machine === "disposable_vm") {
+    args.push("--runtime", "none", "--allow-host");
+    env[VM_DETECT_ENV] = "on";
+  }
   return { repo, args, env };
 }
 
