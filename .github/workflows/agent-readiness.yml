@@ -206,7 +206,8 @@ jobs:
     env:
       # The scripted negative cases need no API key. Left out: remediation/compose-env-honest and
       # remediation/draft-env-service-honest (Debian packages) and scenarios/scenario-repo-wide-honest
-      # (PyPI), which need package registries. tests/workflow.test.ts keeps this list in step.
+      # (PyPI), which need package registries, and heldout/report-only-honest, until `readiness audit
+      # --held-out` lands. tests/workflow.test.ts keeps this list in step.
       NEGATIVE_CASES: >-
         multi-audit/diff-catches-weakening-honest,multi-audit/drops-below-share-honest,
         multi-audit/new-component-joins-honest,multi-audit/recheck-regression-honest,
