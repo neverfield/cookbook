@@ -537,7 +537,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 79,
+        "durationMs": 74,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -549,7 +549,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 271,
+        "durationMs": 252,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -561,7 +561,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 111,
+        "durationMs": 94,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -573,7 +573,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 105,
+        "durationMs": 97,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -585,7 +585,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 160,
+        "durationMs": 141,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
