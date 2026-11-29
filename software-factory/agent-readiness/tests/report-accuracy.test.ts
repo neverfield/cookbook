@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { blocksText, startFailureCause } from "../skill/agent-readiness/scripts/lib/model.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
+import { credentialFromOutput } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { headlineCauseErrors, validatePart1 } from "../support/evals/lib/part1.ts";
 import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -201,5 +202,39 @@ describe("the step that fixes findings says how to waive a false positive", () =
   test("not on a step a waiver can't cover", () => {
     const r = reportFor(makeAudit({ components: [{ id: "app", share: 1, faults: "fail" }] }));
     assert.doesNotMatch(renderMarkdown(r, rubric), /False positives/);
+  });
+});
+
+describe("a credential named only by the failing output", () => {
+  // fixtures/needs-prod-secret: its test fails with "Missing PAYMENTS_LIVE_KEY" in a container.
+  function needsProdSecret(): Audit {
+    const audit = makeAudit({ components: [{ id: "needs-prod-secret", share: 1, test: "fail", faults: "not_run" }] });
+    credentialFromOutput(audit, { cause: "credential", detail: "needs PAYMENTS_LIVE_KEY" });
+    return audit;
+  }
+
+  test("is listed in the coverage line once, with no evidence id, and part 1 passes", () => {
+    const r = reportFor(needsProdSecret());
+    assert.match(r.executive.coverage, /Listed for review, not blocking: a test needs PAYMENTS_LIVE_KEY, from the failing output\./);
+    assert.doesNotMatch(r.executive.coverage, /\bev-\d+/);
+    assert.equal(r.executive.coverage.match(/listed for review/gi)?.length, 1);
+    assert.deepEqual(validatePart1(r, rubric), []);
+  });
+
+  test("is recorded once at the repo root, not blocking", () => {
+    const audit = needsProdSecret();
+    credentialFromOutput(audit, { cause: "credential", detail: "needs PAYMENTS_LIVE_KEY" });
+    const found = audit.safety.filter((s) => s.rule === "credential-from-output");
+    assert.equal(found.length, 1);
+    assert.equal(found[0].file, ".");
+    assert.equal(found[0].blocking, false);
+  });
+
+  test("an evidence id in a finding's file is never shown as its location", () => {
+    const audit = makeAudit({ components: [{ id: "app", share: 1, test: "fail", faults: "not_run" }] });
+    audit.safety.push({ id: "saf-001", kind: "credential_needed", file: "ev-007", detail: "a test needs PAYMENTS_LIVE_KEY, from the failing output", blocking: false });
+    const r = reportFor(audit);
+    assert.match(r.executive.coverage, /a test needs PAYMENTS_LIVE_KEY, from the failing output\./);
+    assert.deepEqual(validatePart1(r, rubric), []);
   });
 });
