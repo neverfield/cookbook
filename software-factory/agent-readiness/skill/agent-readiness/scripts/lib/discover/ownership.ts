@@ -2,7 +2,7 @@ import { basename } from "node:path";
 import type { Rubric } from "../rubric.ts";
 import { STACKS } from "../support.ts";
 import type { Component, Profile } from "../types.ts";
-import { addDays, git, ownSkillPath, today } from "../util.ts";
+import { git, ownSkillPath, windowStart } from "../util.ts";
 
 // Who owns each change in the history window: the deepest component under which it lies, else the
 // satellite or cut folder that lists it, else nobody. Every counted change lands in exactly one of
@@ -28,7 +28,7 @@ function historyTimeoutMs(): number {
 // Counted up to the audited commit, so a commit made after `init` can't move the shares. Bots,
 // lockfile-only commits, generated files and the audit's own records don't count.
 export function changeCounts(repo: string, rubric: Rubric, commit = "HEAD"): ChangeCounts {
-  const since = addDays(today(), -rubric.components.historyDays);
+  const since = windowStart(rubric.components.historyDays);
   const limit = historyTimeoutMs();
   const r = git(["log", commit, `--since=${since}`, "--no-merges", "--name-status", "--no-renames", "--format=@@%an%x09%ae"], repo, limit);
   const byFile = new Map<string, number>();
