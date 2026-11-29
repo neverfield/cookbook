@@ -236,7 +236,7 @@
           "couldBe": null,
           "components": {
             "pocketbase": {
-              "level": 2,
+              "level": 1,
               "unproven": false
             },
             "ui": {
@@ -667,7 +667,7 @@
             "README.md:59"
           ],
           "blockingSafety": [],
-          "headline": "Agents can build and test umami, but its lint command fails and its tests can't yet catch wrong changes."
+          "headline": "Agents can build and test umami, but its tests can't yet catch wrong changes; some of the commands couldn't run on this machine."
         },
         "any/budget-cut": {
           "exit": 0,
@@ -676,7 +676,7 @@
           "level": 1,
           "outcome": "blocked",
           "unproven": false,
-          "couldBe": null,
+          "couldBe": 2,
           "components": {
             "umami": {
               "level": 1,
@@ -698,7 +698,7 @@
             "README.md:59"
           ],
           "blockingSafety": [],
-          "headline": "Agents can build and test umami, but its lint command fails; planted faults couldn't run on this machine."
+          "headline": "Level 2 couldn't be proved for umami because the audit's time budget ran out (--budget-total or --budget-component). A rerun where these checks can run can prove it."
         }
       },
       "recordedAlso": {
@@ -823,7 +823,7 @@
           "level": 1,
           "outcome": "blocked",
           "unproven": false,
-          "couldBe": 2,
+          "couldBe": null,
           "components": {
             "flexget": {
               "level": 1,
@@ -833,7 +833,7 @@
           "notAssessed": [],
           "instructionFailures": [],
           "blockingSafety": [],
-          "headline": "Level 2 couldn't be proved for flexget because the audit's time budget ran out (--budget-total or --budget-component). A rerun where these checks can run can prove it."
+          "headline": "Agents can build and test flexget, but values in the code that look like secrets need review; planted faults couldn't run on this machine."
         }
       }
     },
@@ -894,7 +894,7 @@
             ".claude/skills/remove-model-field/SKILL.md:178"
           ],
           "blockingSafety": [],
-          "headline": "Level 1 is undetermined for netbox: no check failed for a reason in the repo, but the install failed in an image the audit picked, and its output doesn't say why."
+          "headline": "Level 1 is undetermined for netbox: the install failed in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in."
         }
       }
     },
@@ -1210,7 +1210,7 @@
           ],
           "instructionFailures": [],
           "blockingSafety": [],
-          "headline": "Level 1 is undetermined for eShop: no check failed for a reason in the repo, but the install failed in an image the audit picked, and its output doesn't say why: error NETSDK1147: To install these workloads, run)."
+          "headline": "Level 1 is undetermined for eShop: the install failed: error NETSDK1147: To install these workloads, run) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in."
         }
       }
     },
@@ -2009,7 +2009,7 @@
           "notAssessed": [],
           "instructionFailures": [],
           "blockingSafety": [],
-          "headline": "Agents can build and test cleo, but its tests can't yet catch wrong changes."
+          "headline": "Agents can build and test cleo, but its tests can't yet catch wrong changes and values in the code that look like secrets need review."
         }
       }
     },

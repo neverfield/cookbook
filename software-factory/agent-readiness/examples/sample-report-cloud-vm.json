@@ -9,10 +9,10 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "db12cea9dc446016b5a16598da6596899ce94491f8dae2c22e216513f92ce6b2",
+    "scriptsDigest": "677a788b26a2d8aadf0b8b971d7019bdcfd9a1adf1bdc6cfcb8f5716973cfcfc",
     "seedPinned": true,
     "clockPinned": true,
-    "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
+    "sealStatus": "Scripts match the agent-readiness-v0.2.1 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
     "staleCopy": null,
     "previous": null,
     "storedAt": ".agent-readiness/history/audits/aud-2026-10-27-dc50d7a-58b8",
@@ -605,7 +605,7 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 76,
+        "durationMs": 73,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -617,7 +617,7 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 273,
+        "durationMs": 242,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -629,7 +629,7 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 109,
+        "durationMs": 95,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -641,7 +641,7 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 110,
+        "durationMs": 97,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -653,7 +653,7 @@
         "where": "ran on a disposable VM",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 180,
+        "durationMs": 161,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
@@ -701,7 +701,7 @@
       },
       {
         "label": "Seal",
-        "value": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it"
+        "value": "Scripts match the agent-readiness-v0.2.1 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it"
       },
       {
         "label": "Integrity",
@@ -709,7 +709,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "db12cea9dc44"
+        "value": "677a788b26a2"
       },
       {
         "label": "Planted faults",
@@ -830,7 +830,7 @@
       "result": "met",
       "ran": "nothing ran for it",
       "where": "read from the audited commit's files, nothing ran",
-      "happened": "no blocking safety findings from 12 secret patterns over 8 files; 1 item listed for review",
+      "happened": "no blocking safety findings from 12 secret patterns over 7 files; 1 item listed for review",
       "rule": "Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed.",
       "cite": "AR-01@0.5 Q5"
     },
