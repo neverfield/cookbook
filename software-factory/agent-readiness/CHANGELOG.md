@@ -108,6 +108,10 @@ New audits use rubric `2026-12-beta`. Audits sealed under earlier rubrics are ne
 - **Release candidate.** Until the release step writes `RELEASE.json` with `npm run release-manifest -- --release`, the manifest says it's a candidate, and the report reads "Scripts match the agent-readiness-v0.2.1 release candidate manifest …; that release isn't tagged yet".
 - **The README says what it doesn't promise.** It states what an unkeyed local audit guards and what it doesn't, the large-monorepo limits (ten components, the time budgets, no task-graph builds, 50,000 files, no Bazel, Pants or Buck), and which machines count as disposable.
 
+### Known issues
+
+- **A false "secrets need review" headline.** On some repositories the headline adds "values in the code that look like secrets need review" for values that aren't secrets. Among the pinned trials, cleo and flexget show it. Fixed in 0.3.
+
 ### For contributors
 
 - **A language is one file.** Every fact about a language lives in its file under `scripts/lib/languages/`, next to `isTest`: test-file rules, skip markers, lockfile names, manifest scripts, the CI test command, its tools, its fault hooks and how it installs. Node and Python implement the same interface as the others (`sharedRoot` hooks for their shared root install and image), so `builtIn` is gone. Where a language has no rule for a check it says `null`, and `notCheckedFor` names it, so a report can say "not checked for Go". `tests/languages.test.ts` fails when a language leaves a rule undeclared. The checklist is "Adding a language" in `support/README.md`. Audits, reports and levels are unchanged.
