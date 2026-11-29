@@ -12,7 +12,7 @@ This folder is for people who change the agent-readiness skill and need to valid
 | `tools/` | Sample-report generator, fixture helpers, release-manifest writer, env-prefix scanner, CI skip check, known-failures harness, instrument-freeze check and assertion ledger, CI docs-only scope |
 | `trials/` | Real public repos pinned at fixed commits, with each one's recorded result, truth (`truth/<id>.json`) and false instruction finding ceiling |
 | `examples/github-workflows/` | Example CI for static checks, scheduled recheck and skill evals |
-| `AGENTS.md`, `PRODUCT.md`, `RELEASE.md` | Rules for changing the accelerator, product notes and release-gate policy |
+| `PRODUCT.md`, `RELEASE.md` | Product notes and release-gate policy. The rules for changing the accelerator are in [../AGENTS.md](../AGENTS.md), at the example root, so they load wherever you work |
 
 ## Commands (from the example root)
 
