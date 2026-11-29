@@ -325,8 +325,13 @@ export const REPLAY_STACKS = ["task-graph"];
 // A failure that comes from the audit's own environment, not the repo: a tool missing from an image
 // the audit picked, a network, TLS or proxy error while the network is on, or a sibling workspace
 // package the audit didn't build first. Returns the blocked reason, or undefined for a repo failure.
-export function environmentLimit(ex: Pick<Executor, "where" | "image" | "imageSource">, cmd: ContractCommand, d: Diagnosis | null, packages: WorkspacePackage[]): string | undefined {
+// arch: this machine's CPU, which a container runs too, as Node names it.
+export function environmentLimit(ex: Pick<Executor, "where" | "image" | "imageSource">, cmd: ContractCommand, d: Diagnosis | null, packages: WorkspacePackage[], arch: string = process.arch): string | undefined {
   if (!d) return undefined;
+  // A step that failed for want of something built for this machine's CPU, on a machine that isn't
+  // the x64 hosted CI runs: a repo that builds only for x64 fails here and passes there. On x64 the
+  // failure is what hosted CI would see, so it stays the repo's.
+  if (d.architecture && arch !== "x64" && (d.architecture.needs === null || d.architecture.needs === arch)) return `the ${cmd.kind} failed on this machine's ${arch} architecture (${d.architecture.detail}), so it can't show whether it passes on the x64 machines hosted CI uses`;
   // The image has Bundler; the gem sits in a Gemfile group the install leaves out, such as rack's
   // optional maintenance group, so the audit's command for it couldn't run.
   if (d.cause === "missing_tool" && d.detail.endsWith(BUNDLE_GAP)) return `${d.detail}, so the audit couldn't run its ${cmd.kind} command`;

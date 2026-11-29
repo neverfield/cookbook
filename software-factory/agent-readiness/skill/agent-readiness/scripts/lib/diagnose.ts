@@ -450,8 +450,42 @@ export function externalHost(output: string): string | null {
   return null;
 }
 
+// CPU architectures by the names Node's process.arch gives them, from the names in runtime
+// identifiers (linux-arm64), npm's native packages (linux-arm64-gnu) and the JVM (AARCH64, AMD 64).
+const ARCH_NAMES: Record<string, string> = { arm64: "arm64", aarch64: "arm64", x64: "x64", amd64: "x64", "amd 64": "x64", x86_64: "x64", arm: "arm", armhf: "arm", x86: "ia32", ia32: "ia32", "ia 32": "ia32", s390x: "s390x", ppc64le: "ppc64", riscv64: "riscv64", loongarch64: "loong64" };
+const archOf = (name: string): string | null => ARCH_NAMES[name.toLowerCase()] ?? null;
+
+// A build or tool that failed for want of something made for one CPU architecture: a .NET restore
+// with no target for the runtime the build asked for, npm's native package for this platform, a JVM
+// native library for another CPU, or bash starting a binary for another CPU. needs: the architecture
+// the output says this run needed, or null when it names none. The diagnosis keeps its own cause;
+// whether this makes the failure the machine's depends on the machine (replay.ts).
+export function architectureGap(output: string): { needs: string | null; detail: string } | null {
+  const assets = output.match(/NETSDK1047: Assets file '[^'\n]*' doesn't have a target for '([^'/\n]+)\/([\w.-]+)'[^\n]*?(?:\[[^\]\n]*?([\w.-]+)\.(?:cs|fs|vb)proj\])?$/m);
+  if (assets) {
+    const needs = archOf(assets[2].split("-").pop()!);
+    if (needs) return { needs, detail: `NETSDK1047: ${assets[3] ? `${assets[3]}'s restore` : "the restore"} has no ${assets[1]}/${assets[2]} target` };
+  }
+  const apphost = output.match(/NETSDK1084: There is no application host available for the specified RuntimeIdentifier '([\w.-]+)'/);
+  if (apphost && archOf(apphost[1].split("-").pop()!)) return { needs: archOf(apphost[1].split("-").pop()!), detail: `NETSDK1084: there is no .NET app host for ${apphost[1]}` };
+  const native = output.match(/this platform\s+needs the "(@[\w.-]+\/[\w.-]*?(?:linux|darwin|win32|freebsd|android)-(\w+?)(?:-(?:gnu|musl|msvc|gnueabihf|eabi))?)" package/) ?? output.match(/Cannot find (?:module|package) ['"]?(@[\w.-]+\/[\w.-]*?(?:linux|darwin|win32|freebsd|android)-(arm64|x64|arm|ia32|riscv64|s390x|ppc64)(?:-(?:gnu|musl|msvc|gnueabihf|eabi))?)\b/);
+  if (native && archOf(native[2])) return { needs: archOf(native[2]), detail: `${native[1]}, the native package for this machine, is not installed` };
+  const jvm = output.match(/can't load ([A-Za-z0-9 ]+?)(?:-bit)? \.so on a ([A-Za-z0-9 ]+?)(?:-bit)? platform/);
+  if (jvm && archOf(jvm[2])) return { needs: archOf(jvm[2]), detail: `a native library built for ${jvm[1]} can't load on ${jvm[2]}` };
+  if (/cannot execute binary file: Exec format error/.test(output)) return { needs: null, detail: "a program built for another CPU architecture couldn't start: exec format error" };
+  return null;
+}
+
 // exitCode: the command's, when it finished; 137 with the words of a kill reads as a memory limit.
 export function diagnose(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null = null): Diagnosis {
+  const d = causeOf(rawOutput, timedOut, phase, exitCode);
+  if (timedOut) return d;
+  const focus = failingPart(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
+  const architecture = architectureGap(`${focus}\n${unwrap(focus)}`);
+  return architecture ? { ...d, architecture } : d;
+}
+
+function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null): Diagnosis {
   const clean = withoutMavenWarnings(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
   // Stuck with no CPU while the network was off: most likely waiting on a download, such as an
   // npm install of a packed tarball inside a test script.
