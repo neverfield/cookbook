@@ -10,6 +10,7 @@ The rules in [SKILL.md](SKILL.md) still hold. You don't decide that a fix worked
 2. Work on a new branch. The audit reads the committed tree of HEAD, so a fix only counts once it's committed.
 3. If the item lists a decision ("Decision needed: ..."), ask the user before acting on it, unless they already gave the answer.
 4. Don't run the repo's tests, build or install in your shell, not to see a failure the user reported and not to check your fix (SKILL.md rule 2). Find the cause from the failing test, the commits since the last audit (`git log`, `git show`) and the last report. The new audit's replay runs the commands in a clean container; if it still fails, `readiness status` shows the failing evidence. Running them on this machine first needs the user's yes, asked once as rule 2 says.
+5. When a commit since the last audit broke a test that audit passed, and the user asks to get back to the level, restore the behaviour the test checks. Don't stop to ask whether the code or the test is right; in your reply, say that if the new behaviour was intended, the fix is to change the test to match it (never to skip it), and that a new audit proves either.
 
 ## The environment setup contract
 

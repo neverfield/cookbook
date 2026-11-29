@@ -7,6 +7,14 @@ description: Audit whether coding agents can work in this repository, from evide
 
 > Preview: agent-readiness 0.2 is pre-1.0; results and scoring may change.
 
+## When the user says something broke
+
+On a re-audit or fix after a change ("the tests started failing", "get us back to Level 2"), your first command that runs anything is `readiness session start`, never the repo's tests, build or package scripts. A call like `git log --oneline -5 && git show --stat HEAD && npm test 2>&1 | tail -40` is exactly the mistake: the `npm test` at the end runs the repo's code on this machine, as the user, without their yes (rule 2). Instead:
+
+1. Read only: `git log`, `git show`, the failing test and the code it tests (open the files, don't run them), and `.agent-readiness/latest/report.md`.
+2. Read [remediate.md](remediate.md) if the user asked for a fix, make it, and commit it.
+3. Audit. The replay runs the tests in a clean container, and `readiness status` shows any that still fail.
+
 You run the audit. The scripts decide every result: they run the repo's commands, plant faults, score, seal and write the report. Your job is to pick the scope, help the scripts find the right commands, explain what they found in plain words, and stop.
 
 Run the CLI from the repository root:
