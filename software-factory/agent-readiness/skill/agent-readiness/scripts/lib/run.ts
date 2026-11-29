@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { mark } from "./marks.ts";
 import { chmodSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ export interface EnvOptions {
   extra?: Record<string, string>;
 }
 
-export const SUDO_SHIM_MARK = "readiness: sudo refused on the host";
+export const SUDO_SHIM_MARK = mark("sudo refused on the host");
 
 // A script the contract calls can still reach for sudo, so the host PATH answers it first.
 function sudoShim(bin: string): void {

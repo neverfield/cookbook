@@ -34,8 +34,11 @@ function tree(files: Record<string, string>): string {
 }
 
 describe("attribution: whose failure a failed step is", () => {
-  test("a test that ran in a container whose self-check passed and failed on its own terms is the repo's", () => {
-    assert.deepEqual(attribute(fail("test failed: discount takes 10 off failed")), { verdict: "repo", basis: "canary", detail: "test failed: discount takes 10 off failed" });
+  test("a test that failed by name in a container whose self-check passed is the repo's, with that as its ground", () => {
+    const a = attribute(fail("test failed: discount takes 10 off failed", { outputTail: "not ok 2 - discount takes 10 off\n# tests 3\n# pass 2\n# fail 1\n" }));
+    assert.deepEqual([a?.verdict, a?.basis, a?.grounds?.[0]?.kind], ["repo", "faithful_run", "faithful_run"]);
+    const silent = attribute(fail("test failed", { outputTail: "> app@1.0.0 test\n> node scripts/preflight.mjs && node --test\n" }));
+    assert.equal(silent?.verdict, "undetermined", "a test command that stops before any test, naming nothing, accuses no one");
   });
 
   test("a step the machine blocked is the environment's", () => {
@@ -59,8 +62,11 @@ describe("attribution: whose failure a failed step is", () => {
     const first = attribute(fail("test failed: a test tried to reach the network, which is off while tests run", { diagnosis: { cause: "network", detail: "a test tried to reach the network, which is off while tests run" } }));
     assert.equal(first?.verdict, "undetermined");
     assert.ok(rerunsOnline(first));
-    assert.deepEqual(networkVerdict(first, true, ""), { verdict: "environment", basis: "experiment", changed: "network", detail: "the tests passed when run again with the network on, so they need the network rather than failing on their own" });
-    assert.equal(networkVerdict(first, false, "x failed").verdict, "repo");
+    assert.deepEqual(networkVerdict(first, true, null, ""), { verdict: "environment", basis: "experiment", changed: "network", detail: "the tests passed when run again with the network on, so they need the network rather than failing on their own" });
+    const named = attribute(fail("test failed", { outputTail: "not ok 1 - rounds half up\n# tests 3\n# pass 2\n# fail 1\n" }));
+    assert.equal(networkVerdict(first, false, named, "x failed").verdict, "repo", "failing again by name with the network on is the repo's");
+    const rateLimited = attribute(fail("test failed: 403 rate limit exceeded", { outputTail: "Error: 403 rate limit exceeded\n" }));
+    assert.equal(networkVerdict(first, false, rateLimited, "403").verdict, "undetermined", "failing again on a rate limit names no failure of the repo's own");
     const runner = attribute(fail("sh: 1: vitest: not found"));
     assert.ok(!rerunsOnline(runner), "a missing test runner isn't the network's to settle");
   });
