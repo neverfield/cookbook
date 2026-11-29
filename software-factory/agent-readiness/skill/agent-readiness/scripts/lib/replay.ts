@@ -706,6 +706,13 @@ export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor
   return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, counts };
 }
 
+// A credential only the failing output names has no place in the tree, so it sits at the repo root:
+// part 1 names it with no location, and the coverage line already says it is listed for review.
+export function credentialFromOutput(audit: Audit, diagnosis: Diagnosis | null | undefined): void {
+  if (diagnosis?.cause !== "credential" || audit.safety.some((s) => s.kind === "credential_needed" && s.detail.includes(diagnosis.detail))) return;
+  audit.safety.push({ id: `saf-${String(audit.safety.length + 1).padStart(3, "0")}`, kind: "credential_needed", file: ".", detail: `a test ${diagnosis.detail}, from the failing output`, blocking: false, rule: "credential-from-output" });
+}
+
 export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, registryValues: string[]): Evidence {
   const map = KIND_CHECK[r.cmd.kind];
   const redacted = r.outcome ? redact(r.outcome.output, registryValues) : "";
@@ -1710,10 +1717,8 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
       const failed = audit.environment.tools?.find((t) => !t.added && (t.spec.split(/[@=]/)[0] === tool || t.spec === tool || LANGUAGES.some((l) => l.replay?.specFor?.(tool) === t.spec)));
       if (failed) r.blocked += `: the audit couldn't add ${failed.spec} to it on this machine`;
     }
-    const ev = evidenceFromPhase(audit, rex, r, registryValues);
-    if (r.diagnosis?.cause === "credential" && !audit.safety.some((s) => s.kind === "credential_needed" && s.detail.includes(r.diagnosis!.detail))) {
-      audit.safety.push({ id: `saf-${String(audit.safety.length + 1).padStart(3, "0")}`, kind: "credential_needed", file: ev.id, detail: `tests ${r.diagnosis.detail}, from the failing output; listed for review`, blocking: false, rule: "credential-from-output" });
-    }
+    evidenceFromPhase(audit, rex, r, registryValues);
+    credentialFromOutput(audit, r.diagnosis);
   }
   // After every run they follow, so the log reads offline, online, offline again.
   for (const r of results) confirmationEvidence(audit, r.executor ?? ex, r, registryValues);
