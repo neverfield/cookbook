@@ -977,3 +977,15 @@ The failing-verdict review's changes 2, 5, 6, 8, 9 and the start of 10, with the
 - **Expected:** fewer Level 0 results on repos that fail without saying why or pin no toolchain, reported as undetermined; the hard gates hold. The risk to watch is abstention overused: report the undetermined share with each trial recording.
 - **Remeasure:** with rounds 21 to 29, at the Mac release session.
 - **Verdict:** pending.
+
+## Round 31 (pending measurement): false instruction findings on the trials, and paths in other repositories (November 28, 2026)
+
+Items B4 and B5 of the 0.3 backlog sweep, approved for 0.2.1, and the Sand audit's nested-guide path. Wrong commands and paths in agent files hold Level 2 since #124, so a false finding there is a false accusation. Scoring rules, level rules, each fixture's `expected.json`, the judge prompts and the calibration are unchanged; the new wording is skip and not-proven reasons on instruction items (`needs-step`, `needs-build`, a table's split `||`) and two rule texts.
+
+- **Failure mode:** instruction items that aren't wrong were reported as wrong: paths in a sentence about a bucket or the upstream package or linked on another site, a nested guide's paths past the file cap, a link to the document's own section, uv's `--project` naming a project, prose naming an approach, and replayed commands that failed for a step the replay didn't take (a folder a guide's step makes, a step the output names, an unbuilt workspace package, a per-package binary, a missing dev tool).
+- **Change:** see CHANGELOG, "Fewer false instruction findings (0.2.1)".
+- **Tests:** `tests/instruction-precision.test.ts`, one test per cause, each with a control that still fails; 12 of its 13 fail on the base scripts (the nested-guide one needs the 50,000-file cap, which the base scripts can't lower in a test).
+- **Before and after, on the trials at their pinned commits** (false instruction findings, the base's recorded evidence replayed through this branch's scripts): see the PR.
+- **Expected:** no change on the hard gates; the reasons sit in the instructions table, below part 1.
+- **Remeasure:** with rounds 21 to 30, at the Mac release session.
+- **Verdict:** pending.
