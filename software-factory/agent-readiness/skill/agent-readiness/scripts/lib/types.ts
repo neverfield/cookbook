@@ -508,6 +508,8 @@ export interface Audit {
   commandConfig?: { digest: string | null; entries: { component: string; kind: CommandKind; cmd: string; cwd: string; reason: string; by: string }[]; rejected: { at: string; reason: string }[]; ignored: string | null };
   // Secret-shaped values in the repo's own text that the seal masked as [redacted:<type>].
   masked?: MaskedValue[];
+  // Written by `readiness replay --held-out`; absent without the flag.
+  heldOut?: HeldOutRecord;
   sealed?: { at: string; digest: string; reportJsonDigest: string; reportMdDigest: string; reportHtmlDigest?: string; roadmapItemsDigest?: string; historyLineDigest?: string; keyed?: boolean };
 }
 
@@ -868,4 +870,72 @@ export interface ReportDetails {
   // component and command. repro reruns the step from a clean checkout, or is null when nothing ran.
   evidence: { id: string; check: string; component: string | null; ran: string; where: string; result: string; summary: string; durationMs?: number | null; repro?: string | null; supersededBy?: string | null }[];
   record: { label: string; value: string }[];
+  // Present only when the audit ran with --held-out. It decides no level.
+  heldOut?: HeldOutReport;
+}
+
+// The held-out check on recent merged changes (lib/heldout.ts). measured: enough changes qualified
+// as tasks. not_measured: too few did, or the check couldn't apply to the component. blocked: a
+// limit of this audit, such as a shallow clone or the held-out budget, stopped it.
+export type HeldOutState = "measured" | "not_measured" | "blocked";
+// eligible: a task. not_eligible: the change's own tests don't fail on an assertion with its source
+// reverted, or don't pass twice at the audited commit. flaky: they passed once and failed once there.
+// skipped: not tried, because it changed a manifest or the budget ran out.
+export type HeldOutResult = "eligible" | "not_eligible" | "flaky" | "skipped";
+export type HeldOutWhy = "eligible" | "passed_reverted" | "load_error" | "no_assertion" | "fails_at_head" | "flaky" | "no_revert" | "tests_gone" | "not_scoped" | "timed_out" | "dependency_change" | "budget";
+
+export interface FaultTally {
+  planted: number;
+  caught: number;
+  survived: number;
+  notRun: number;
+}
+
+export interface HeldOutTask {
+  commit: string;
+  date: string;
+  subject: string;
+  sourceFiles: string[];
+  testFiles: string[];
+  result: HeldOutResult;
+  why: HeldOutWhy;
+  reason: string;
+  // Faults on the lines the change added, with its tests, and with them held back: test files it
+  // changed back as they were before it, and ones it added removed. Null when none were planted.
+  withTests: FaultTally | null;
+  heldBack: FaultTally | null;
+}
+
+export interface HeldOutComponent {
+  component: string;
+  state: HeldOutState;
+  reason: string;
+  // The first-parent changes in the window that touched the component's source and tests.
+  candidates: number;
+  tasks: HeldOutTask[];
+  withTests: FaultTally;
+  heldBack: FaultTally;
+  durationMs: number;
+}
+
+export interface HeldOutRecord {
+  scored: false;
+  window: { from: string; to: string };
+  components: HeldOutComponent[];
+}
+
+export interface HeldOutReportTask extends HeldOutTask {
+  text: string;
+  withTestsText: string;
+  heldBackText: string;
+}
+
+export interface HeldOutReportComponent extends Omit<HeldOutComponent, "tasks"> {
+  summary: string;
+  tasks: HeldOutReportTask[];
+}
+
+export interface HeldOutReport extends Omit<HeldOutRecord, "components"> {
+  note: string;
+  components: HeldOutReportComponent[];
 }

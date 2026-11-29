@@ -3,6 +3,7 @@ import { serviceLabel } from "./diagnose.ts";
 import { currentEvidence } from "./evidence.ts";
 import { explanationsOf, imagesUsed, waiversOf } from "./explain.ts";
 import { list } from "./format.ts";
+import { heldOutReport } from "./heldout.ts";
 import { pinnedRef } from "./images.ts";
 import { LANGUAGE_LABELS, notCheckedFor } from "./languages/index.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
@@ -1197,6 +1198,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         ...(audit.environment.hostConsent !== undefined ? [{ label: "Host mode", value: hostConsentNote(audit.environment.hostConsent) }] : []),
         { label: "Stored in", value: input.storedAt },
       ],
+      ...(audit.heldOut ? { heldOut: heldOutReport(audit.heldOut, rubric) } : {}),
     },
   };
   if (report.progress) report.progress.changes = input.previousReport ? changesOf(input.previousReport, report, rubric) : null;

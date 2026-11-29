@@ -432,6 +432,12 @@ function details(r: ReportJson): string {
     out.push(`<p class="small muted">${esc(oc.multiComponentNote)} ${esc(oc.caveat)} Matched PRs: ${esc(oc.matchedPrs.map((n) => `#${n}`).join(", ") || "none")}.</p>`);
     if (oc.reverts) out.push(`<p class="small muted">${esc(oc.reverts.note)}${oc.reverts.agent.length ? ` Reverted agent PRs: ${esc(oc.reverts.agent.map((x) => `#${x.number} (by ${x.by})`).join(", "))}.` : ""}</p>`);
   } else out.push(`<p class="small muted">Not measured: give the audit read access to pull requests (the external-systems tier) and run <code>readiness outcomes</code>.</p>`);
+  const ho = r.details.heldOut;
+  if (ho) {
+    out.push(`<h3>Held-out check on recent changes (reported, not scored)</h3><p class="small">${esc(ho.note)}</p><ul class="small">${ho.components.map((c) => `<li><code>${esc(c.component)}</code>: ${esc(c.summary)}</li>`).join("")}</ul>`);
+    const rows = ho.components.flatMap((c) => c.tasks.map((t) => `<tr><td><code>${esc(c.component)}</code></td><td><code class="id">${esc(t.commit.slice(0, 7))}</code> ${esc(t.subject)}</td><td>${esc(t.date)}</td><td>${esc(t.text)}</td><td>${esc(t.withTestsText)}</td><td>${esc(t.heldBackText)}</td></tr>`));
+    if (rows.length) out.push(`<table><thead><tr><th>Component</th><th>Change</th><th style="width:90px">Date</th><th>Result</th><th>Faults on its lines, with its tests</th><th>Held back</th></tr></thead><tbody>${rows.join("")}</tbody></table>`);
+  }
   out.push(`<h3>Agent assets already in the repo</h3>`);
   if (r.details.assets.length) out.push(`<table><thead><tr><th style="width:110px">Asset</th><th>Path</th><th>Authors</th><th style="width:90px">Last changed</th><th>Status</th></tr></thead><tbody>${r.details.assets.map((a) => `<tr><td>${esc(a.kind)}</td><td><code>${esc(a.path)}</code></td><td>${esc(a.authors.join(", ") || "unknown")}</td><td>${esc(a.lastChanged ? fmtShortDate(a.lastChanged) : "n/a")}</td><td>${esc(a.status)}</td></tr>`).join("")}</tbody></table>`);
   if (r.details.missingAssets.length) out.push(`<p class="small">Missing: ${esc(list(r.details.missingAssets))}.</p>`);
