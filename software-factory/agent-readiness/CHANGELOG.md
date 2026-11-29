@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.1 (unreleased)
 
-The release tag is `agent-readiness-v0.2.0`, the one `skill/agent-readiness/RELEASE.json` names and the README Quickstart clones. It doesn't exist yet: it is created when this release passes its gate (`support/RELEASE.md`: the Mac release run, a passing blind holdout test and an empty `tests/known-failures.json`). Until then, a report that says "Scripts match the agent-readiness-v0.2.0 manifest" describes a release candidate.
+The release tag is `agent-readiness-v0.2.1`, the one `skill/agent-readiness/RELEASE.json` names and the README Quickstart clones. It doesn't exist yet: it is created when this release passes its gate (`support/RELEASE.md`: the Mac release run, a passing blind holdout test and an empty `tests/known-failures.json`). Until then, a report that says "Scripts match the agent-readiness-v0.2.1 manifest" describes a release candidate.
 
 New audits use rubric `2026-12-beta`. Audits sealed under earlier rubrics are never rescored, and their reports render as before. Its text changed during 0.2, so its digest moved: an eval or release run bound to an earlier `2026-12-beta` digest needs a rerun.
 
@@ -93,7 +93,7 @@ New audits use rubric `2026-12-beta`. Audits sealed under earlier rubrics are ne
 
 ### Install and release
 
-- The README Quickstart clones `--branch agent-readiness-v0.2.0`, and the example CI workflows name that release and ask you to pin the commit it points to. `npm run release-manifest` refuses to write `RELEASE.json` when the Quickstart or either workflow names another release.
+- The README Quickstart clones `--branch agent-readiness-v0.2.1`, and the example CI workflows name that release and ask you to pin the commit it points to. `npm run release-manifest` refuses to write `RELEASE.json` when the Quickstart or either workflow names another release.
 - The holdout adapter's one-fact check (K6) reads a blocked command's word only in the explanations about its own component, keyed by contract and component, so in a monorepo another package that runs the same command line and fails on its own no longer reads as a conflict. An instrument change: `support/holdout/observe.ts` only; `score.ts` and the frozen protocol files are unchanged.
 - Narration is outside the release gate: the headline judge lift is reported, not required (`RELEASE_POLICY.narrationLift` is false). A release needs a passing blind holdout test and an empty `tests/known-failures.json`.
 
@@ -105,7 +105,7 @@ New audits use rubric `2026-12-beta`. Audits sealed under earlier rubrics are ne
 - **A secret scan that read nothing, or was cut short, isn't an all-clear (0.2.1).** When the secret scan read no file for any reason (no files listed, or each was a lockfile, a binary file or the skill's own), or the scan's time bound (`--budget-scan`) stopped it before its last file, and it found nothing to block, safety reads undetermined, not met, and says how far it got: "the secret scan read none of the 50,000 files before the scan's 3-minute bound", or "no blocking safety findings in the 12,000 of 24,654 files the secret scan read …; the other 12,654 weren't read". The component reads Level 1, could be Level 2, and the safety check counts as not run. A blocking or held finding in the files it read still fails. "Met" counts only the files the patterns ran over. Before, every component read "safety met … over 0 files".
 - **Waiver and config changes are flagged.** A change to `.agent-readiness/waivers.json` or `.agent-readiness/config.json` since the last audit is a review flag in `readiness diff`, and part 2 of the report names it.
 - **Lockfiles and Level 2.** The Level 1 install no longer says "from the lockfile". A lockfile gates only the Repo-wide changes scenario's Level 2; `references/levels.md` and the language files now say the same.
-- **Release candidate.** Until the release step writes `RELEASE.json` with `npm run release-manifest -- --release`, the manifest says it's a candidate, and the report reads "Scripts match the agent-readiness-v0.2.0 release candidate manifest …; that release isn't tagged yet".
+- **Release candidate.** Until the release step writes `RELEASE.json` with `npm run release-manifest -- --release`, the manifest says it's a candidate, and the report reads "Scripts match the agent-readiness-v0.2.1 release candidate manifest …; that release isn't tagged yet".
 - **The README says what it doesn't promise.** It states what an unkeyed local audit guards and what it doesn't, the large-monorepo limits (ten components, the time budgets, no task-graph builds, 50,000 files, no Bazel, Pants or Buck), and which machines count as disposable.
 
 ### For contributors
