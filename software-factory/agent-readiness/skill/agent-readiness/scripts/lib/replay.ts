@@ -7,6 +7,7 @@ import { ALLOW_HOST_ENV } from "./guard.ts";
 import { BUNDLE_GAP, diagnose, rootError, testCounts } from "./diagnose.ts";
 import { addEvidence, registryValuesOf } from "./evidence.ts";
 import { attribute, networkVerdict, rerunsOnline } from "./attribute.ts";
+import type { GroundContext } from "./attribute.ts";
 import type { AttributionInput } from "./attribute.ts";
 import { fmtDuration } from "./format.ts";
 import { SUDO } from "./patterns.ts";
@@ -308,7 +309,14 @@ export function declaredBuildFailure(output: string, dockerfile: string): { resu
     const blocked = `the base image of the declared environment ${file} couldn't be pulled on this machine (${last})`;
     return { result: "not_run", summary: `install not run: ${blocked}`, blocked, reason: blocked };
   }
-  return { result: "fail", summary: `install failed: the declared environment image ${file} doesn't build (${last})`, reason: `the repo's declared environment image ${file} didn't build` };
+  // Only a step of the Dockerfile that ran and failed is the repo's: a platform the image has no
+  // manifest for, a full disk or a builder component this machine lacks stops the build first.
+  const step = output.match(/ERROR \[[^\]]*\] (RUN [^\n]+)|failed to solve: process "([^"\n]+)" did not complete successfully|The command '([^'\n]+)' returned a non-zero code/);
+  if (!step) {
+    const blocked = `the declared environment image ${file} didn't build on this machine, and no step of it failed (${last})`;
+    return { result: "not_run", summary: `install not run: ${blocked}`, blocked, reason: blocked };
+  }
+  return { result: "fail", summary: `install failed: the declared environment image ${file} doesn't build (${last})`, reason: `the repo's declared environment image ${file} didn't build: ${(step[1] ?? step[2] ?? step[3]).slice(0, 160)} failed` };
 }
 
 // Support entries the replay reports as blocked, rather than the scan as not assessed.
@@ -327,6 +335,9 @@ export function environmentLimit(ex: Pick<Executor, "where" | "image" | "imageSo
     if (ex.imageSource !== "repo") return `${d.detail} in the audit's image (${ex.image})`;
   }
   if (d.cause === "missing_ref") return d.detail;
+  // A credential or registry the audit wasn't given is access it lacks, and the steps after it are
+  // blocked with it: never a repo failure, and never a finding on its own.
+  if (d.cause === "registry" || d.cause === "credential") return `${d.detail}: it needs access the audit wasn't given${d.cause === "registry" ? "; pass the credential with --registry-env" : ""}`;
   if (d.cause === "network" && ONLINE_KINDS.has(cmd.kind)) return `the ${cmd.kind} hit ${d.detail}`;
   // The audit picks the user commands run as and the home they share, so this is never the repo's.
   if (d.cause === "permission") return `${d.detail} on this machine`;
@@ -422,7 +433,7 @@ export async function runContract(
   contract: ContractCommand[],
   // tree: the audited commit, to list the files a check must leave alone and put them back from.
   // reruns: the experiments a failed test run gets (lib/attribute.ts).
-  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[] },
+  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult) => GroundContext },
 ): Promise<PhaseResult[]> {
   const results: PhaseResult[] = [];
   const push = (r: PhaseResult) => {
@@ -547,7 +558,7 @@ export async function runContract(
   }
   for (const cmd of offlineCmds) await run(cmd);
   if (opts.reruns?.includes("tool")) await toolExperiment(ex, results.slice(firstOffline), attempt, push);
-  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push);
+  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, opts.ground);
   // A container whose network wouldn't go down failed a check of the audit's own environment, so
   // nothing from the offline phase counts, pass or fail. A disposable VM that can't cut its network
   // runs the tests with it on, and the report says so.
@@ -560,10 +571,12 @@ export async function runContract(
 // Each test run that failed with the network cut, for no reason the audit's install or image already
 // explains, runs once more with the network on. A pass makes the failure the environment's. A second
 // failure gets one more try with the network on, since a test flaky on its own fails a rerun as often
-// as a first run: a pass there makes the failures flaky, recorded as such; a third failure makes them
-// the repo's. The network goes back off for the steps after.
-async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>, push: (r: PhaseResult) => void): Promise<void> {
-  const verdictOf = (r: PhaseResult) => r.attribution ?? attribute(phaseAttributionInput(ex, r), ex.imageSource);
+// as a first run: a pass there makes the failures flaky, recorded as such. A third failure is judged
+// on its own terms, as any run is, and is the repo's only with a ground. The network goes back off
+// for the steps after.
+async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>, push: (r: PhaseResult) => void, ground?: (ex: Executor, r: PhaseResult) => GroundContext): Promise<void> {
+  const judged = (r: PhaseResult) => attribute(phaseAttributionInput(ex, r, ground?.(ex, r)), ex.imageSource);
+  const verdictOf = (r: PhaseResult) => r.attribution ?? judged(r);
   const latest = [...new Map(offline.map((r) => [r.cmd.id, r])).values()];
   const failed = latest.filter((r) => r.cmd.kind === "test" && r.status === "fail" && !r.blocked && rerunsOnline(verdictOf(r)));
   if (!failed.length || !ex.online?.()) return;
@@ -575,7 +588,8 @@ async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: 
       const failedOnline = again.status === "fail" ? (again.diagnosis?.detail ?? "non-zero exit") : null;
       const last = failedOnline ? await attempt(r.cmd) : null;
       const flaky = last?.status === "pass" ? failedOnline : null;
-      r.attribution = networkVerdict(first, again.status === "pass" || flaky !== null, failedOnline ?? "");
+      const stillFailing = last?.status === "fail" ? last : again.status === "fail" && !last ? again : null;
+      r.attribution = networkVerdict(first, again.status === "pass" || flaky !== null, stillFailing ? judged(stillFailing) : null, failedOnline ?? "", [r, again, ...(last ? [last] : [])].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })));
       push({ ...again, networkOn: true, attribution: again.status === "fail" && !flaky ? r.attribution : undefined, note: again.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
       if (!last || last.status === "not_run") continue;
       push({ ...last, networkOn: true, attribution: flaky ? undefined : r.attribution, note: flaky ? FLAKY_RERUN_PASSED : "failed a third time with the network on", ...(flaky ? { flaky } : {}) });
@@ -617,14 +631,15 @@ async function toolExperiment(ex: Executor, offline: PhaseResult[], attempt: (cm
   }
 }
 
-function phaseAttributionInput(ex: Pick<Executor, "where">, r: PhaseResult): AttributionInput {
-  return { result: r.status, kind: r.cmd.kind, where: ex.where, blocked: r.blocked, diagnosis: r.diagnosis ?? undefined, timedOut: r.outcome?.timedOut, summary: r.diagnosis?.detail ?? "", outputTail: r.outcome?.output };
+function phaseAttributionInput(ex: Pick<Executor, "where">, r: PhaseResult, context?: GroundContext): AttributionInput {
+  return {
+    context, result: r.status, kind: r.cmd.kind, where: ex.where, blocked: r.blocked, diagnosis: r.diagnosis ?? undefined, timedOut: r.outcome?.timedOut, summary: r.diagnosis?.detail ?? "", outputTail: r.outcome?.output };
 }
 
 // A result as an evidence row that isn't added to any audit, so the recheck judges it as the audit would.
-export function phaseRow(ex: Executor, r: PhaseResult): Evidence {
+export function phaseRow(ex: Executor, r: PhaseResult, context?: GroundContext): Evidence {
   const map = KIND_CHECK[r.cmd.kind];
-  const attribution = r.attribution ?? attribute(phaseAttributionInput(ex, r), ex.imageSource) ?? undefined;
+  const attribution = r.attribution ?? attribute(phaseAttributionInput(ex, r, context), ex.imageSource) ?? undefined;
   return {
     id: r.cmd.id,
     checkId: map.check,
@@ -654,12 +669,28 @@ export function outputTail(redacted: string): string {
   return root ? `${root}\n${kept}` : kept;
 }
 
+// What the replay knows about a failed run beyond its output. doctor: the toolchain check in the
+// same executor, when it ran; the audit's own row for it otherwise.
+export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor?: { status: string; command: string } | null): GroundContext {
+  const row = doctor === undefined ? [...audit.evidence].reverse().find((e) => e.kind === "doctor" && e.where === ex.where && (e.image ?? null) === ex.image) : null;
+  const check = doctor ?? (row ? { status: row.result, command: row.command ?? "the toolchain check" } : null);
+  const unadded = (audit.environment.tools ?? []).filter((t) => !t.added);
+  const toolchain: GroundContext["toolchain"] =
+    check && check.status === "fail"
+      ? { ok: false, why: `the toolchain check (\`${check.command}\`) failed` }
+      : unadded.length
+        ? { ok: false, why: `the audit couldn't add ${unadded.map((t) => t.spec).join(", ")}` }
+        : { ok: true, what: ex.imageSource === "repo" ? "the repo's declared image" : check?.status === "pass" ? `the toolchain check (\`${check.command}\`) passed` : "the audit's image, with no toolchain check" };
+  const counts = r.cmd.kind === "test" && r.outcome ? countTests(audit.profile, r.cmd.component, r.outcome.output) : null;
+  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, counts };
+}
+
 export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, registryValues: string[]): Evidence {
   const map = KIND_CHECK[r.cmd.kind];
   const redacted = r.outcome ? redact(r.outcome.output, registryValues) : "";
   let summary: string;
   const counts = r.cmd.kind === "test" && r.outcome ? countTests(audit.profile, r.cmd.component, r.outcome.output) : null;
-  if (r.status === "pass") summary = `${r.cmd.kind} passed${counts ? ` (${counts.passed} of ${counts.total} tests)` : ""}`;
+  if (r.status === "pass") summary = `${r.cmd.kind} passed${counts ? ` (${counts.passed} of ${counts.total} tests)` : r.cmd.kind === "test" && r.outcome ? " (the runner's count couldn't be read)" : ""}`;
   else if (r.status === "not_run") summary = r.note.startsWith("not run") ? `${r.cmd.kind} ${r.note}` : `${r.cmd.kind} not run: ${r.note}`;
   else summary = `${r.cmd.kind} failed: ${r.diagnosis?.detail ?? "non-zero exit"}${counts && counts.failed ? ` (${counts.failed} of ${counts.total} tests failed)` : ""}`;
   if (r.status === "fail" && r.diagnosis?.detail === "registry credentials not provided" && audit.environment.registryEnv.length === 0) summary = `${r.cmd.kind} failed: registry credentials not provided (pass them with --registry-env)`;
@@ -667,7 +698,7 @@ export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, re
   if (r.flaky) summary = `${summary}, with the network on, on a second try: the first with it on failed (${r.flaky}), so the tests are flaky`;
   else if (r.networkOn) summary = r.status === "pass" ? `${summary}, with the network on, after failing with it cut` : `${summary}; it failed again with the network on`;
   else if (/once the audit added /.test(r.note)) summary += `, ${r.note.replace(/^(passed|ran) /, "")}`;
-  const attribution = r.attribution ?? attribute(phaseAttributionInput(ex, r), ex.imageSource) ?? undefined;
+  const attribution = r.attribution ?? attribute(phaseAttributionInput(ex, r, groundContext(audit, ex, r)), ex.imageSource) ?? undefined;
   const failedIn = r.status === "fail" && r.cmd.component === "*" && ATTRIBUTED.has(r.cmd.kind) && r.outcome && !r.blocked ? failingComponents(r.outcome.output, r.cmd.cwd, audit.profile?.components.filter((c) => c.assessed) ?? [], ex.root) : null;
   if (failedIn) summary += `; every failure is in ${failedIn.join(", ")}`;
   return addEvidence(audit, {
@@ -691,6 +722,7 @@ export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, re
     diagnosis: r.diagnosis ?? undefined,
     blocked: r.blocked,
     ...(failedIn ? { failedIn } : {}),
+    ...(r.cmd.kind === "test" && r.outcome ? { tests: counts ?? ("unread" as const) } : {}),
     ...(attribution ? { attribution } : {}),
     ...(r.networkOn ? { network: "on" as const } : {}),
   });
@@ -1519,7 +1551,7 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
     await replayIn(audit, repo, tree, rubric, opts, exs, copyDir, before, components);
     // Recorded after the install rows the replay wrote as blocked, so it is the install's result.
     const found = exs.declaredFailure;
-    if (found) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "clean.install", component: "*", kind: "install", contractId: audit.contract.find((c) => c.kind === "install" && c.component === "*")?.id, strength: "clean_replay", where: "container", result: found.result, summary: found.summary, ...(found.blocked ? { blocked: found.blocked } : { attribution: { verdict: "repo" as const, basis: "known_cause" as const, detail: found.summary } }) });
+    if (found) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "clean.install", component: "*", kind: "install", contractId: audit.contract.find((c) => c.kind === "install" && c.component === "*")?.id, strength: "clean_replay", where: "container", result: found.result, summary: found.summary, ...(found.blocked ? { blocked: found.blocked } : { attribution: { verdict: "repo" as const, basis: "static" as const, detail: found.summary, grounds: [{ kind: "static_fact" as const, at: ".cursor/Dockerfile", rule: found.reason }] } }) });
   } finally {
     exs.close();
     scratch.dispose();
@@ -1589,6 +1621,7 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
   const results = await runContracts(exs, audit.contract, {
     components,
     reruns: rubric.attribution?.reruns ?? [],
+    ground: (rex, r) => groundContext(audit, rex, r),
     budget,
     registryValues,
     tree,
@@ -1611,7 +1644,7 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     }
     const ev = evidenceFromPhase(audit, rex, r, registryValues);
     if (r.diagnosis?.cause === "credential" && !audit.safety.some((s) => s.kind === "credential_needed" && s.detail.includes(r.diagnosis!.detail))) {
-      audit.safety.push({ id: `saf-${String(audit.safety.length + 1).padStart(3, "0")}`, kind: "credential_needed", file: ev.id, detail: `tests ${r.diagnosis.detail}`, blocking: true });
+      audit.safety.push({ id: `saf-${String(audit.safety.length + 1).padStart(3, "0")}`, kind: "credential_needed", file: ev.id, detail: `tests ${r.diagnosis.detail}, from the failing output; listed for review`, blocking: false, rule: "credential-from-output" });
     }
   }
   const allInstalls = results.filter((r) => r.cmd.kind === "install");

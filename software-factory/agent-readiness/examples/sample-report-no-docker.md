@@ -21,7 +21,7 @@ No level is marked: this audit couldn't give one. Levels 3 and 4 are experimenta
 <details><summary>What this audit assumed</summary>
 
 - **Components:** `.` (package.json).
-- **Commands:** `npm ci` (install; from readiness); `npm run build` (build, healthy-node; from package.json scripts.build); `npm run lint` (lint, healthy-node; from package.json scripts.lint); `npm run test` (test, healthy-node; from package.json scripts.test).
+- **Commands:** `npm ci` (install; from readiness); `npm run build` (build, healthy-node; from package.json scripts.build; from the manifest, declared); `npm run lint` (lint, healthy-node; from package.json scripts.lint; from the manifest, declared); `npm run test` (test, healthy-node; from package.json scripts.test; from the manifest, declared).
 - **Where they ran:** none: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container.
 
 </details>
@@ -208,7 +208,7 @@ Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 6929321bf242
+- **Skill digest:** 4378086aef39
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** none: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container
 - **Stored in:** .agent-readiness/history/audits/aud-2026-10-27-dc50d7a-58b8

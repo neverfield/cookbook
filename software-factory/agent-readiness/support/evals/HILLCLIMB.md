@@ -863,7 +863,6 @@ The 17 should-fix items of the offline production-readiness review land before t
 - **Remeasure:** with round 21, at the Mac release session.
 - **Verdict:** pending.
 
-<<<<<<< HEAD
 ## Round 23 (pending measurement): Plan A trial defects in the report's wording (November 27, 2026)
 
 The Plan A trial recording ([#68](https://github.com/neverfield/cookbook/pull/68)) found five critical events. Their fixes are script changes; three of them change what the reader sees, logged as one round under the Nov 24 decision. Scoring rules, level rules, each fixture's `expected.json`, the trial truth, the judge prompts and the calibration are unchanged.
@@ -876,7 +875,8 @@ The Plan A trial recording ([#68](https://github.com/neverfield/cookbook/pull/68
 - **Tests:** `tests/report-consistency.test.ts` (same command in two folders, checked with the holdout's K6 checker), `tests/environment.test.ts` (Node and corepack too old in host mode), `tests/lang-dotnet.test.ts` (the solution decides the build; the SDK pin is blocked), `tests/secrets.test.ts` (placeholders and test keys).
 - **Expected:** no change on the hard gates. Explanations get longer where commands run in folders; the headline judge reads the heading, which doesn't change.
 - **Remeasure:** with rounds 21 and 22, at the Mac release session.
-=======
+- **Verdict:** pending.
+
 ## Round 24 (pending measurement): planted-fault wording after the architecture review (November 27, 2026)
 
 The independent architecture review at `062443f` found that a re-audit could call a suite strong when it missed every new fault, because faults carried over from the last report were pooled with new ones, and that tests checking the source's bytes caught every fault. The fixes are scripts (lever 3); these lines change what the agent reads or the reader sees, logged as one round under the Nov 24 decision. Level rules, each fixture's `expected.json`, the judge prompts and the calibration are unchanged.
@@ -900,7 +900,6 @@ The failing-verdict review's changes 1, 3, 4 and 7 (Andrew, Nov 27). They change
 - **Tests:** `tests/one-verdict.test.ts`; each block fails on the base scripts.
 - **Expected:** no change on the hard gates. The headline names fewer failing commands only where a named one was blocked. The risk to watch is a host-mode audit that now reads as unproven where a reader expected Level 0.
 - **Remeasure:** with rounds 21 to 24, at the Mac release session.
->>>>>>> f787ae2 (agent-readiness: one verdict word per result (lib/verdict.ts), host-mode symmetry, the recheck through the audit's gate, and instruction verdicts)
 - **Verdict:** pending.
 
 ## Round 26 (pending measurement): the Plan A trials' rate misses and false instruction findings (November 27, 2026)
@@ -938,4 +937,15 @@ The architecture review's findings 5, 7, 8, 9, 12 and 21 are script changes that
 - **Tests:** `tests/report-labels.test.ts`, `tests/proof-environments.test.ts` (one test per outcome of the disposable-machine check, and the refusals), `tests/should-fix.test.ts`.
 - **Expected:** no change on the hard gates. The risk to watch is an agent answering the disposable question itself; the scripts refuse a pasted question, a second answer and a hand edit, but can't tell a typed "yes" in the user's voice from the user's.
 - **Remeasure:** with rounds 21 to 27, at the Mac release session.
+- **Verdict:** pending.
+
+## Round 30 (pending measurement): grounds before blame, and the confidence caps (November 28, 2026)
+
+The failing-verdict review's changes 2, 5, 6, 8, 9 and the start of 10, with the architecture review's findings 6, 10 and 11 and Andrew's disposable-VM cap (Nov 27). They move which failures read as the repo's, so the wording is one round.
+
+- **Failure mode:** a failure the audit couldn't explain was blamed on the repo by default; the reader couldn't see what an accusation rested on; confidence read "high" over guessed or replaced commands and VM proofs.
+- **Change:** undetermined reasons say which precondition a failure missed and what settles it; cap reasons carry their grounds; "What this audit assumed" names each command's tier and confidence; confidence gives the new medium reasons.
+- **Tests:** `tests/environment-faults.test.ts` (71 cases, 25 of which fail on the base scripts at d7ea4df), `tests/verdict-source.test.ts`, `tests/commented-secret-waiver.test.ts`, and the attribution and one-verdict blocks. The false-accusation fixture with `neverAccused` follows in its own instrument PR.
+- **Expected:** fewer Level 0 results on repos that fail without saying why or pin no toolchain, reported as undetermined; the hard gates hold. The risk to watch is abstention overused: report the undetermined share with each trial recording.
+- **Remeasure:** with rounds 21 to 29, at the Mac release session.
 - **Verdict:** pending.

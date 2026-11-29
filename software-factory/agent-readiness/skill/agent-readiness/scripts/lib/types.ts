@@ -65,6 +65,9 @@ export interface Component {
   // Files under the component, and no other component, that match its language's test-file rule.
   // Unset when the scan didn't count them.
   testFiles?: number;
+  // Other signs the component has tests: a test runner it depends on, a script named for tests, a CI
+  // step in its folder. Unset when the scan didn't look.
+  testSignals?: string[];
 }
 
 export interface Profile {
@@ -147,9 +150,28 @@ export type CommandTier = "override" | "ci" | "environment" | "task_runner" | "m
 // Whose failure a failed step is. repo: an experiment showed it, or the step ran in an environment
 // whose self-check passed and failed on its own terms. environment: a limit of the audit's machine or
 // of a choice the audit made. undetermined: the audit can't tell, and says what would settle it.
+// What a repo fault rests on: a read of the audited commit, an experiment with a control, or a
+// faithful run, one that failed on its own terms where the toolchain is the repo's.
+// evidence: the rows a ground rests on, by id, once they are recorded; the seal checks each exists.
+export type Ground =
+  | { kind: "static_fact"; at: string; rule: string; evidence?: string[] }
+  | { kind: "experiment"; changed: "network" | "tool" | "fault" | "type_error" | "files" | "commit"; control: string; runs?: GroundRun[]; evidence?: string[] }
+  | { kind: "faithful_run"; place: "container" | "disposable_vm" | "host"; toolchain: string; command: CommandTier | "unknown"; signature: string; evidence?: string[] };
+
+// One run of an experiment, in order: whether the network was cut, how it ended, and the cause
+// diagnosed from its output. An offline condition can rest on "failed with the network cut on a
+// network cause, and failed again with it cut" from these alone.
+export interface GroundRun {
+  network: "cut" | "on";
+  result: "pass" | "fail";
+  cause?: Diagnosis["cause"];
+}
+
 export interface Attribution {
   verdict: "repo" | "environment" | "undetermined";
-  basis: "experiment" | "canary" | "known_cause";
+  // canary: recorded before grounds, for audits sealed earlier.
+  basis: "experiment" | "canary" | "known_cause" | "static" | "faithful_run";
+  grounds?: Ground[];
   // For an experiment, what the rerun changed.
   changed?: "network" | "image" | "tool";
   detail: string;
@@ -188,6 +210,8 @@ export interface Evidence {
   canary?: { kind: "typecheck"; file: string | null; line?: string; exempt?: boolean };
   // The planted-fault estimate behind a faults result, from 2026-12-beta.
   estimate?: FaultEstimate;
+  // For a test run: the runner's own counts, or "unread" when the output gave none the audit reads.
+  tests?: { passed: number; failed: number; total: number } | "unread";
   // Whose failure this is, for a failed step (lib/attribute.ts).
   attribution?: Attribution;
   // "on": the step ran with the network on, as the rerun of a test that failed with it cut.
@@ -687,7 +711,7 @@ export interface ReportJson {
 
 export interface ReportAssumptions {
   components: { id: string; path: string; manifest: string | null; assessed: boolean; note: string | null }[];
-  commands: { component: string; kind: CommandKind; command: string; cwd: string; source: string; reason: string }[];
+  commands: { component: string; kind: CommandKind; command: string; cwd: string; source: string; reason: string; tier?: CommandTier; confidence?: "declared" | "derived" | "guessed" }[];
   environment: { kind: "container" | "disposable_vm" | "fresh_copy" | "none"; text: string };
   toolchains: { where: string; command: string; versions: string }[];
 }
@@ -730,6 +754,8 @@ export interface CapReason {
   reason: string;
   // The AR-01 requirement the condition checks (cite.ts); report.json only, never rendered.
   cite: string | null;
+  // What a not-met condition rests on; every one but an outcome target has at least one.
+  grounds?: Ground[];
 }
 
 export type ProofEnvKind = "container" | "disposable_vm" | "host";

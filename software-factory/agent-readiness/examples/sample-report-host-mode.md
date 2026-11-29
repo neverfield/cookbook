@@ -23,7 +23,7 @@ No level is marked: this audit couldn't give one. Levels 3 and 4 are experimenta
 <details><summary>What this audit assumed</summary>
 
 - **Components:** `.` (package.json).
-- **Commands:** `npm ci` (install; from readiness); `npm run build` (build, healthy-node; from package.json scripts.build); `npm run lint` (lint, healthy-node; from package.json scripts.lint); `npm run test` (test, healthy-node; from package.json scripts.test).
+- **Commands:** `npm ci` (install; from readiness); `npm run build` (build, healthy-node; from package.json scripts.build; from the manifest, declared); `npm run lint` (lint, healthy-node; from package.json scripts.lint; from the manifest, declared); `npm run test` (test, healthy-node; from package.json scripts.test; from the manifest, declared).
 - **Where they ran:** fresh copy on the host (no container runtime).
 - **Toolchains the doctor found:** this machine: v22.14.0, 10.9.2.
 - **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of dc50d7a.
@@ -226,7 +226,7 @@ Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 6929321bf242
+- **Skill digest:** 4378086aef39
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** fresh copy on the host (no container runtime)
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity

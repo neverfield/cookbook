@@ -92,6 +92,7 @@ describe("a place where a pass proves nothing can't prove a failure", () => {
   test("a lint that fails in host mode still counts, since a pass there counts for the commands check", () => {
     const audit = makeAudit({ components: [{ id: "app", share: 1, test: "pass", lint: "fail", where: "fresh_copy" }] });
     const lint = audit.evidence.find((e) => e.kind === "lint")!;
+    lint.outputTail = "src/pricing.js\n  3:7  error  'rate' is assigned a value but never used  no-unused-vars\n";
     assert.equal(verdictOf(lint, rubric), "repo_fault");
   });
 

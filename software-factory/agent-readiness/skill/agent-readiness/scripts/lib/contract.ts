@@ -330,6 +330,14 @@ function commandsOn(line: string): string[] {
   return [...whole, ...whole.flatMap((c) => c.split(/\s*(?:&&|;)\s*/)).filter((c) => !/^cd\s/.test(c))].map((c) => c.trim()).filter(Boolean);
 }
 
+// Every command, from the CLI or a committed config.json: one that passes whatever the repo does
+// can never stand in for a check.
+function refuseTrivial(raw: string): void {
+  const command = raw.trim();
+  if (TRIVIAL.test(command)) fail(`\`${command}\` passes whatever the repo does, so it can't be a check.`);
+  if (/\|\|\s*(true|:|exit(\s+0)?)\s*$/.test(command)) fail(`\`${command}\` hides its own failure, so it can't be a check.`);
+}
+
 // A bare script call, with nothing after the script name that could change what it checks.
 const BARE_SCRIPT = /^(corepack\s+)?(npm|pnpm|yarn|bun)\s+(run(-script)?\s+)?[\w:.-]+$/;
 
@@ -338,8 +346,6 @@ const BARE_SCRIPT = /^(corepack\s+)?(npm|pnpm|yarn|bun)\s+(run(-script)?\s+)?[\w
 // could stand in for the tests.
 function checkSource(read: CommitReader, profile: Profile, input: { component: string; cwd: string; command: string; source: string }): void {
   const command = input.command.trim();
-  if (TRIVIAL.test(command)) fail(`\`${command}\` passes whatever the repo does, so it can't be a check.`);
-  if (/\|\|\s*(true|:|exit(\s+0)?)\s*$/.test(command)) fail(`\`${command}\` hides its own failure, so it can't be a check.`);
   const script = scriptOf(command);
   const cited = input.source.match(/^(.+):(\d+)$/);
   if (cited) {
@@ -392,6 +398,7 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
   const script = scriptOf(input.command);
   const same = cmds.find((c) => c.component === input.component && dir(c.cwd) === dir(input.cwd) && (c.command.trim() === input.command.trim() || (script !== null && scriptOf(c.command) === script)));
   if (same) fail(`${same.id} already runs ${script ? `the ${script} script` : "this command"} for ${input.component === "*" ? "the repo" : input.component} (\`${same.command}\`), so it would run twice. Leave it out of the contract.`);
+  refuseTrivial(input.command);
   if (read && profile) checkSource(read, profile, input);
   const base = `cmd-${input.component === "*" ? "repo" : input.component}-${input.kind}`;
   let id = base;

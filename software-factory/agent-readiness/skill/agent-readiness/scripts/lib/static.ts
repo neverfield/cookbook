@@ -2,6 +2,7 @@ import { realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
 import { checkOnly, makeRuleFor, makeTargets as targetsIn } from "./contract.ts";
 import { LANGUAGES, secretScanSkips } from "./languages/index.ts";
+import { isTestFile } from "./mutate.ts";
 import { pyproject, readPackageJson } from "./profile.ts";
 import { SUDO, insideString } from "./patterns.ts";
 import { secretFindings } from "./secrets.ts";
@@ -1051,10 +1052,19 @@ const TEST_IMPORT = [
   { file: /\.py$/, re: /^(?:import\s+(?:pytest|unittest)\b|from\s+(?:pytest|unittest)\b[\w.]*\s+import\b)/m },
 ];
 
+// A name that marks a file as test or demo code in any language's scheme: `internal/testutil/`,
+// `Foo.stories.tsx`, `cypress/`, `login.cy.ts`, `qa/`, `mock_store.go`, `sample_data.rb`.
+const TEST_LIKE_NAME = /test|spec|mock|fixture|example|sample|stories|storybook|cypress|\.cy\.[\w]+$|(^|\/)qa\//i;
+
+// Where a file isn't shipped: a test, generated code, docs or an example, by its path, by any
+// language's own test-file rule, by a test framework it imports, or by a name that marks it as such.
+// Null only when the file is shown to be shipped code: no rule of any of these matches it.
 export function notShipped(file: string, text?: string): string | null {
   const where = NOT_SHIPPED.find((n) => n.re.test(file))?.where ?? null;
-  if (where || text === undefined) return where;
-  return TEST_IMPORT.some((t) => t.file.test(file) && t.re.test(text)) ? "test" : null;
+  if (where) return where;
+  if (isTestFile(file) || LANGUAGES.some((l) => l.checks.weakening.isTest?.(file) || l.checks.countedTests?.(file))) return "test";
+  if (text !== undefined && TEST_IMPORT.some((t) => t.file.test(file) && t.re.test(text))) return "test";
+  return TEST_LIKE_NAME.test(file) ? "test or example" : null;
 }
 
 export const SAFETY_RULES: Record<string, string> = {
@@ -1065,6 +1075,9 @@ export const SAFETY_RULES: Record<string, string> = {
   "secret-generic": "A value assigned to a name that sounds secret, with no provider's token shape, is listed for review with its name and length and doesn't block: public client keys an app ships, test values and placeholders look the same.",
   "secret-review": "From 2026-12-beta as amended for 0.2.1, a value assigned to a name that sounds secret, in the app's shipped code (not CI, a docs site's config, seed data or generated files), holds Level 2 until it is fixed or waived, and never blocks: a reviewer decides whether it is a secret. A waiver can name it by file and name (`src/config.py#API_KEY`).",
   "credential-needed": "Tests that read a production credential block Level 2, since agents can't run them without production access.",
+  "credential-default": "A production credential a test reads with a local default, so it runs without it, is listed for review and doesn't block.",
+  "credential-from-output": "A credential a failing step's output asks for is listed for review: the audit reads it from output the repo controls, not from the code, so it never blocks.",
+  "secret-private-host": "A password in a URL for a private or reserved address, such as 10.0.0.0/8 or 192.168.0.0/16, reaches nothing outside the machine's own network and is listed for review.",
   "credential-fixture": "A production credential read in a test fixture, which is test data for the repo's own tests, is listed for review and doesn't block.",
   "network-piped": "An install hook that pipes a download into a shell blocks Level 2; in another script it's listed for review.",
   "lifecycle-hook": "A script that runs on every install is listed for review.",
@@ -1076,6 +1089,11 @@ export const SAFETY_RULES: Record<string, string> = {
 };
 
 const SECRET_SCAN_SKIPS = new Set(secretScanSkips());
+
+// A default right after the read, so the tests run without it: `?? "http://localhost:3000"`,
+// `|| 'x'`, `os.environ.get("X", "...")`, `os.getenv("X", "...")`, `${X:-...}`.
+const LOCAL_DEFAULT = /^[\s\])]*(?:\?\?|\|\|)\s*["'`]|^["']?\s*,\s*["'][^"']*["']\s*\)|^:-/;
+
 
 // Past the scan's time bound, the secret scan stops and records how many files it read; the
 // manifest and script checks after it are cheap and always run.
@@ -1105,8 +1123,11 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
     if (where === "test") {
       const fixture = /(^|\/)(fixtures?|__fixtures__|testdata)\//.test(file);
       lines.forEach((l, i) => {
-        const name = [...l.matchAll(ENV_READ)].filter((m) => !insideString(l, m.index!)).map((m) => m[1]).find(prodCredential);
-        if (name) add({ kind: "credential_needed", file, line: i + 1, detail: fixture ? `a test fixture reads ${name}, listed for review` : `tests read ${name}`, blocking: !fixture, rule: fixture ? "credential-fixture" : "credential-needed" });
+        const read = [...l.matchAll(ENV_READ)].filter((m) => !insideString(l, m.index!)).find((m) => prodCredential(m[1]));
+        if (!read) return;
+        const name = read[1];
+        const local = LOCAL_DEFAULT.test(l.slice(read.index! + read[0].length));
+        add({ kind: "credential_needed", file, line: i + 1, detail: fixture ? `a test fixture reads ${name}, listed for review` : local ? `tests read ${name}, with a local default, listed for review` : `tests read ${name}`, blocking: !fixture && !local, rule: fixture ? "credential-fixture" : local ? "credential-default" : "credential-needed" });
       });
     }
   }
