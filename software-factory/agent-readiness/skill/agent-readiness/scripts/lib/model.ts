@@ -361,7 +361,10 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
     const where = held.length <= 3 ? list(held) : `all ${held.length} ${held.length === active.length ? "active " : ""}components`;
     const readOnly = input.audit.tier === "read-only";
     const causes = blockedCauses(input, held);
-    const why = readOnly ? "the read-only tier runs no repo code" : !input.audit.environment.containerRuntime ? list(causes.some((c) => /container runtime/.test(c)) ? causes : ["this machine has no container runtime", ...causes]) : causes.length ? list(causes) : "a check that decides it couldn't run here";
+    // Level 1 proved on a VM that couldn't cut the network: no step was blocked, and the offline
+    // condition is what waits, so the missing container runtime isn't the reason.
+    const networkOn = !readOnly && causes.length === 0 && capReasons(input).some((c) => c.condition === "clean.offline" && c.state === "blocked");
+    const why = readOnly ? "the read-only tier runs no repo code" : networkOn ? NETWORK_NOT_CUT : !input.audit.environment.containerRuntime ? list(causes.some((c) => /container runtime/.test(c)) ? causes : ["this machine has no container runtime", ...causes]) : causes.length ? list(causes) : "a check that decides it couldn't run here";
     const rerun = rerunAdvice(input, causes, "prove it");
     const tail = rerun ? ` ${rerun}` : "";
     const other = notMachineCause(input);
@@ -468,6 +471,8 @@ function unproven(input: ModelInput): boolean {
 function anyFailed(input: ModelInput): boolean {
   return input.rollup.level < 2 && capReasons(input).some((c) => c.state === "not_met");
 }
+
+export const NETWORK_NOT_CUT = "the network couldn't be cut for the tests on this machine";
 
 // Why the next level couldn't be proved when this machine isn't the reason, or null when it is.
 function notMachineCause(input: ModelInput): string | null {
