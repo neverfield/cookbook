@@ -14,7 +14,7 @@ import type { Rubric } from "./rubric.ts";
 import { evidenceLabel, provingPlace } from "./rubric.ts";
 import { vmBasis } from "./proofenv.ts";
 import type { CompStates } from "./score.ts";
-import { UNDETERMINED, blockedBy, checkCounts, gatingInstruction, heldForReview } from "./score.ts";
+import { UNDETERMINED, blockedBy, checkCounts, gatingInstruction, heldForReview, secretScanShort } from "./score.ts";
 import { RECORD_WORD, countVerdicts, verdictOf } from "./verdict.ts";
 import { sampledScope } from "./scope.ts";
 import type { ComponentResult } from "./seal.ts";
@@ -809,10 +809,11 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     const blocking = audit.safety.filter((s) => s.blocking);
     const held = heldForReview(audit);
     const listed = audit.safety.filter((s) => !s.blocking && !held.includes(s));
-    const outcome = blocking.length ? `failed: ${list(blocking.map((b) => b.detail))}` : held.length ? "not met" : "passed";
+    const short = blocking.length || held.length ? null : secretScanShort(audit);
+    const outcome = blocking.length ? `failed: ${list(blocking.map((b) => b.detail))}` : held.length ? "not met" : short ? `${UNDETERMINED}${short}` : "passed";
     const unread = notCheckedFor("manifestScripts", (audit.profile?.components ?? []).filter((c) => c.assessed).map((c) => c.language));
     const scope = unread.length ? `; install hooks and deploy scripts in manifests are not checked for ${list(unread)}` : "";
-    return { result: `${outcome}${held.length ? `; ${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive` : ""}${listed.length ? `; ${listed.length} ${listed.length === 1 ? "item" : "items"} listed for review` : ""}${scope}`, ok: blocking.length === 0 && held.length === 0 };
+    return { result: `${outcome}${held.length ? `; ${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive` : ""}${listed.length ? `; ${listed.length} ${listed.length === 1 ? "item" : "items"} listed for review` : ""}${scope}`, ok: blocking.length || held.length ? false : short ? null : true };
   }
   return { result: "", ok: null };
 }

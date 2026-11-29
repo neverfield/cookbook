@@ -12,6 +12,7 @@ import { budgetLeftSec, environmentLimit, newBudget, runContract } from "../skil
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { BUDGET_OUT, CUT_OFF, sampledScope } from "../skill/agent-readiness/scripts/lib/scope.ts";
+import { checkCounts, componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { safetyScan } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { ContractCommand, ScanBound } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { readiness } from "../support/tools/fixture.ts";
@@ -199,6 +200,38 @@ describe("time bounds on large repos", () => {
     const all = sampledScope(audit)!;
     assert.match(all, /^the scan stopped at 50,000 files, so it left out the deepest files of the largest folders; .*planted faults in app stopped at the time budget; 1 documented command wasn't run before the time budget ran out$/);
     for (const term of rubric.part1.bannedTerms) assert.ok(!all.toLowerCase().includes(term.toLowerCase()), `the sampled scope can't say "${term}" in part 1`);
+  });
+
+  test("a secret scan the bound cut short reads safety undetermined, never met, and states its coverage", () => {
+    const beta = loadRubric("2026-12-beta");
+    const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }], rubric: "2026-12-beta" });
+    const at = (scanned: number, total: number) => {
+      audit.profile!.scope = { boundMinutes: 3, files: total, fileCap: null, secrets: { scanned, total }, assetHistory: { read: 0, total: 0 } };
+      return componentStates(audit, beta, "app").safety;
+    };
+    const none = at(0, 50000);
+    assert.deepEqual([none.state, none.reason], ["unknown", "undetermined: the secret scan read none of the 50,000 files before the scan's 3-minute bound (--budget-scan)"]);
+    assert.deepEqual(checkCounts(audit, beta, "safety.execution_boundary"), { passed: 0, failed: 0, notRun: 1 });
+    const report = reportFor(audit);
+    const app = report.components.included.find((c) => c.id === "app")!;
+    assert.deepEqual([app.level, app.couldBe], [1, 2]);
+    const check = report.details.checks.find((c) => c.id === "safety.execution_boundary")!;
+    assert.equal(check.ok, null);
+    assert.match(check.result, /^undetermined: the secret scan read none of the 50,000 files/);
+    assert.doesNotMatch(JSON.stringify(report), /over 0 files/);
+
+    const part = at(12000, 24654);
+    assert.deepEqual([part.state, part.reason], ["unknown", "undetermined: no blocking safety findings in the 12,000 of 24,654 files the secret scan read before the scan's 3-minute bound; the other 12,654 weren't read (--budget-scan)"]);
+    assert.equal(reportFor(audit).components.included.find((c) => c.id === "app")!.level, 1);
+
+    audit.safety = [{ id: "saf-001", kind: "secret", file: "src/keys.js", line: 3, detail: "a private key", blocking: true, rule: "private-key" }];
+    assert.equal(at(12000, 24654).state, "not_met", "a blocking finding in the files read still fails");
+    audit.safety = [];
+
+    const full = at(53, 53);
+    assert.equal(full.state, "met");
+    assert.match(full.reason, /over 53 files$/);
+    assert.equal(at(0, 0).state, "met", "a tree with no files has nothing left unread");
   });
 
   test("scan --budget-scan samples a large tree, finishes, and says what it sampled", () => {
