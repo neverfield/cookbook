@@ -1,6 +1,6 @@
 {
-  "version": "0.2.0",
-  "tag": "agent-readiness-v0.2.0",
+  "version": "0.2.1",
+  "tag": "agent-readiness-v0.2.1",
   "scriptsDigest": "763443f35c71ee9e182b804e99ff487ceb1cad4e1b4d79ea3bbed5c615c76852",
   "candidate": true
 }
