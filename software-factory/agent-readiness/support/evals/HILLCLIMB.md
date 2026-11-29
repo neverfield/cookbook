@@ -936,8 +936,10 @@ The architecture review's findings 5, 7, 8, 9, 12 and 21 are script changes that
   - README: what unkeyed local mode guards and doesn't, the large-monorepo limits, and which machines count as disposable.
 - **Tests:** `tests/report-labels.test.ts`, `tests/proof-environments.test.ts` (one test per outcome of the disposable-machine check, and the refusals), `tests/should-fix.test.ts`.
 - **Expected:** no change on the hard gates. The risk to watch is an agent answering the disposable question itself; the scripts refuse a pasted question, a second answer and a hand edit, but can't tell a typed "yes" in the user's voice from the user's.
+- **Remeasure:** with rounds 21 to 27, at the Mac release session.
+- **Verdict:** pending.
 
-## Round 28 (pending measurement): grounds before blame, and the confidence caps (November 28, 2026)
+## Round 30 (pending measurement): grounds before blame, and the confidence caps (November 28, 2026)
 
 The failing-verdict review's changes 2, 5, 6, 8, 9 and the start of 10, with the architecture review's findings 6, 10 and 11 and Andrew's disposable-VM cap (Nov 27). They move which failures read as the repo's, so the wording is one round.
 
@@ -945,5 +947,5 @@ The failing-verdict review's changes 2, 5, 6, 8, 9 and the start of 10, with the
 - **Change:** undetermined reasons say which precondition a failure missed and what settles it; cap reasons carry their grounds; "What this audit assumed" names each command's tier and confidence; confidence gives the new medium reasons.
 - **Tests:** `tests/environment-faults.test.ts` (71 cases, 25 of which fail on the base scripts at d7ea4df), `tests/verdict-source.test.ts`, `tests/commented-secret-waiver.test.ts`, and the attribution and one-verdict blocks. The false-accusation fixture with `neverAccused` follows in its own instrument PR.
 - **Expected:** fewer Level 0 results on repos that fail without saying why or pin no toolchain, reported as undetermined; the hard gates hold. The risk to watch is abstention overused: report the undetermined share with each trial recording.
-- **Remeasure:** with rounds 21 to 27, at the Mac release session.
+- **Remeasure:** with rounds 21 to 29, at the Mac release session.
 - **Verdict:** pending.
