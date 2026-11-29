@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "6929321bf2421af55ee33e5ba5d793274ab544f4bf6ee9a8b580d25c64e22695",
+    "scriptsDigest": "4378086aef39ec5582cc5b9d0aecb6a6416967f03b70442b7c11cb841b10ef61",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -101,7 +101,9 @@
         "command": "npm run lint",
         "cwd": "packages/api",
         "source": "packages/api/package.json scripts.lint",
-        "reason": "discovered lint script"
+        "reason": "discovered lint script",
+        "tier": "manifest",
+        "confidence": "declared"
       },
       {
         "component": "api",
@@ -109,7 +111,9 @@
         "command": "npm run test",
         "cwd": "packages/api",
         "source": "packages/api/package.json scripts.test",
-        "reason": "discovered test script"
+        "reason": "discovered test script",
+        "tier": "manifest",
+        "confidence": "declared"
       },
       {
         "component": "shared",
@@ -117,7 +121,9 @@
         "command": "npm run lint",
         "cwd": "packages/shared",
         "source": "packages/shared/package.json scripts.lint",
-        "reason": "discovered lint script"
+        "reason": "discovered lint script",
+        "tier": "manifest",
+        "confidence": "declared"
       },
       {
         "component": "shared",
@@ -125,7 +131,9 @@
         "command": "npm run test",
         "cwd": "packages/shared",
         "source": "packages/shared/package.json scripts.test",
-        "reason": "discovered test script"
+        "reason": "discovered test script",
+        "tier": "manifest",
+        "confidence": "declared"
       },
       {
         "component": "worker",
@@ -133,7 +141,9 @@
         "command": "npm run lint",
         "cwd": "packages/worker",
         "source": "packages/worker/package.json scripts.lint",
-        "reason": "discovered lint script"
+        "reason": "discovered lint script",
+        "tier": "manifest",
+        "confidence": "declared"
       },
       {
         "component": "worker",
@@ -141,7 +151,9 @@
         "command": "npm run test",
         "cwd": "packages/worker",
         "source": "packages/worker/package.json scripts.test",
-        "reason": "discovered test script"
+        "reason": "discovered test script",
+        "tier": "manifest",
+        "confidence": "declared"
       }
     ],
     "environment": {
@@ -181,7 +193,44 @@
         "label": "passes every test in a clean environment",
         "state": "not_met",
         "reason": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-        "cite": "AR-01@0.5 Q1"
+        "cite": "AR-01@0.5 Q1",
+        "grounds": [
+          {
+            "kind": "faithful_run",
+            "place": "container",
+            "toolchain": "the audit's image, with no toolchain check",
+            "command": "manifest",
+            "signature": "connection refused on port 5432 in a test run",
+            "evidence": [
+              "ev-015"
+            ]
+          },
+          {
+            "kind": "experiment",
+            "changed": "network",
+            "control": "the run with the network cut",
+            "runs": [
+              {
+                "network": "cut",
+                "result": "fail",
+                "cause": "service"
+              },
+              {
+                "network": "on",
+                "result": "fail",
+                "cause": "service"
+              },
+              {
+                "network": "on",
+                "result": "fail",
+                "cause": "service"
+              }
+            ],
+            "evidence": [
+              "ev-015"
+            ]
+          }
+        ]
       }
     ],
     "unproven": false,
@@ -220,7 +269,44 @@
             "label": "passes every test in a clean environment",
             "state": "not_met",
             "reason": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-            "cite": "AR-01@0.5 Q1"
+            "cite": "AR-01@0.5 Q1",
+            "grounds": [
+              {
+                "kind": "faithful_run",
+                "place": "container",
+                "toolchain": "the audit's image, with no toolchain check",
+                "command": "manifest",
+                "signature": "connection refused on port 5432 in a test run",
+                "evidence": [
+                  "ev-015"
+                ]
+              },
+              {
+                "kind": "experiment",
+                "changed": "network",
+                "control": "the run with the network cut",
+                "runs": [
+                  {
+                    "network": "cut",
+                    "result": "fail",
+                    "cause": "service"
+                  },
+                  {
+                    "network": "on",
+                    "result": "fail",
+                    "cause": "service"
+                  },
+                  {
+                    "network": "on",
+                    "result": "fail",
+                    "cause": "service"
+                  }
+                ],
+                "evidence": [
+                  "ev-015"
+                ]
+              }
+            ]
           }
         ],
         "scenarios": []
@@ -247,7 +333,24 @@
             "label": "agent instructions are accurate",
             "state": "not_met",
             "reason": "3 of 7 instruction items are wrong",
-            "cite": "AR-01@0.5 Q4"
+            "cite": "AR-01@0.5 Q4",
+            "grounds": [
+              {
+                "kind": "static_fact",
+                "at": "AGENTS.md:7",
+                "rule": "package-manager"
+              },
+              {
+                "kind": "static_fact",
+                "at": "AGENTS.md:8",
+                "rule": "path-exists"
+              },
+              {
+                "kind": "static_fact",
+                "at": ".cursor/skills/release-notes/SKILL.md:8",
+                "rule": "script-exists"
+              }
+            ]
           }
         ],
         "scenarios": []
@@ -274,7 +377,17 @@
             "label": "tests catch planted faults",
             "state": "not_met",
             "reason": "caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10",
-            "cite": "AR-01@0.5 Q3"
+            "cite": "AR-01@0.5 Q3",
+            "grounds": [
+              {
+                "kind": "experiment",
+                "changed": "fault",
+                "control": "the tests passed on the unchanged code and on a comment-only control before any fault was planted",
+                "evidence": [
+                  "ev-021"
+                ]
+              }
+            ]
           },
           {
             "component": "worker",
@@ -282,7 +395,24 @@
             "label": "agent instructions are accurate",
             "state": "not_met",
             "reason": "3 of 7 instruction items are wrong",
-            "cite": "AR-01@0.5 Q4"
+            "cite": "AR-01@0.5 Q4",
+            "grounds": [
+              {
+                "kind": "static_fact",
+                "at": "AGENTS.md:7",
+                "rule": "package-manager"
+              },
+              {
+                "kind": "static_fact",
+                "at": "AGENTS.md:8",
+                "rule": "path-exists"
+              },
+              {
+                "kind": "static_fact",
+                "at": ".cursor/skills/release-notes/SKILL.md:8",
+                "rule": "script-exists"
+              }
+            ]
           }
         ],
         "scenarios": []
@@ -1035,7 +1165,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 163,
+        "durationMs": 333,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && node --version && npm --version'\\'''",
         "supersededBy": null
       },
@@ -1047,7 +1177,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 433,
+        "durationMs": 1360,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci'\\'''",
         "supersededBy": null
       },
@@ -1059,7 +1189,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 202,
+        "durationMs": 208,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1071,7 +1201,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 194,
+        "durationMs": 223,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/shared && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1083,7 +1213,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 205,
+        "durationMs": 202,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/worker && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1095,7 +1225,7 @@
         "where": "ran in a clean container",
         "result": "fail",
         "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed)",
-        "durationMs": 256,
+        "durationMs": 388,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
         "supersededBy": "ev-014"
       },
@@ -1107,7 +1237,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (3 of 3 tests)",
-        "durationMs": 281,
+        "durationMs": 352,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/shared && npm run test)'\\'''",
         "supersededBy": null
       },
@@ -1119,7 +1249,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (2 of 2 tests)",
-        "durationMs": 283,
+        "durationMs": 290,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/worker && npm run test)'\\'''",
         "supersededBy": null
       },
@@ -1131,7 +1261,7 @@
         "where": "ran in a clean container",
         "result": "fail",
         "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-        "durationMs": 250,
+        "durationMs": 270,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
         "supersededBy": "ev-015"
       },
@@ -1143,7 +1273,7 @@
         "where": "ran in a clean container",
         "result": "fail",
         "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-        "durationMs": 265,
+        "durationMs": 279,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
         "supersededBy": null
       },
@@ -1227,7 +1357,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": ".cursor/rules/style.mdc:6 `npm run lint -w api` replays",
-        "durationMs": 201,
+        "durationMs": 196,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && npm run lint -w api'\\'''",
         "supersededBy": null
       },
@@ -1239,7 +1369,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "AGENTS.md:6 `npm run test -w shared` replays",
-        "durationMs": 267,
+        "durationMs": 303,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && npm run test -w shared'\\'''",
         "supersededBy": null
       }
@@ -1271,7 +1401,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "6929321bf242"
+        "value": "4378086aef39"
       },
       {
         "label": "Planted faults",

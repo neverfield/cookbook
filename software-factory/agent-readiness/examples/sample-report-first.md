@@ -32,7 +32,7 @@ Share of changes: the component's share of changed files over the last 90 days.
 <details><summary>What this audit assumed</summary>
 
 - **Components:** `packages/api` (packages/api/package.json); `packages/shared` (packages/shared/package.json); `packages/worker` (packages/worker/package.json); `infra` (infra/main.tf), not assessed: Terraform isn't supported yet.
-- **Commands:** `npm ci` (install; from readiness); `npm run lint` (lint, api, in packages/api; from packages/api/package.json scripts.lint); `npm run test` (test, api, in packages/api; from packages/api/package.json scripts.test); `npm run lint` (lint, shared, in packages/shared; from packages/shared/package.json scripts.lint); `npm run test` (test, shared, in packages/shared; from packages/shared/package.json scripts.test); `npm run lint` (lint, worker, in packages/worker; from packages/worker/package.json scripts.lint); `npm run test` (test, worker, in packages/worker; from packages/worker/package.json scripts.test).
+- **Commands:** `npm ci` (install; from readiness); `npm run lint` (lint, api, in packages/api; from packages/api/package.json scripts.lint; from the manifest, declared); `npm run test` (test, api, in packages/api; from packages/api/package.json scripts.test; from the manifest, declared); `npm run lint` (lint, shared, in packages/shared; from packages/shared/package.json scripts.lint; from the manifest, declared); `npm run test` (test, shared, in packages/shared; from packages/shared/package.json scripts.test; from the manifest, declared); `npm run lint` (lint, worker, in packages/worker; from packages/worker/package.json scripts.lint; from the manifest, declared); `npm run test` (test, worker, in packages/worker; from packages/worker/package.json scripts.test; from the manifest, declared).
 - **Where they ran:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here.
 - **Toolchains the doctor found:** node:22-bookworm: v22.23.5, 10.9.9.
 - **Reruns:** every step that ran has a command in part 5 that reruns it from a clean checkout of 7070f44.
@@ -304,7 +304,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | `ev-004` | `safety.execution_boundary` | repo | (read from files) | pass: no blocking findings; 0 items listed for review |
 | `ev-005` | `bootstrap.cold_replay` | repo | (read from files) | pass: toolchain pinned in .nvmrc |
 | `ev-006` | `bootstrap.cold_replay` | repo | node --version && npm --version (ran in a clean container, under 1 s) | pass: doctor passed |
-| `ev-007` | `bootstrap.cold_replay` | repo | npm ci (ran in a clean container, under 1 s) | pass: install passed |
+| `ev-007` | `bootstrap.cold_replay` | repo | npm ci (ran in a clean container, 1 s) | pass: install passed |
 | `ev-008` | `verify.canonical_interface` | api | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
 | `ev-009` | `verify.canonical_interface` | shared | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
 | `ev-010` | `verify.canonical_interface` | worker | npm run lint (ran in a clean container, under 1 s) | pass: lint passed |
@@ -349,7 +349,7 @@ Audited Oct 27, 2026 at 7070f44. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 6929321bf242
+- **Skill digest:** 4378086aef39
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** docker container, node:22-bookworm; the network is on for the install and build and switched off for tests, type-checks and planted faults, so a test that needs the internet fails here
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity, network cut
