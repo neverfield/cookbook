@@ -30,7 +30,7 @@ import { instructionItems, safetyScan } from "./lib/static.ts";
 import type { NarrationChoices } from "./lib/model.ts";
 import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
 import type { Audit, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
-import { addDays, exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, writeJson } from "./lib/util.ts";
+import { exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, windowStart, writeJson } from "./lib/util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
 import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
 import { assertDraft, commitReader, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
@@ -108,7 +108,7 @@ function scenarioIds(a: Args): ScenarioId[] {
 
 // Signs that agents already open PRs here: agent branch names in merges, or agent co-author trailers.
 function agentHistory(repo: string): string | null {
-  const r = git(["log", `--since=${addDays(today(), -90)}`, "--format=%s%n%b", "-n", "500"], repo);
+  const r = git(["log", `--since=${windowStart(90)}`, "--format=%s%n%b", "-n", "500"], repo);
   const text = r.stdout;
   const branches = text.match(/\b(cursor|codex|claude|copilot|devin)\/[\w./-]+/gi) ?? [];
   const trailers = text.match(/^Co-authored-by: .*(Cursor|Codex|Claude|Copilot|Devin)/gim) ?? [];
