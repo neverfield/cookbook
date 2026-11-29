@@ -125,6 +125,49 @@ export function networkFailure(output: string): string | null {
   return NETWORK.find((n) => n.re.test(output))?.detail ?? mirrorRefused(output);
 }
 
+const REGISTRY_UNREACHABLE = "an unreachable package registry on the network";
+
+// Package registries and mirrors by host: the public ones, and private ones named like them.
+const REGISTRY_HOST = /(^|\.)(registry\.npmjs\.org|registry\.yarnpkg\.com|repo\.yarnpkg\.com|pypi\.org|files\.pythonhosted\.org|repo\.maven\.apache\.org|repo1\.maven\.org|maven\.google\.com|dl\.google\.com|plugins\.gradle\.org|services\.gradle\.org|jitpack\.io|oss\.sonatype\.org|repo\.spring\.io|api\.nuget\.org|proxy\.golang\.org|sum\.golang\.org|rubygems\.org|index\.crates\.io|static\.crates\.io|repo\.packagist\.org)$|^(registry|npm|pypi|maven|nexus|artifactory|nuget|gems|proxy)\./;
+
+// A build tool's own fetch of a dependency or plugin, as Maven, Gradle and pip name the URL. Test
+// code that calls a registry's API itself is a test that needs the network, so a bare URL or host
+// in the output never counts.
+const REGISTRY_FETCH = [
+  /Could not transfer (?:artifact|metadata) [^\n]*? from\/to [\w.-]+ \((https?:\/\/[^)\s]+)\)/,
+  /Could not (?:GET|HEAD|get resource) '(https?:\/\/[^']+)'/,
+  /Could not fetch URL (https?:\/\/[^\s:]+)/,
+];
+
+function hostOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url.replace(/[:.,;)'"]+$/, "")).hostname;
+  } catch {
+    return null;
+  }
+}
+
+// The package registry a build tool was fetching from when it failed, or null when the failure
+// isn't a build tool's fetch.
+export function registryFetch(output: string): string | null {
+  for (const re of REGISTRY_FETCH) {
+    const m = output.match(re);
+    if (m) return hostOf(m[1]) ?? "a package registry";
+  }
+  // Some of these name any URL, such as Go's `Get "<url>": dial tcp`, which a test's own HTTP call
+  // prints too; then only a registry's host counts.
+  const hit = NETWORK.find((n) => n.detail === REGISTRY_UNREACHABLE && n.re.test(output));
+  if (hit) {
+    const url = hit.re.exec(output)?.[0].match(/https?:\/\/[^\s"')]+/)?.[0];
+    if (!url) return "a package registry";
+    const host = hostOf(url);
+    if (host && REGISTRY_HOST.test(host)) return host;
+  }
+  const mirror = mirrorRefused(output);
+  return mirror ? (mirror.match(/ from ([^)\s]+)\)$/)?.[1] ?? "a package registry") : null;
+}
+
 // Registries anyone can read: a package they don't have is a typo or a missing version, the repo's own.
 const PUBLIC_REGISTRY = /^(registry\.npmjs\.org|registry\.yarnpkg\.com|repo\.yarnpkg\.com|pypi\.org|files\.pythonhosted\.org|repo\.maven\.apache\.org|repo1\.maven\.org|maven\.google\.com|dl\.google\.com|plugins\.gradle\.org|jitpack\.io|(s01\.)?oss\.sonatype\.org|repo\.spring\.io|api\.nuget\.org|proxy\.golang\.org|sum\.golang\.org|github\.com)$/;
 const publicUrl = (url: string) => {
@@ -526,7 +569,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if (priv) return { cause: "registry", detail: `${priv} looks like a private package the registry answered "not found" for, as one does without its credential; pass the credential with --registry-env` };
   // A refused package download explains whatever is missing after it.
   const mirror = mirrorRefused(output);
-  if (mirror) return { cause: "network", detail: mirror };
+  if (mirror) return { cause: "network", detail: mirror, ...(phase === "test" ? { fetchFrom: registryFetch(output) ?? "a package registry" } : {}) };
   if (/ensurepip is not\s+available|No module named venv\b/.test(output)) return { cause: "missing_tool", detail: "python3-venv is not installed" };
   const ref = missingRef(output);
   if (ref) return { cause: "missing_ref", detail: ref };
@@ -552,6 +595,10 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const mod = MISSING_MODULE.map((re) => output.match(re)).filter((m): m is RegExpMatchArray => m !== null).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))[0];
   if (mod) return { cause: "missing_module", detail: `module ${mod[1]} is missing` };
   const network = networkFailure(output);
+  if (network && phase === "test") {
+    const from = registryFetch(output);
+    if (from) return { cause: "network", detail: `the test run tried to fetch a dependency or plugin from ${from} with the network off, which the install should have fetched`, fetchFrom: from };
+  }
   if (network) return { cause: "network", detail: phase === "test" ? "a test tried to reach the network, which is off while tests run" : network };
   if (/SyntaxError|error TS\d{4}|IndentationError/.test(output)) return { cause: "compile", detail: "the code doesn't compile" };
   const compiler = compilerError(clean);

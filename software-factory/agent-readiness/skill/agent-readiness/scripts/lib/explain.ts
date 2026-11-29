@@ -139,7 +139,7 @@ function conditions(input: ModelInput): Explanation[] {
       if (repo && repoDone.has(c)) continue;
       if (repo) repoDone.add(c);
       const evs = evidenceFor(audit, d.evidence);
-      const offline = (c === "clean.test" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
+      const offline = (c === "clean.test" || c === "clean.offline" || c === "faults") && evs.some((e) => e.where === "container" && e.result !== "not_run") ? ` ${OFFLINE_RULE}` : "";
       const canary = c === "commands" && rubric.canary?.typecheck ? ` ${CANARY_RULE}` : "";
       out.push({ kind: "condition", subject: repo ? `repo: ${rubric.conditions[c].label}` : `${comp.id}: ${rubric.conditions[c].label}`, result: stateWord(d.state), ran: ranOf(evs, rubric), where: evs.length ? places(audit, evs) : repo ? STATIC_PLACE : "not run", happened: d.reason, rule: conditionRule(input, c, d.state) + offline + canary, cite: citeOf(c) });
     }

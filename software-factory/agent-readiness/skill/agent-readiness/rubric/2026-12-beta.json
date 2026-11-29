@@ -17,7 +17,8 @@
     "Done when, for the commands, faults and instructions steps: each names a new audit, never `readiness run`, which runs on the host and needs the user's yes. The faults step is done when an audit rates the tests strong, at least 60% of planted faults caught over enough faults to be sure, which is the estimate's own rule; 60% of too few faults is inconclusive. Its last step says what this rubric does: editing the tests never redraws the faults, and the next audit plants the missed ones again first.",
     "Narration slots (part1): templates write the headline, the ask and the gaps from the audit's own records. An agent narrates by choosing ids from the report model: the component the headline names first, the condition and evidence it gives as the cause, passing steps it names as already working, and the roadmap item the ask is about, or what settles a level that isn't proven. The seal checks those ids and reads no narrated text, so part1 drops maxGapWords and levelNames, and maxHeadlineWords is the word limit the templates keep to. The headline names the components found but not assessed. The Level 1 condition labels say \"in a clean environment\", which is a clean container or a disposable VM the audit detects.",
     "Amended Nov 28, 2026 (0.2.1; no audit had been released under this rubric). Not yet measured (level3.unmeasured \"not_measured\"): a fifth condition state, beside met, not met, blocked and unknown. A Level 3 or 4 the audit lacked an input for reads \"not yet measured\", never \"not met\": no Level 3 targets or owner recorded, no PR outcomes read, a window holding more PRs than gh returns at once, a window of the wrong length, or, for Level 4, too few back-to-back windows so far. Missed targets, too few agent PRs, and agent PR volume or change requests that miss Level 4's bar stay not met. Not yet measured never counts against the repo and never counts as met; unproven on this machine and undetermined stay level results, and a time-limit cutoff stays blocked. Owner (level3.owner \"required\"): Level 3 also needs an owner recorded with `readiness roadmap owner`; without one the targets are still measured and reported, and the component stays at Level 2 with the owner named as not yet measured.",
-    "Amended Nov 28, 2026 (0.2.1). Lockfile per component (conditions.lockfile.scope \"component\"): the lockfile condition is recorded for each component, from the installs that install it (its own, or the repo-wide one when it has none) and the lockfiles in its folder and theirs, so one unpinned package no longer fails every component. An audit replayed before this has one row for the repo, which stands for every component. A pip component pins only with a `requirements.txt` that pins every package with `==`: a `pyproject.toml` alone no longer counts as pinned. No standard level needs the condition; only the repo-wide scenario does."
+    "Amended Nov 28, 2026 (0.2.1). Lockfile per component (conditions.lockfile.scope \"component\"): the lockfile condition is recorded for each component, from the installs that install it (its own, or the repo-wide one when it has none) and the lockfiles in its folder and theirs, so one unpinned package no longer fails every component. An audit replayed before this has one row for the repo, which stands for every component. A pip component pins only with a `requirements.txt` that pins every package with `==`: a `pyproject.toml` alone no longer counts as pinned. No standard level needs the condition; only the repo-wide scenario does.",
+    "Amended Nov 28, 2026 (0.2.1): offline tests at Level 2 (conditions \"clean.offline\", option 5A). Level 2, and the bug-fix, feature and repo-wide scenarios, need a component's tests to pass with the network cut. A test run that failed with the network cut and passed once it was on is run once more with it cut: only when that run fails again do the tests need the network, which holds the component at Level 1 citing all three runs. A pass there is a flaky failure, and a test run that failed fetching a dependency or plugin from a package registry is a gap in the install, not tests that need the network; both leave the condition undetermined. Where the machine can't cut the network (a disposable VM without it, or host mode), the condition is blocked, so the component reads Level 1 that could be Level 2. Planted faults still run with the network on when the tests need it, and their result says so. The first-PR scenario doesn't include it. An eval or release run bound to an earlier 2026-12-beta digest needs a new run."
   ],
   "scale": [
     {
@@ -156,6 +157,11 @@
       "scope": "component",
       "label": "passes every test in a clean environment"
     },
+    "clean.offline": {
+      "check": "bootstrap.cold_replay",
+      "scope": "component",
+      "label": "tests pass with the network cut"
+    },
     "commands": {
       "check": "verify.canonical_interface",
       "scope": "component",
@@ -193,6 +199,7 @@
     "clean.test"
   ],
   "level2": [
+    "clean.offline",
     "commands",
     "faults",
     "instructions",
@@ -212,6 +219,7 @@
       "id": "bug_fixes",
       "label": "Bug fixes",
       "level2": [
+        "clean.offline",
         "commands",
         "faults",
         "safety"
@@ -221,6 +229,7 @@
       "id": "features",
       "label": "Features and refactors",
       "level2": [
+        "clean.offline",
         "commands",
         "faults",
         "safety",
@@ -231,6 +240,7 @@
       "id": "repo_wide",
       "label": "Repo-wide changes",
       "level2": [
+        "clean.offline",
         "commands",
         "faults",
         "safety",
@@ -576,6 +586,29 @@
         {
           "title": "Prove it",
           "detail": "Rerun `readiness replay --component {component}`."
+        }
+      ]
+    },
+    "clean.offline": {
+      "title": "Make {component}'s tests pass without the network",
+      "effort": "medium",
+      "size": "Medium: test setup in {component}",
+      "ownerRole": "Component owner",
+      "decision": "Which external calls the tests should stub, record or serve locally",
+      "why": "{component}'s tests pass only with the network on: they failed twice with it cut ({diagnosis}) and passed with it on in between, so an agent in a sandbox without internet gets red tests for a change that is right.",
+      "doneWhen": "An audit after the change runs {component}'s tests with the network cut, and they pass the first time.",
+      "steps": [
+        {
+          "title": "Find the calls",
+          "detail": "Run the tests with the network off, for example in `readiness replay --component {component}`, and note each host the failing tests reach."
+        },
+        {
+          "title": "Make them local",
+          "detail": "Stub or record each external call, or serve the file from the repo, so the tests decide pass or fail on the code alone."
+        },
+        {
+          "title": "Prove it",
+          "detail": "Run a new audit. It runs the tests in a clean container with the network switched off."
         }
       ]
     },

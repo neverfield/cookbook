@@ -40,7 +40,8 @@ const DONE_WHEN = ["commands", "faults", "instructions"];
 describe("rubric 2026-12-beta", () => {
   test("is the rubric new audits use, and lists what changed", () => {
     assert.equal(latestRubricVersion(), "2026-12-beta");
-    assert.equal((next.changes ?? []).length, 17);
+    assert.equal((next.changes ?? []).length, 18);
+    assert.match(next.changes!.at(-1)!, /^Amended Nov 28, 2026 \(0\.2\.1\): offline tests at Level 2/);
   });
 
   test("is written as JSON.stringify(rubric, null, 2), so a reformat never moves its digest", () => {
@@ -48,7 +49,7 @@ describe("rubric 2026-12-beta", () => {
     assert.equal(JSON.stringify(JSON.parse(text), null, 2) + "\n", text);
   });
 
-  test("changes only the type-check canary, the revert window, where a pass proves Level 1, the fault estimate, secret classes, instruction severities, three templates, three done-whens, one check's why, the not-assessed list, the unowned share, the folder-name hint's share, the Level 0 attribution rule, part 1's narration limits, the clean-environment labels, and (Nov 28) the Level 3 owner, not-yet-measured outcomes and the lockfile condition's scope", () => {
+  test("changes only the type-check canary, the revert window, where a pass proves Level 1, the fault estimate, secret classes, instruction severities, three templates, three done-whens, one check's why, the not-assessed list, the unowned share, the folder-name hint's share, the Level 0 attribution rule, part 1's narration limits, the clean-environment labels, and (Nov 28) the Level 3 owner, not-yet-measured outcomes and the lockfile condition's scope, and the offline condition", () => {
     const strip = (r: typeof next) => {
       const c = structuredClone(r) as Partial<typeof next> & Record<string, unknown>;
       delete c.version;
@@ -64,8 +65,10 @@ describe("rubric 2026-12-beta", () => {
       const { killRate: _k, estimate: _e, caughtRuns: _r, scoped: _s, identity: _i, timeoutFactor: _t, minRunSec: _m, ...mutation } = r.mutation;
       c.mutation = mutation as typeof r.mutation;
       c.outcomes = { ...r.outcomes, revertDays: undefined, metrics: r.outcomes.metrics.filter((m) => m !== "reverted_within_days") };
-      const { "commands:canary": _c, drive: _d, "safety:secret": _s2, "safety:review": _s3, ...templates } = r.templates;
+      const { "commands:canary": _c, drive: _d, "safety:secret": _s2, "safety:review": _s3, "clean.offline": _off, ...templates } = r.templates;
       templates.owner = { ...templates.owner, why: templates.owner.why.replace(/ Level 3 needs a recorded owner\.$/, "") };
+      c.level2 = r.level2.filter((k) => k !== "clean.offline");
+      c.scenarios = r.scenarios.map((x) => ({ ...x, level2: x.level2.filter((k) => k !== "clean.offline") }));
       // The done-when and the step that proves it, for the steps whose done-when names a new audit.
       for (const id of DONE_WHEN) templates[id] = { ...templates[id], doneWhen: "", steps: templates[id].steps.map((s) => (/^Prove it/.test(s.title) ? { ...s, detail: "" } : s)) };
       // The Level 1 install no longer says "from the lockfile": a lockfile gates only the repo-wide scenario.
@@ -75,7 +78,7 @@ describe("rubric 2026-12-beta", () => {
       c.notAssessed = r.notAssessed.filter((n) => n !== "Whether the lint command catches anything");
       c.components = { ...r.components, unowned: undefined, satelliteHintShare: undefined };
       c.part1 = { maxHeadlineWords: r.part1.maxHeadlineWords, maxGaps: r.part1.maxGaps, bannedTerms: r.part1.bannedTerms };
-      c.conditions = Object.fromEntries(Object.entries(r.conditions).map(([k, v]) => [k, { ...v, label: v.label.replace(/^installs in a clean environment$/, "installs from the lockfile in a clean environment").replace("in a clean environment", "in a clean container"), scope: k === "lockfile" ? "repo" : v.scope }])) as typeof r.conditions;
+      c.conditions = Object.fromEntries(Object.entries(r.conditions).filter(([k]) => k !== "clean.offline").map(([k, v]) => [k, { ...v, label: v.label.replace(/^installs in a clean environment$/, "installs from the lockfile in a clean environment").replace("in a clean environment", "in a clean container"), scope: k === "lockfile" ? "repo" : v.scope }])) as typeof r.conditions;
       return JSON.parse(JSON.stringify(c));
     };
     assert.deepEqual(strip(next), strip(beta));
@@ -94,6 +97,9 @@ describe("rubric 2026-12-beta", () => {
     assert.deepEqual([next.part1.maxHeadlineWords, next.part1.maxGapWords, next.part1.levelNames, beta.part1.maxGapWords], [40, undefined, undefined, 22]);
     assert.deepEqual([next.conditions.lockfile.scope, beta.conditions.lockfile.scope], ["component", "repo"]);
     assert.deepEqual(["clean.install", "clean.build", "clean.test"].map((c) => next.conditions[c as keyof typeof next.conditions].label), ["installs in a clean environment", "builds in a clean environment", "passes every test in a clean environment"]);
+    assert.deepEqual(next.conditions["clean.offline"], { check: "bootstrap.cold_replay", scope: "component", label: "tests pass with the network cut" });
+    assert.deepEqual([next.level2, beta.level2.includes("clean.offline")], [["clean.offline", "commands", "faults", "instructions", "safety"], false]);
+    assert.deepEqual(next.scenarios.filter((x) => x.level2.includes("clean.offline")).map((x) => x.id), ["bug_fixes", "features", "repo_wide"], "every scenario with planted faults, and not the first PR");
   });
 
   // Production-readiness review B6: the printed bar has to be the rule the estimate applies, and the

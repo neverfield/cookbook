@@ -10,6 +10,7 @@ export const AR01_CITES: Record<CondId | "offline" | "heldOut", string> = {
   "clean.install": `${AR01} Q1`,
   "clean.build": `${AR01} Q1`,
   "clean.test": `${AR01} Q1`,
+  "clean.offline": `${AR01} Q3`,
   toolchain: `${AR01} Q1`,
   commands: `${AR01} Q2`,
   lockfile: `${AR01} Q2`,
