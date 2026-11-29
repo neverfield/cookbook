@@ -106,6 +106,15 @@ Narration is optional, and it is a choice of ids, never text. `readiness status`
 - A PR that touches several components counts in each, and the component table says its rows can add up to more than the total.
 - From rubric 2026-12-beta the table has a "Reverted within 14 days" row for agent and other PRs. The note under it says how reverts were found and that a revert squashed without its "This reverts commit" line isn't seen, so the numbers are detected reverts. It also says how many agent PRs merged too recently to have had the full 14 days, names each reverted agent PR and what reverted it, and says nothing gates on the row yet. When no PR record says whether it was reverted (an older recorded PR file, or a failed search), the row reads "not measured" with the reason; it never reads 0%.
 
+## Held-out check
+
+`readiness audit --held-out` (or `replay --held-out`) adds a part 5 section, "Held-out check on recent changes (reported, not scored)", and `report.json` `details.heldOut`. Without the flag neither appears and the audit is unchanged. The section decides no level: Levels 3 and 4 still come from agent PR outcomes. It runs after every other check, on its own budget of 20 minutes per component and 45 in all, so the audit's own budget is untouched.
+
+- **Changes.** First-parent commits on the audited branch over the last 90 days, a merge taken against its first parent, that changed a component's source and tests, by people, not bots. Up to 8 per component, picked by a hash of the commit id, and up to 5 tasks.
+- **Tasks.** A change is a task when its own tests, run on their own, fail on an assertion with its source change taken back out at the audited commit, and pass twice there. Tests that fail to load without the change (a missing module or export) don't count: a test for a new function fails that way whatever it checks. Tests that pass once and fail once are flaky, and the change is left out. A change that also edited a manifest or lockfile is skipped, since the task keeps the audited commit's dependencies.
+- **Faults.** Up to 3 per task, on the lines the change added, as they read at the audited commit: once with the change's tests, and once with them held back (test files it changed put back as they were before it, and ones it added removed). A fault no remaining test reaches counts as missed. The section gives both counts and a Wilson interval for the first.
+- **States.** Measured: at least 3 tasks. Not yet measured: fewer, or the check can't apply, such as a test command that isn't a direct `pytest` or `node --test` run or an npm script that is one. Blocked: a shallow clone, tests that need the network, or the held-out budget running out.
+
 ## The header
 
 - "Scripts match the vX manifest bundled with this copy": the scripts that ran the audit match the release manifest shipped with them. `verify-seal --release-repo` checks the published release. "Seal not verified" means they don't, or no release manifest shipped with the copy.

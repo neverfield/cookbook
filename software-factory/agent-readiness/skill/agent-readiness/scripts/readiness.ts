@@ -36,7 +36,7 @@ import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } f
 import { assertDraft, commitReader, currentDraftId, initAudit, loadDraft, paths, refreshTree, releaseManifest, resolveRepo, saveDraft, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
 import { disposableAnswer } from "./lib/proofenv.ts";
 
-const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "help"]);
+const BOOLEAN = new Set(["images", "force", "remediate", "inherit-env", "allow-host", "no-mutants", "held-out", "no-instructions", "no-outcomes", "json", "push", "allow-eval", "allow-unkeyed", "dockerfile", "instructions", "strict", "help"]);
 
 const MIN_NODE: [number, number] = [22, 14];
 
@@ -315,6 +315,7 @@ async function cmdReplay(a: Args): Promise<void> {
     await replay(audit, repo, local.tree, rubric, {
       component: opt(a, "component"),
       mutants: !a.flags["no-mutants"],
+      heldOut: Boolean(a.flags["held-out"]),
       instructions: !a.flags["no-instructions"],
       runtime: str(a, "runtime", process.env.SA_READINESS_RUNTIME || "auto"),
       image: opt(a, "image") ?? (process.env.SA_READINESS_IMAGE || undefined),
@@ -792,15 +793,17 @@ Audit
   scan [--strict] [--budget-scan M]   profile, agent assets, static checks and the verification contract; --strict exits 1 on wrong instructions, blocking safety findings or values held for review; past M minutes (default ${SCAN_BOUND_MINUTES}) the secret scan and asset history are sampled
   contract [list|add --kind K --component C --cmd "..." --reason "..." [--cwd D] [--source file:line]]
   scenario [list|add <id> [--components a,b]|remove <id>]   optional breakdowns reported under the components they name
-  replay [--component C] [--no-mutants] [--runtime auto|docker|none] [--image ref] [--memory MB] [--budget-component M] [--budget-total M]
+  replay [--component C] [--no-mutants] [--held-out] [--runtime auto|docker|none] [--image ref] [--memory MB] [--budget-component M] [--budget-total M]
   run [--component C] [--id cmd-id] [--instructions] [--cmd "..." --kind K --component C --reason "..."]
   record --check ID --result pass|fail|not_run --summary "..." [--component C] [--strength static|asserted]
   outcomes [--input prs.json] [--window-days 30] [--branch-prefix a,b] [--label L] [--author A] [--co-author T]
   narrate [--file narration.json] [--lead C] [--cause condition=ev-id] [--works ev-id,ev-id] [--ask item-id|settle]   picks the ids part 1's templates use; status lists them
   status [--json]
   seal
-  audit --tier T [--scenario S] [--registry-env A,B] [--inherit-env] [--runtime auto|docker|none] [--image ref] [--no-mutants] [--outcomes-input f] [--narration f] [--budget-scan M] [--budget-total M] [--memory MB] [--force]   init, scan, replay, outcomes and seal in one go; --force abandons an open draft
+  audit --tier T [--scenario S] [--registry-env A,B] [--inherit-env] [--runtime auto|docker|none] [--image ref] [--no-mutants] [--held-out] [--outcomes-input f] [--narration f] [--budget-scan M] [--budget-total M] [--memory MB] [--force]   init, scan, replay, outcomes and seal in one go; --force abandons an open draft
 
+--held-out (replay, audit) adds the held-out check on recent merged changes, on its own budget of up to
+45 minutes: part 5 reports it, and it decides no level.
 --allow-host (replay, recheck, run, audit) lets repo commands run on the host when no container can,
 in a scrubbed copy that can still read local files. It is not a sandbox: use it only with the user's approval.
 --inherit-env (init, audit) passes this shell's variables to those host commands, except account credentials
