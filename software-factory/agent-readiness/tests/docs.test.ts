@@ -68,6 +68,6 @@ describe("the README Quickstart agrees with the release", () => {
       assert.equal(workflowMismatch(name, text, tag), null);
     }
     assert.match(workflowMismatch("static-checks.yml", `# ${tag}\n# No release tag exists yet, so pin that commit.\n`, tag) ?? "", /says no release tag exists/);
-    assert.match(workflowMismatch("static-checks.yml", "# agent-readiness-v0.1.0\n", tag) ?? "", /doesn't name agent-readiness-v0\.2\.0/);
+    assert.match(workflowMismatch("static-checks.yml", "# agent-readiness-v0.1.0\n", tag) ?? "", new RegExp(`doesn't name ${tag.replace(/\./g, "\\.")}`));
   });
 });
