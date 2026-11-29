@@ -64,7 +64,7 @@ Level 1 needs: installs in a clean environment, builds in a clean environment an
 
 ### Level 2, verifiable (reached)
 
-Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
+Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
 
 ### Level 3, delegable (next, experimental)
 
@@ -143,7 +143,7 @@ What holds the repo at Level 2:
 
 - Repo: agent PRs meet the team's targets, not yet measured (no Level 3 targets are recorded).
 
-- **Standard level:** Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
+- **Standard level:** Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access.
 
 ### Agent PR outcomes
 
@@ -179,7 +179,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | Result for | Result | What ran | Where it ran | What happened | Rule |
 |---|---|---|---|---|---|
 | repo | Level 2 | the level rules over the active component, healthy-node | in a fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES, with the network cut for the tests | Set by healthy-node, held by repo: agent PRs meet the team's targets, not yet measured (no Level 3 targets are recorded). | The repo level is the lowest level among active components, the assessed components with at least 10% of changes over 90 days; a component joins or leaves that set only after two audits on the same side of the line, except that one the last audit didn't have joins at once; when no assessed component reaches 10%, the largest sets it; and components the audit can't assess never set it. |
-| healthy-node | Level 2 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass) | in a fresh copy on a disposable VM, with no container | Held at Level 2 by agent PRs meet the team's targets: not yet measured (no Level 3 targets are recorded) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
+| healthy-node | Level 2 | `node --version && npm --version` (pass), `npm ci` (pass), `npm run build` (pass), `npm run lint` (pass) and `npm run test` (pass) | in a fresh copy on a disposable VM, with no container | Held at Level 2 by agent PRs meet the team's targets: not yet measured (no Level 3 targets are recorded) | Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. |
 
 #### Conditions
 
@@ -188,6 +188,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | healthy-node: installs in a clean environment | met | `npm ci` (pass) | in a fresh copy on a disposable VM, with no container | install passed | Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
 | healthy-node: builds in a clean environment | met | `npm run build` (pass) | in a fresh copy on a disposable VM, with no container | build passed | Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
 | healthy-node: passes every test in a clean environment | met | `npm run test` (pass) | in a fresh copy on a disposable VM, with no container | test passed (5 of 5 tests) | Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
+| healthy-node: tests pass with the network cut | met | `npm run test` (pass) | in a fresh copy on a disposable VM, with no container | passed with the network cut | Level 2 needs it: tests pass with the network cut (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
 | healthy-node: build, lint, type-check and test commands pass | met | `npm run lint` (pass), `npm run build` (pass) and `npm run test` (pass) | in a fresh copy on a disposable VM, with no container | 3 commands pass | Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone. |
 | healthy-node: tests catch planted faults | met | caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip); a comment added to src/pricing.js left the tests passing | in a fresh copy on a disposable VM, with no container | caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: change_constant, shift_by_one, boundary_flip); a comment added to src/pricing.js left the tests passing | Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed. |
 | repo: agent instructions are accurate | met | `npm run lint` (pass), `npm run build` (pass) and `npm run test` (pass) | in a fresh copy on a disposable VM, with no container | 5 instruction items check out | Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Met means it ran at the strength the check requires and passed. |
@@ -253,7 +254,7 @@ Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 4dd617c2e86c
+- **Skill digest:** d530fd913f49
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime, detected by /exec-daemon and CLOUD_AGENT_INJECTED_SECRET_NAMES), network cut for the tests
 - **Environment self-check:** passed: mount visible, mount writable, run user, git identity
