@@ -161,6 +161,13 @@ export function addDays(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+// The start of a window of `days` days ending today, as UTC midnight with its zone, for git's
+// --since. Git reads a bare date as that date at the machine's current time of day, so the window's
+// edge would move with the wall clock even when SA_READINESS_NOW sets the date.
+export function windowStart(days: number): string {
+  return `${addDays(today(), -days)}T00:00:00Z`;
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export function fmtDate(iso: string): string {
