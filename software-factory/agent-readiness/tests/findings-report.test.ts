@@ -15,6 +15,7 @@ import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts"
 import { updateRoadmap, watchFor } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { compute } from "../skill/agent-readiness/scripts/lib/seal.ts";
+import { checkCounts, componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { makeRuleFor, makeTargets } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { INSTRUCTION_RULES, instructionItems, safetyScan } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { Audit, InstructionItem } from "../skill/agent-readiness/scripts/lib/types.ts";
@@ -243,6 +244,66 @@ describe("waivers", () => {
     const bad = repo({ ...pnpmLib, [WAIVER_FILE]: "{ not json" });
     assert.match(loadWaivers(bad, rubric, "2026-11-15")!.ignored!, /isn't valid JSON/);
     assert.equal(loadWaivers(repo(pnpmLib), rubric, "2026-11-15"), null);
+  });
+});
+
+describe("secret-like values in shipped code hold Level 2 for review, never blocking", () => {
+  const value = ["b3f1c9a7d2e84f6a", "9c0d1e2f3a4b5c6d"].join("");
+  const ctx = (audit: Audit) => {
+    const c = compute(audit, rubric, []);
+    return { audit, rubric, components: audit.profile!.components, states: c.states, active: c.active, outcomes: null };
+  };
+  const held = (line = 1): Audit["safety"][number] => ({ id: "saf-001", kind: "secret", file: "src/config.js", line, name: "API_KEY", detail: `API_KEY = "…" (${value.length} characters): held`, blocking: false, review: true, rule: "secret-generic", secretClass: "generic_assignment" });
+  const withHeld = (line = 1) => {
+    const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] });
+    audit.safety = [held(line)];
+    return audit;
+  };
+
+  test("the scan holds a generic value in shipped code and lists the same value in tests, docs and examples", () => {
+    const dir = repo({ ...pnpmLib, "src/config.js": `export const API_KEY = '${value}';\n`, "test/config.test.js": `const API_KEY = '${value}';\n`, "docs/setup.md": `API_KEY = '${value}'\n`, ".env.example": `API_KEY=${value}\n` });
+    const found = safetyScan(dir, buildProfile(dir, dir, rubric), undefined, rubric.safety!.blockingSecretClasses, rubric.safety!.reviewSecretClasses).filter((f) => f.kind === "secret");
+    assert.deepEqual(found.filter((f) => f.review).map((f) => [f.file, f.line, f.name, f.blocking]), [["src/config.js", 1, "API_KEY", false]]);
+    assert.deepEqual(found.filter((f) => f.blocking), [], "a held value is never blocking");
+    assert.ok(found.some((f) => f.file === "test/config.test.js" && !f.review && f.rule === "secret-not-shipped"));
+    assert.ok(found.every((f) => !JSON.stringify(f).includes(value)), "no finding keeps the value");
+    const noReview = safetyScan(dir, buildProfile(dir, dir, rubric), undefined, rubric.safety!.blockingSecretClasses).filter((f) => f.kind === "secret");
+    assert.deepEqual(noReview.filter((f) => f.review), [], "without reviewSecretClasses nothing is held");
+  });
+
+  test("safety is not met with what to do, nothing blocks, and the roadmap gets a review step", () => {
+    const audit = withHeld();
+    const s = componentStates(audit, rubric, "app").safety;
+    assert.deepEqual([s.state, s.reason], ["not_met", "1 value needs review: fix or waive it (src/config.js:1 API_KEY)"]);
+    assert.deepEqual(audit.safety.filter((f) => f.blocking && !f.waived), [], "the holdout's blocking list stays empty");
+    assert.deepEqual(checkCounts(audit, rubric, "safety.execution_boundary"), { passed: 0, failed: 1, notRun: 0 });
+    const report = reportFor(audit);
+    assert.equal(report.explanations!.find((e) => e.subject === "src/config.js:1")!.result, "holds Level 2 until reviewed");
+    const item = updateRoadmap(null, ctx(audit)).roadmap.items.find((i) => i.id === "safety:review");
+    assert.ok(item, "a safety:review step");
+    assert.ok(!JSON.stringify(item).includes(value));
+  });
+
+  test("a file#name waiver matches the value after its line moves and clears the hold", () => {
+    const dir = repo({ ...pnpmLib, [WAIVER_FILE]: JSON.stringify({ schema: WAIVER_SCHEMA, waivers: [
+      { id: "k1", check: "safety.execution_boundary", match: "src/config.js#API_KEY", reason: "public client key the browser app ships", by: "Contributor A" },
+      { id: "k2", check: "context.instructions_verified", match: "README.md#API_KEY", reason: "names a value, not an instruction", by: "Contributor A" },
+      { id: "k3", check: "safety.execution_boundary", match: "src/config.js#OTHER_KEY", reason: "a value that isn't in the code", by: "Contributor A" },
+    ] }) });
+    const record = loadWaivers(dir, rubric, "2026-11-15")!;
+    assert.deepEqual(record.rejected.map((r) => r.id), ["k2"]);
+    const audit = withHeld(7);
+    audit.waivers = record;
+    applyWaivers(audit);
+    assert.deepEqual([audit.safety[0].waived?.waiver, audit.safety[0].review, audit.safety[0].blocking, audit.safety[0].waived?.was.startsWith("held for review:")], ["k1", undefined, false, true]);
+    assert.equal(componentStates(audit, rubric, "app").safety.state, "met");
+    assert.deepEqual(reportFor(audit).waivers!.unused.map((u) => u.id), ["k3"]);
+  });
+
+  test("up to 200 waivers count", () => {
+    const entries = Array.from({ length: 201 }, (_, i) => ({ id: `w${i}`, check: "safety.execution_boundary", match: `src/f${i}.js`, reason: "reviewed as a placeholder value", by: "Contributor A" }));
+    const record = loadWaivers(repo({ ...pnpmLib, [WAIVER_FILE]: JSON.stringify({ schema: WAIVER_SCHEMA, waivers: entries }) }), rubric, "2026-11-15")!;
+    assert.deepEqual([record.entries.length, record.rejected.map((r) => [r.id, r.reason])], [200, [["w200", "over the limit of 200 waivers"]]]);
   });
 });
 

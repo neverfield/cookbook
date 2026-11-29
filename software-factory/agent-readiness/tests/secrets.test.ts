@@ -56,6 +56,19 @@ describe("secret classes on the labelled corpus", () => {
     assert.ok(!f.detail.includes(value) && !f.masked.includes(value));
   });
 
+  test("a generic value is held for review only in the app's code, never in CI, docs-site config, seed data or generated files", () => {
+    const value = ["b3f1c9a7d2e84f6a", "9c0d1e2f3a4b5c6d"].join("");
+    const REVIEW = rubric.safety!.reviewSecretClasses!;
+    const held = (file: string) => secretFindings(file, `api_key = '${value}'`, null, BLOCKING, REVIEW)[0];
+    for (const file of ["src/movies.py", "web/src/features/gateway/client.ts", "Jellyfin.Api/Constants/Claims.cs"]) assert.equal(held(file).review, true, file);
+    for (const file of [".github/workflows/ci.lock.yml", ".github/workflows/pipeline.yml", "scripts/ci/fips-tests.sh", ".gitlab-ci.yml", "packages/shared/scripts/seeder/utils/constants.ts", "db/seeds/04_admin.rb", "mkdocs.yml", "providers/keycloak/openapi/v2-auth-manager-generated.yaml", "src/__generated__/api.ts"]) {
+      const f = held(file);
+      assert.deepEqual([f.rule, f.review, f.blocking], ["secret-generic", undefined, false], file);
+    }
+    const token = ["ghp_", "a".repeat(36)].join("");
+    assert.equal(secretFindings(".github/workflows/ci.yml", `token: ${token}`, null, BLOCKING, REVIEW)[0]?.blocking, true, "a provider token in CI still blocks");
+  });
+
   test("rubrics before 2026-12-beta name no classes, and every class still blocks", () => {
     const value = ["b3f1c9a7d2e84f6a", "9c0d1e2f3a4b5c6d"].join("");
     assert.equal(loadRubric("2026-11-beta").safety, undefined);
@@ -117,6 +130,6 @@ describe("advice conditioned on class and file", () => {
     const audit = JSON.parse(readFileSync(join(repo, report.audit.storedAt, "audit.json"), "utf8"));
     assert.deepEqual(audit.safety.filter((s: { blocking: boolean }) => s.blocking), []);
     assert.ok(audit.safety.some((s: { rule: string; file: string }) => s.rule === "secret-generic" && s.file === "src/mediabot/clients/movies.py"));
-    assert.match(text, /no blocking safety findings from \d+ secret patterns over \d+ files; \d+ items? listed for review/);
+    assert.match(text, /\d+ values? needs? review: fix or waive/, "a generic value in shipped code holds Level 2 for review, without blocking");
   });
 });

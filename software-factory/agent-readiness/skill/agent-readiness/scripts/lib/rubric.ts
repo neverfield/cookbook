@@ -68,10 +68,14 @@ export interface Rubric {
   budgets: { commandTimeoutSec: number; componentMinutes: number; totalMinutes: number };
   // blockingSecretClasses (from 2026-12-beta): the secret classes in secrets.ts that block Level 2
   // when found in shipped code; the others are listed for review. Without it, every class blocks.
-  safety?: { blockingSecretClasses?: SecretClass[] };
+  // reviewSecretClasses (2026-12-beta, as amended for 0.2.1): the classes that, in shipped code and
+  // not an example, hold Level 2 until each value is fixed or waived. They never block.
+  safety?: { blockingSecretClasses?: SecretClass[]; reviewSecretClasses?: SecretClass[] };
   // instructions "agent_commands" (from 2026-12-beta): only a wrong command in a file written for
-  // agents holds Level 2; README and CONTRIBUTING items and paths are listed. Without it, every item gates.
-  severities?: { instructions?: "agent_commands" };
+  // agents holds Level 2; README and CONTRIBUTING items and paths are listed. "agent_commands_and_paths"
+  // (2026-12-beta, as amended for 0.2.1): a wrong path in a file written for agents holds it too.
+  // Without it, every item gates.
+  severities?: { instructions?: "agent_commands" | "agent_commands_and_paths" };
   // typecheck (from 2026-12-beta): a passing type-check meets the commands condition only once it
   // failed on a type error the audit planted. Without it, exit 0 is enough.
   canary?: { typecheck?: boolean };

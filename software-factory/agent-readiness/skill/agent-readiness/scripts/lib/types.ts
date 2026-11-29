@@ -254,6 +254,12 @@ export interface SafetyFinding {
   rule?: string;
   // For a secret: its class in secrets.ts, which decides whether it can block and what advice it gets.
   secretClass?: SecretClass;
+  // For a generic assignment: the name the value is assigned to, never the value. A waiver can match
+  // it as file#name.
+  name?: string;
+  // Holds Level 2 until it is fixed or waived, without blocking: a reviewer, not the scan, decides
+  // whether the value is a secret (safety.reviewSecretClasses, 2026-12-beta as amended for 0.2.1).
+  review?: boolean;
   waived?: AppliedWaiver;
 }
 
@@ -694,6 +700,8 @@ export interface Explanation {
   where: string;
   happened: string;
   rule: string;
+  // On a condition: the AR-01 requirement it checks (cite.ts); report.json only, never rendered.
+  cite?: string | null;
 }
 
 export interface ReportWaivers {
@@ -720,6 +728,8 @@ export interface CapReason {
   label: string;
   state: CondState;
   reason: string;
+  // The AR-01 requirement the condition checks (cite.ts); report.json only, never rendered.
+  cite: string | null;
 }
 
 export type ProofEnvKind = "container" | "disposable_vm" | "host";

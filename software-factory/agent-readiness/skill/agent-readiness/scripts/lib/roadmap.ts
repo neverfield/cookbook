@@ -4,7 +4,7 @@ import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import type { Rubric, RubricTemplate } from "./rubric.ts";
 import { provingPlace } from "./rubric.ts";
 import type { CompStates } from "./score.ts";
-import { commandsFor, gatingInstruction } from "./score.ts";
+import { commandsFor, gatingInstruction, heldForReview } from "./score.ts";
 import { removalAdvice } from "./secrets.ts";
 import type { Audit, CondId, CondState, Component, Effort, Evidence, Fix, Level, OutcomeStats, OutcomesSnapshot, Roadmap, RoadmapItem, SafetyFinding, Watch } from "./types.ts";
 import { fill, nowIso } from "./util.ts";
@@ -58,6 +58,10 @@ function fixesMet(item: RoadmapItem, real: Map<string, StateMap>): boolean {
 const SAFETY_KINDS: Record<string, SafetyFinding["kind"][]> = { "safety:secret": ["secret"], "safety:hook": ["network_piped"], "safety:credential": ["credential_needed"] };
 
 function ownSafetyFixed(item: RoadmapItem, audit: Audit, real: Map<string, StateMap>): boolean {
+  if (item.template === "safety:review") {
+    const measured = real.size > 0 && [...real.values()].every((m) => m.safety === "met" || m.safety === "not_met");
+    return measured && heldForReview(audit).length === 0;
+  }
   const kinds = SAFETY_KINDS[item.template];
   if (!kinds || real.size === 0) return false;
   const measured = [...real.values()].every((m) => m.safety === "met" || m.safety === "not_met");
@@ -165,6 +169,11 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     const hooks = blocking.filter((s) => s.kind === "network_piped");
     if (hooks.length) out.push({ id: "safety:hook", template: "safety:hook", kind: "fix", component: "*", fixes: [{ condition: "safety", component: "*" }], vars: { detail: hooks.map((h) => `${h.file} ${h.detail}`).join("; ") }, evidence: [] });
     const creds = blocking.filter((s) => s.kind === "credential_needed");
+    const held = heldForReview(audit);
+    if (held.length && rubric.templates["safety:review"]) {
+      const itemList = held.map((h) => `\`${h.file}:${h.line}\`${h.name ? ` \`${h.name}\`` : ""}`).join("; ");
+      out.push({ id: "safety:review", template: "safety:review", kind: "fix", component: "*", fixes: [{ condition: "safety", component: "*" }], vars: { count: held.length, fileCount: new Set(held.map((h) => h.file)).size, itemList }, evidence: [] });
+    }
     if (creds.length) {
       const withTestItem = out.filter((x) => x.template === "clean.test:credential");
       if (withTestItem.length) for (const x of withTestItem) x.fixes.push({ condition: "safety", component: "*" });
@@ -176,10 +185,19 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     const advice = missing.map((m) => (m.includes("Node") ? "add `.nvmrc` with the Node major version" : m.includes("Python") ? "add `.python-version`" : `add \`packageManager\` to package.json for ${m}`)).join("; ");
     out.push({ id: "toolchain:repo", template: "toolchain", kind: "fix", component: "*", fixes: [{ condition: "toolchain", component: "*" }], vars: { missing: missing.join(" and "), advice }, evidence: [] });
   }
-  if (anyRepo?.lockfile.state === "not_met" && audit.profile) {
-    const pm = audit.profile.packageManager;
-    const advice = pm === "pip" ? "pin exact versions in `requirements.txt`, or move to `uv` with a committed `uv.lock`" : `commit the ${pm ?? "package manager"} lockfile and install with a frozen install`;
-    out.push({ id: "lockfile:repo", template: "lockfile", kind: "fix", component: "*", fixes: [{ condition: "lockfile", component: "*" }], vars: { diagnosis: anyRepo.lockfile.reason, advice }, evidence: anyRepo.lockfile.evidence });
+  const unlocked = assessed.filter((c) => ctx.states.get(c.id)?.lockfile.state === "not_met");
+  if (unlocked.length && audit.profile) {
+    const lockAdvice = (pm: string | null | undefined) => (pm === "pip" ? "pin exact versions in `requirements.txt`, or move to `uv` with a committed `uv.lock`" : `commit the ${pm ?? "package manager"} lockfile and install with a frozen install`);
+    const lock = (c: (typeof assessed)[number]) => ctx.states.get(c.id)!.lockfile;
+    // Every component failing for one reason is one fix for the repo, as before the condition was per component.
+    if (unlocked.length === assessed.length && new Set(unlocked.map((c) => lock(c).reason)).size === 1) {
+      const first = lock(unlocked[0]);
+      out.push({ id: "lockfile:repo", template: "lockfile", kind: "fix", component: "*", fixes: [{ condition: "lockfile", component: "*" }], vars: { diagnosis: first.reason, advice: lockAdvice(audit.profile.packageManager) }, evidence: [...new Set(unlocked.flatMap((c) => lock(c).evidence))] });
+    } else {
+      for (const c of unlocked) {
+        out.push({ id: `lockfile:${c.id}`, template: "lockfile", kind: "fix", component: c.id, fixes: [{ condition: "lockfile", component: c.id }], vars: { diagnosis: lock(c).reason, advice: lockAdvice(c.packageManager ?? audit.profile.packageManager) }, evidence: lock(c).evidence, title: `Make ${c.id}'s install reproducible from a lockfile` });
+      }
+    }
   }
   return out;
 }

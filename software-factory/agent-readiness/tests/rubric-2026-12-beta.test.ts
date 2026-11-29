@@ -40,7 +40,7 @@ const DONE_WHEN = ["commands", "faults", "instructions"];
 describe("rubric 2026-12-beta", () => {
   test("is the rubric new audits use, and lists what changed", () => {
     assert.equal(latestRubricVersion(), "2026-12-beta");
-    assert.equal((next.changes ?? []).length, 15);
+    assert.equal((next.changes ?? []).length, 16);
   });
 
   test("is written as JSON.stringify(rubric, null, 2), so a reformat never moves its digest", () => {
@@ -48,7 +48,7 @@ describe("rubric 2026-12-beta", () => {
     assert.equal(JSON.stringify(JSON.parse(text), null, 2) + "\n", text);
   });
 
-  test("changes only the type-check canary, the revert window, where a pass proves Level 1, the fault estimate, secret classes, instruction severities, three templates, three done-whens, one check's why, the not-assessed list, the unowned share, the folder-name hint's share, the Level 0 attribution rule, part 1's narration limits, the clean-environment labels, and (Nov 28) the Level 3 owner and not-yet-measured outcomes", () => {
+  test("changes only the type-check canary, the revert window, where a pass proves Level 1, the fault estimate, secret classes, instruction severities, three templates, three done-whens, one check's why, the not-assessed list, the unowned share, the folder-name hint's share, the Level 0 attribution rule, part 1's narration limits, the clean-environment labels, and (Nov 28) the Level 3 owner, not-yet-measured outcomes and the lockfile condition's scope", () => {
     const strip = (r: typeof next) => {
       const c = structuredClone(r) as Partial<typeof next> & Record<string, unknown>;
       delete c.version;
@@ -64,7 +64,7 @@ describe("rubric 2026-12-beta", () => {
       const { killRate: _k, estimate: _e, caughtRuns: _r, scoped: _s, identity: _i, timeoutFactor: _t, minRunSec: _m, ...mutation } = r.mutation;
       c.mutation = mutation as typeof r.mutation;
       c.outcomes = { ...r.outcomes, revertDays: undefined, metrics: r.outcomes.metrics.filter((m) => m !== "reverted_within_days") };
-      const { "commands:canary": _c, drive: _d, "safety:secret": _s2, ...templates } = r.templates;
+      const { "commands:canary": _c, drive: _d, "safety:secret": _s2, "safety:review": _s3, ...templates } = r.templates;
       templates.owner = { ...templates.owner, why: templates.owner.why.replace(/ Level 3 needs a recorded owner\.$/, "") };
       // The done-when and the step that proves it, for the steps whose done-when names a new audit.
       for (const id of DONE_WHEN) templates[id] = { ...templates[id], doneWhen: "", steps: templates[id].steps.map((s) => (/^Prove it/.test(s.title) ? { ...s, detail: "" } : s)) };
@@ -75,14 +75,16 @@ describe("rubric 2026-12-beta", () => {
       c.notAssessed = r.notAssessed.filter((n) => n !== "Whether the lint command catches anything");
       c.components = { ...r.components, unowned: undefined, satelliteHintShare: undefined };
       c.part1 = { maxHeadlineWords: r.part1.maxHeadlineWords, maxGaps: r.part1.maxGaps, bannedTerms: r.part1.bannedTerms };
-      c.conditions = Object.fromEntries(Object.entries(r.conditions).map(([k, v]) => [k, { ...v, label: v.label.replace(/^installs in a clean environment$/, "installs from the lockfile in a clean environment").replace("in a clean environment", "in a clean container") }])) as typeof r.conditions;
+      c.conditions = Object.fromEntries(Object.entries(r.conditions).map(([k, v]) => [k, { ...v, label: v.label.replace(/^installs in a clean environment$/, "installs from the lockfile in a clean environment").replace("in a clean environment", "in a clean container"), scope: k === "lockfile" ? "repo" : v.scope }])) as typeof r.conditions;
       return JSON.parse(JSON.stringify(c));
     };
     assert.deepEqual(strip(next), strip(beta));
     assert.deepEqual([next.canary?.typecheck, next.outcomes.revertDays, beta.canary, beta.outcomes.revertDays], [true, 14, undefined, undefined]);
     assert.deepEqual([next.proof?.environments, beta.proof], [["container", "disposable_vm"], undefined]);
-    assert.deepEqual([next.mutation.killRate, beta.mutation.killRate, next.mutation.caughtRuns, next.mutation.scoped, next.mutation.identity, next.severities?.instructions], [undefined, 0.6, 1, true, "fault", "agent_commands"]);
+    assert.deepEqual([next.mutation.killRate, beta.mutation.killRate, next.mutation.caughtRuns, next.mutation.scoped, next.mutation.identity, next.severities?.instructions], [undefined, 0.6, 1, true, "fault", "agent_commands_and_paths"]);
     assert.deepEqual(next.safety?.blockingSecretClasses, ["provider_token", "private_key", "url_credential"]);
+    assert.deepEqual(next.safety?.reviewSecretClasses, ["generic_assignment"]);
+    assert.equal(Object.keys(next.templates).indexOf("safety:review"), Object.keys(next.templates).indexOf("safety:secret") + 1);
     assert.deepEqual(next.templates["safety:secret"].steps.map((s) => s.title), ["Rotate first", "Move the values out", "Prove it"]);
     assert.equal(Object.keys(next.templates).indexOf("drive"), Object.keys(next.templates).indexOf("delegate") + 1, "the drive step comes right after giving agents work");
     assert.deepEqual([next.components.unowned, next.components.satelliteHintShare, beta.components.unowned, beta.components.satelliteHintShare], ["counted", 0.5, undefined, undefined]);
@@ -90,6 +92,7 @@ describe("rubric 2026-12-beta", () => {
     assert.match(next.changes!.at(-1)!, /^Amended Nov 28, 2026/);
     assert.deepEqual([next.attribution, beta.attribution], [{ level0: "attributed", reruns: ["network", "tool"] }, undefined]);
     assert.deepEqual([next.part1.maxHeadlineWords, next.part1.maxGapWords, next.part1.levelNames, beta.part1.maxGapWords], [40, undefined, undefined, 22]);
+    assert.deepEqual([next.conditions.lockfile.scope, beta.conditions.lockfile.scope], ["component", "repo"]);
     assert.deepEqual(["clean.install", "clean.build", "clean.test"].map((c) => next.conditions[c as keyof typeof next.conditions].label), ["installs in a clean environment", "builds in a clean environment", "passes every test in a clean environment"]);
   });
 

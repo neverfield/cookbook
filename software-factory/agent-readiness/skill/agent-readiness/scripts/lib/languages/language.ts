@@ -16,7 +16,7 @@ export interface InstallPlan {
   command: string;
   reason: string;
   // The install can't change what the committed files pin: `npm ci`, `cargo fetch --locked`. An
-  // install that isn't frozen still decides Level 1, and fails the lockfile condition, which gates
+  // install that isn't frozen still decides Level 1, and fails the component's lockfile condition, which gates
   // only the Repo-wide changes scenario's Level 2.
   frozen: boolean;
 }

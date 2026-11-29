@@ -69,7 +69,7 @@ const pip: Ecosystem = {
   id: "pip",
   label: "pip",
   lockfiles: [],
-  rule: "`pip install` into a fresh virtualenv from a `requirements.txt` that pins every package with `==`, or from `pyproject.toml`",
+  rule: "`pip install` into a fresh virtualenv from a `requirements.txt` that pins every package with `==`; a `pyproject.toml` alone installs but doesn't pin",
   install: (tree, path) => {
     const dir = join(tree, path);
     // The test runner is often only in requirements-dev.txt.
@@ -85,7 +85,7 @@ const pip: Ecosystem = {
     const req = join(tree, path, "requirements.txt");
     const lines = exists(req) ? readText(req).split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("-")) : [];
     const loose = lines.filter((l) => !l.includes("=="));
-    if (lines.length === 0 && !exists(join(tree, path, "pyproject.toml"))) return "no requirements file or lockfile";
+    if (lines.length === 0) return exists(join(tree, path, "pyproject.toml")) ? "pyproject.toml doesn't pin exact versions, and no pinned requirements.txt or lockfile is committed" : "no requirements file or lockfile";
     if (loose.length > 0) return `requirements.txt doesn't pin exact versions for ${loose.length} of ${lines.length} packages`;
     return null;
   },

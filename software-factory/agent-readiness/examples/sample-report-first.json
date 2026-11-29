@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "9f7e4a2c6c581b6d4fd85bc360d80b36963a657463091723a5a7b1e210881ddd",
+    "scriptsDigest": "6929321bf2421af55ee33e5ba5d793274ab544f4bf6ee9a8b580d25c64e22695",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -180,7 +180,8 @@
         "condition": "clean.test",
         "label": "passes every test in a clean environment",
         "state": "not_met",
-        "reason": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on"
+        "reason": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
+        "cite": "AR-01@0.5 Q1"
       }
     ],
     "unproven": false,
@@ -218,7 +219,8 @@
             "condition": "clean.test",
             "label": "passes every test in a clean environment",
             "state": "not_met",
-            "reason": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on"
+            "reason": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
+            "cite": "AR-01@0.5 Q1"
           }
         ],
         "scenarios": []
@@ -244,7 +246,8 @@
             "condition": "instructions",
             "label": "agent instructions are accurate",
             "state": "not_met",
-            "reason": "2 agent instruction commands are wrong"
+            "reason": "3 of 7 instruction items are wrong",
+            "cite": "AR-01@0.5 Q4"
           }
         ],
         "scenarios": []
@@ -270,14 +273,16 @@
             "condition": "faults",
             "label": "tests catch planted faults",
             "state": "not_met",
-            "reason": "caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10"
+            "reason": "caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10",
+            "cite": "AR-01@0.5 Q3"
           },
           {
             "component": "worker",
             "condition": "instructions",
             "label": "agent instructions are accurate",
             "state": "not_met",
-            "reason": "2 agent instruction commands are wrong"
+            "reason": "3 of 7 instruction items are wrong",
+            "cite": "AR-01@0.5 Q4"
           }
         ],
         "scenarios": []
@@ -376,7 +381,7 @@
       "itemId": "instructions:repo",
       "title": "Fix the stale agent instructions",
       "startNow": false,
-      "why": "2 instructions agents would follow are wrong: pnpm test (uses pnpm, but the repo uses npm), npm run changelog (no \"changelog\" script in package.json).",
+      "why": "3 instructions agents would follow are wrong: pnpm test (uses pnpm, but the repo uses npm), docs/architecture.md (docs/architecture.md doesn't exist).",
       "movesTheNeedle": "Takes shared to Level 2, covering 15% of recent changes. Agents stop following stale steps, such as running pnpm in a repo that doesn't use it.",
       "watch": "Agent PRs that add a stray pnpm-lock.yaml. Now: 11% (1 of 9), Sep 27 to Oct 27, 2026.",
       "research": null,
@@ -388,6 +393,7 @@
       "effort": "small",
       "evidence": [
         "ev-001",
+        "ev-002",
         "ev-003"
       ]
     },
@@ -407,7 +413,7 @@
       "impact": 0,
       "effort": "medium",
       "evidence": [
-        "ev-019"
+        "ev-021"
       ]
     }
   ],
@@ -547,7 +553,7 @@
         "steps": [
           {
             "title": "Fix each listed item",
-            "detail": "`AGENTS.md:7` `pnpm test`: uses pnpm, but the repo uses npm; `.cursor/skills/release-notes/SKILL.md:8` `npm run changelog`: no \"changelog\" script in package.json"
+            "detail": "`AGENTS.md:7` `pnpm test`: uses pnpm, but the repo uses npm; `AGENTS.md:8` `docs/architecture.md`: docs/architecture.md doesn't exist; `.cursor/skills/release-notes/SKILL.md:8` `npm run changelog`: no \"changelog\" script in package.json"
           },
           {
             "title": "Prove it",
@@ -629,7 +635,7 @@
         "result": "failed: api; passed: shared and worker",
         "ok": false,
         "counts": {
-          "passed": 6,
+          "passed": 8,
           "failed": 1,
           "blocked": 0,
           "undetermined": 0,
@@ -642,7 +648,9 @@
           "ev-012",
           "ev-013",
           "ev-015",
-          "ev-016"
+          "ev-016",
+          "ev-017",
+          "ev-018"
         ]
       },
       {
@@ -689,9 +697,9 @@
           "notRun": 1
         },
         "evidence": [
-          "ev-017",
-          "ev-018",
-          "ev-019"
+          "ev-019",
+          "ev-020",
+          "ev-021"
         ]
       },
       {
@@ -699,7 +707,7 @@
         "name": "Agent instructions are accurate",
         "why": "Agents follow AGENTS.md, rules and skills literally, so a stale command costs more than a missing one. No outcome study yet measures how much these files help.",
         "sources": [],
-        "result": "4 of 7 instruction items check out, 2 wrong, 1 wrong outside the agent files, listed",
+        "result": "4 of 7 instruction items check out, 3 wrong",
         "ok": false,
         "counts": {
           "passed": 4,
@@ -709,8 +717,8 @@
         },
         "evidence": [
           "ev-003",
-          "ev-020",
-          "ev-021"
+          "ev-022",
+          "ev-023"
         ]
       },
       {
@@ -1027,7 +1035,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 125,
+        "durationMs": 163,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && node --version && npm --version'\\'''",
         "supersededBy": null
       },
@@ -1039,7 +1047,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 434,
+        "durationMs": 433,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci'\\'''",
         "supersededBy": null
       },
@@ -1051,7 +1059,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 207,
+        "durationMs": 202,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1063,7 +1071,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 214,
+        "durationMs": 194,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/shared && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1075,7 +1083,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 203,
+        "durationMs": 205,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/worker && npm run lint)'\\'''",
         "supersededBy": null
       },
@@ -1087,7 +1095,7 @@
         "where": "ran in a clean container",
         "result": "fail",
         "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed)",
-        "durationMs": 266,
+        "durationMs": 256,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
         "supersededBy": "ev-014"
       },
@@ -1099,7 +1107,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (3 of 3 tests)",
-        "durationMs": 256,
+        "durationMs": 281,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/shared && npm run test)'\\'''",
         "supersededBy": null
       },
@@ -1111,7 +1119,7 @@
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "test passed (2 of 2 tests)",
-        "durationMs": 249,
+        "durationMs": 283,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/worker && npm run test)'\\'''",
         "supersededBy": null
       },
@@ -1123,7 +1131,7 @@
         "where": "ran in a clean container",
         "result": "fail",
         "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-        "durationMs": 284,
+        "durationMs": 250,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
         "supersededBy": "ev-015"
       },
@@ -1135,14 +1143,14 @@
         "where": "ran in a clean container",
         "result": "fail",
         "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-        "durationMs": 263,
+        "durationMs": 265,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
         "supersededBy": null
       },
       {
         "id": "ev-016",
         "check": "bootstrap.cold_replay",
-        "component": null,
+        "component": "api",
         "ran": "frozen install reproduced the lockfile",
         "where": "ran in a clean container",
         "result": "pass",
@@ -1153,6 +1161,30 @@
       },
       {
         "id": "ev-017",
+        "check": "bootstrap.cold_replay",
+        "component": "shared",
+        "ran": "frozen install reproduced the lockfile",
+        "where": "ran in a clean container",
+        "result": "pass",
+        "summary": "frozen install reproduced the lockfile",
+        "durationMs": null,
+        "repro": null,
+        "supersededBy": null
+      },
+      {
+        "id": "ev-018",
+        "check": "bootstrap.cold_replay",
+        "component": "worker",
+        "ran": "frozen install reproduced the lockfile",
+        "where": "ran in a clean container",
+        "result": "pass",
+        "summary": "frozen install reproduced the lockfile",
+        "durationMs": null,
+        "repro": null,
+        "supersededBy": null
+      },
+      {
+        "id": "ev-019",
         "check": "verify.behavioral_oracle",
         "component": "api",
         "ran": "tests must pass before faults can be planted",
@@ -1164,7 +1196,7 @@
         "supersededBy": null
       },
       {
-        "id": "ev-018",
+        "id": "ev-020",
         "check": "verify.behavioral_oracle",
         "component": "shared",
         "ran": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing",
@@ -1176,7 +1208,7 @@
         "supersededBy": null
       },
       {
-        "id": "ev-019",
+        "id": "ev-021",
         "check": "verify.behavioral_oracle",
         "component": "worker",
         "ran": "caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10",
@@ -1188,26 +1220,26 @@
         "supersededBy": null
       },
       {
-        "id": "ev-020",
+        "id": "ev-022",
         "check": "context.instructions_verified",
         "component": null,
         "ran": "npm run lint -w api",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": ".cursor/rules/style.mdc:6 `npm run lint -w api` replays",
-        "durationMs": 216,
+        "durationMs": 201,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && npm run lint -w api'\\'''",
         "supersededBy": null
       },
       {
-        "id": "ev-021",
+        "id": "ev-023",
         "check": "context.instructions_verified",
         "component": null,
         "ran": "npm run test -w shared",
         "where": "ran in a clean container",
         "result": "pass",
         "summary": "AGENTS.md:6 `npm run test -w shared` replays",
-        "durationMs": 270,
+        "durationMs": 267,
         "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && npm run test -w shared'\\'''",
         "supersededBy": null
       }
@@ -1239,7 +1271,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "9f7e4a2c6c58"
+        "value": "6929321bf242"
       },
       {
         "label": "Planted faults",
@@ -1286,7 +1318,7 @@
       "result": "Level 1",
       "ran": "`node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/shared` (pass) and `npm run test` in `packages/shared` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
-      "happened": "Held at Level 1 by agent instructions are accurate: not met (2 agent instruction commands are wrong)",
+      "happened": "Held at Level 1 by agent instructions are accurate: not met (3 of 7 instruction items are wrong)",
       "rule": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets."
     },
     {
@@ -1295,7 +1327,7 @@
       "result": "Level 1",
       "ran": "`node --version && npm --version` (pass), `npm ci` (pass), `npm run lint` in `packages/worker` (pass) and `npm run test` in `packages/worker` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
-      "happened": "Held at Level 1 by tests catch planted faults: not met (caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10) and agent instructions are accurate: not met (2 agent instruction commands are wrong)",
+      "happened": "Held at Level 1 by tests catch planted faults: not met (caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10) and agent instructions are accurate: not met (3 of 7 instruction items are wrong)",
       "rule": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets."
     },
     {
@@ -1314,7 +1346,8 @@
       "ran": "`npm ci` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "install passed",
-      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1323,7 +1356,8 @@
       "ran": "`npm ci` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "no build step; follows the install",
-      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1332,7 +1366,8 @@
       "ran": "`npm run test` in `packages/api` (fail)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Not met means it ran and failed, or the repo lacks what it needs. Tests run with the container's network switched off, so a test that needs the internet fails."
+      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Not met means it ran and failed, or the repo lacks what it needs. Tests run with the container's network switched off, so a test that needs the internet fails.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1341,7 +1376,8 @@
       "ran": "`npm run lint` in `packages/api` (pass) and `npm run test` in `packages/api` (fail)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Not met means it ran and failed, or the repo lacks what it needs. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone."
+      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Not met means it ran and failed, or the repo lacks what it needs. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "condition",
@@ -1350,7 +1386,8 @@
       "ran": "tests must pass before faults can be planted",
       "where": "not run",
       "happened": "tests must pass before faults can be planted",
-      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not proven means it didn't run, or ran below the strength the check requires."
+      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not proven means it didn't run, or ran below the strength the check requires.",
+      "cite": "AR-01@0.5 Q3"
     },
     {
       "kind": "condition",
@@ -1358,8 +1395,9 @@
       "result": "not met",
       "ran": ".cursor/skills/release-notes/SKILL.md:8 `npm run changelog`: no \"changelog\" script in package.json, `npm run lint -w api` (pass) and `npm run test -w shared` (pass)",
       "where": "read from the audited commit's files, nothing ran and in a clean docker container (node:22-bookworm)",
-      "happened": "2 agent instruction commands are wrong",
-      "rule": "Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Not met means it ran and failed, or the repo lacks what it needs."
+      "happened": "3 of 7 instruction items are wrong",
+      "rule": "Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Not met means it ran and failed, or the repo lacks what it needs.",
+      "cite": "AR-01@0.5 Q4"
     },
     {
       "kind": "condition",
@@ -1368,7 +1406,8 @@
       "ran": "nothing ran for it",
       "where": "read from the audited commit's files, nothing ran",
       "happened": "no blocking safety findings from 12 secret patterns over 34 files",
-      "rule": "Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q5"
     },
     {
       "kind": "condition",
@@ -1377,16 +1416,18 @@
       "ran": "nothing ran for it",
       "where": "read from the audited commit's files, nothing ran",
       "happened": "pinned in .nvmrc",
-      "rule": "Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
-      "subject": "repo: a frozen install reproduces the lockfile",
+      "subject": "api: a frozen install reproduces the lockfile",
       "result": "met",
       "ran": "frozen install reproduced the lockfile",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "frozen install reproduced the lockfile",
-      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "condition",
@@ -1395,7 +1436,8 @@
       "ran": "`npm ci` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "install passed",
-      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1404,7 +1446,8 @@
       "ran": "`npm ci` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "no build step; follows the install",
-      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1413,7 +1456,8 @@
       "ran": "`npm run test` in `packages/shared` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "test passed (3 of 3 tests)",
-      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails."
+      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1422,7 +1466,8 @@
       "ran": "`npm run lint` in `packages/shared` (pass) and `npm run test` in `packages/shared` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "2 commands pass",
-      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone."
+      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "condition",
@@ -1431,7 +1476,18 @@
       "ran": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "caught 5 of 5 planted faults (100%): strong, at least 57% with 97.5% confidence (tried: negate_condition, drop_throw_or_return, boundary_flip, change_constant); a comment added to packages/shared/src/money.js left the tests passing",
-      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails."
+      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails.",
+      "cite": "AR-01@0.5 Q3"
+    },
+    {
+      "kind": "condition",
+      "subject": "shared: a frozen install reproduces the lockfile",
+      "result": "met",
+      "ran": "frozen install reproduced the lockfile",
+      "where": "in a clean docker container (node:22-bookworm)",
+      "happened": "frozen install reproduced the lockfile",
+      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "condition",
@@ -1440,7 +1496,8 @@
       "ran": "`npm ci` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "install passed",
-      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 1 needs it: installs in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1449,7 +1506,8 @@
       "ran": "`npm ci` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "no build step; follows the install",
-      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed."
+      "rule": "Level 1 needs it: builds in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1458,7 +1516,8 @@
       "ran": "`npm run test` in `packages/worker` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "test passed (2 of 2 tests)",
-      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails."
+      "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. Tests run with the container's network switched off, so a test that needs the internet fails.",
+      "cite": "AR-01@0.5 Q1"
     },
     {
       "kind": "condition",
@@ -1467,7 +1526,8 @@
       "ran": "`npm run lint` in `packages/worker` (pass) and `npm run test` in `packages/worker` (pass)",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "2 commands pass",
-      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone."
+      "rule": "Level 2 needs it: build, lint, type-check and test commands pass (Build, lint, type-check and test commands pass). Met means it ran at the strength the check requires and passed. A type-check that passes counts only once it fails on a known type error the audit adds, in a throwaway copy, to the most recently changed TypeScript or Python file the tests import, and passes again once the line is removed; a component whose tests import neither counts on the exit code alone.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "condition",
@@ -1476,7 +1536,18 @@
       "ran": "caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10",
       "where": "in a clean docker container (node:22-bookworm)",
       "happened": "caught 0 of 5 planted faults (0%): weak, at most 35% with 95% confidence; a comment added to packages/worker/src/retry.js left the tests passing; missed: boundary_flip at packages/worker/src/retry.js:9, boundary_flip at packages/worker/src/retry.js:2, change_constant at packages/worker/src/retry.js:5, boundary_flip at packages/worker/src/retry.js:12, swap_return at packages/worker/src/retry.js:10",
-      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not met means it ran and failed, or the repo lacks what it needs. Tests run with the container's network switched off, so a test that needs the internet fails."
+      "rule": "Level 2 needs it: tests catch planted faults (Tests catch planted faults). Not met means it ran and failed, or the repo lacks what it needs. Tests run with the container's network switched off, so a test that needs the internet fails.",
+      "cite": "AR-01@0.5 Q3"
+    },
+    {
+      "kind": "condition",
+      "subject": "worker: a frozen install reproduces the lockfile",
+      "result": "met",
+      "ran": "frozen install reproduced the lockfile",
+      "where": "in a clean docker container (node:22-bookworm)",
+      "happened": "frozen install reproduced the lockfile",
+      "rule": "Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed.",
+      "cite": "AR-01@0.5 Q2"
     },
     {
       "kind": "instruction",

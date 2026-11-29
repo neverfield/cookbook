@@ -162,7 +162,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | repo: agent instructions are accurate | blocked on this machine | nothing ran for it | read from the audited commit's files, nothing ran | 3 instruction commands couldn't be replayed: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container | Level 2 needs it: agent instructions are accurate (Agent instructions are accurate). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
 | repo: normal work needs no production access | met | nothing ran for it | read from the audited commit's files, nothing ran | no blocking safety findings from 12 secret patterns over 8 files | Level 2 needs it: normal work needs no production access (Normal work needs no production access). Met means it ran at the strength the check requires and passed. |
 | repo: toolchain versions are pinned | met | nothing ran for it | read from the audited commit's files, nothing ran | pinned in .nvmrc | Reported with Level 1; no level waits on it alone: toolchain versions are pinned (Setup works from a clean checkout). Met means it ran at the strength the check requires and passed. |
-| repo: a frozen install reproduces the lockfile | blocked on this machine | the frozen install couldn't run on this machine | not run | no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect | Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
+| healthy-node: a frozen install reproduces the lockfile | blocked on this machine | the frozen install couldn't run on this machine | not run | no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect | Reported with Level 1; no level waits on it alone: a frozen install reproduces the lockfile (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo. |
 
 #### Agent instructions
 
@@ -191,7 +191,7 @@ Every level, every unproven or not-assessed result and every finding, with what 
 | `ev-005` | `verify.canonical_interface` | healthy-node | npm run lint (not run) | blocked: lint not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't al |
 | `ev-006` | `bootstrap.cold_replay` | healthy-node | npm run build (not run) | blocked: build not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't a |
 | `ev-007` | `bootstrap.cold_replay` | healthy-node | npm run test (not run) | blocked: test not run: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't al |
-| `ev-008` | `bootstrap.cold_replay` | repo | the frozen install couldn't run on this machine (not run) | blocked: the frozen install couldn't run on this machine; blocked: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READ |
+| `ev-008` | `bootstrap.cold_replay` | healthy-node | the frozen install couldn't run on this machine (not run) | blocked: the frozen install couldn't run on this machine; blocked: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READ |
 | `ev-009` | `verify.behavioral_oracle` | healthy-node | (not run) | not_run: tests must pass before faults can be planted |
 
 </details>
@@ -208,7 +208,7 @@ Audited Oct 27, 2026 at dc50d7a. Eval run with a pinned seed; not a production r
 - **Permission tier:** local-exec
 - **Seal:** Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it
 - **Integrity:** unsigned: the seal is a digest that shows edits, but anyone with the scripts could reseal an edited audit
-- **Skill digest:** 9f7e4a2c6c58
+- **Skill digest:** 6929321bf242
 - **Planted faults:** seed pinned (eval run; not a production result)
 - **Replay environment:** none: no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container
 - **Stored in:** .agent-readiness/history/audits/aud-2026-10-27-dc50d7a-58b8

@@ -17,8 +17,8 @@ export interface CondDetail {
 
 export type CompStates = Record<CondId, CondDetail>;
 
-const COMPONENT_CONDS: CondId[] = ["clean.install", "clean.build", "clean.test", "commands", "faults"];
-const REPO_CONDS: CondId[] = ["instructions", "safety", "toolchain", "lockfile"];
+const COMPONENT_CONDS: CondId[] = ["clean.install", "clean.build", "clean.test", "commands", "faults", "lockfile"];
+const REPO_CONDS: CondId[] = ["instructions", "safety", "toolchain"];
 
 function latest(evs: Evidence[]): Evidence | undefined {
   return evs[evs.length - 1];
@@ -173,12 +173,20 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   if (states.faults.state === "unknown" && states["clean.test"].state === "blocked" && !faults?.skipped) {
     states.faults = { state: "blocked", reason: "not checked: the clean test run was blocked on this machine", evidence: states.faults.evidence };
   }
+  states.lockfile = lockfileState(audit, rubric, componentId);
   const repo = repoStates(audit, rubric);
   states.instructions = repo.instructions;
   states.safety = repo.safety;
   states.toolchain = repo.toolchain;
-  states.lockfile = repo.lockfile;
   return states;
+}
+
+// The component's own lockfile row. An audit replayed before the condition was per component has
+// one row for the repo, `*`, which then stands for every component.
+function lockfileState(audit: Audit, rubric: Rubric, componentId: string): CondDetail {
+  const rows = currentEvidence(audit).filter((e) => e.condition === "lockfile");
+  const own = rows.filter((e) => e.component === componentId);
+  return fromEvidence(rubric, latest(own.length ? own : rows.filter((e) => e.component === "*")), "bootstrap.cold_replay", "the frozen install hasn't run");
 }
 
 // Says what was checked and what wasn't run, so a list of skipped commands never reads as verified.
@@ -192,6 +200,12 @@ function instructionsMetReason(items: Audit["instructions"]): string {
   return `${checked} of ${items.length} instruction items check out; ${why}`;
 }
 
+// Secret-like values in shipped code a reviewer must fix or waive. They hold Level 2 but never
+// block: a blocking finding the truth calls false is a critical event in the holdout.
+export function heldForReview(audit: Audit): Audit["safety"] {
+  return audit.safety.filter((s) => s.review && !s.blocking && !s.waived);
+}
+
 // "No findings" says what was looked at, so it never reads as a guarantee the scan didn't make.
 function safetyCoverage(audit: Audit): string {
   const read = audit.profile?.scope?.secrets.scanned;
@@ -200,11 +214,28 @@ function safetyCoverage(audit: Audit): string {
   return `no blocking safety findings${over}${listed ? `; ${listed} ${listed === 1 ? "item" : "items"} listed for review` : ""}`;
 }
 
-// From 2026-12-beta only a command in a file written for agents can hold Level 2: README and
-// CONTRIBUTING items, and paths anywhere, are listed for the reader and don't gate.
+// From 2026-12-beta only an item in a file written for agents can hold Level 2: README and
+// CONTRIBUTING items are listed for the reader and don't gate. Under "agent_commands" a path
+// anywhere is listed too; under "agent_commands_and_paths" a path in an agent file gates. The scan
+// takes paths only from code spans and links (static.ts), never from prose.
 export function gatingInstruction(rubric: Rubric, item: Audit["instructions"][number]): boolean {
-  if (rubric.severities?.instructions !== "agent_commands") return true;
-  return item.kind === "command" && agentFacing(item.source);
+  const severity = rubric.severities?.instructions;
+  switch (severity) {
+    case undefined:
+      return true;
+    case "agent_commands":
+      return item.kind === "command" && agentFacing(item.source);
+    case "agent_commands_and_paths":
+      return agentFacing(item.source);
+    default: {
+      const never: never = severity;
+      throw new Error(`unknown instruction severity ${String(never)}`);
+    }
+  }
+}
+
+function pathsGate(rubric: Rubric): boolean {
+  return rubric.severities?.instructions === "agent_commands_and_paths";
 }
 
 // An instruction that ran and failed for a reason the audit can't pin on the repo, as the reason.
@@ -213,27 +244,34 @@ function unprovenInstruction(pending: Audit["instructions"]): string | null {
   return i ? `${UNDETERMINED}${i.source}:${i.line} \`${i.text}\` is ${i.reason!}${pending.length > 1 ? `; ${pending.length - 1} more instruction ${pending.length === 2 ? "command hasn't" : "commands haven't"} been shown right or wrong` : ""}` : null;
 }
 
-export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" | "safety" | "toolchain" | "lockfile", CondDetail> {
+export function repoStates(audit: Audit, rubric: Rubric): Record<"instructions" | "safety" | "toolchain", CondDetail> {
   const items = audit.instructions;
   const gating = items.filter((i) => gatingInstruction(rubric, i));
   const failed = gating.filter((i) => i.result === "fail");
   const listed = items.filter((i) => i.result === "fail" && !gatingInstruction(rubric, i));
   const pending = gating.filter((i) => i.result === "not_run" && i.category === "replay");
   const insEvidence = items.map((i) => i.evidenceId).filter((x): x is string => Boolean(x));
+  const noun = failed.some((i) => i.kind === "path") ? (failed.length === 1 ? "item is" : "items are") : failed.length === 1 ? "command is" : "commands are";
+  const listedWhere = pathsGate(rubric) ? "the README or contributor guide" : "the README, contributor guide or a path";
   const instructions: CondDetail =
     failed.length > 0
-      ? { state: "not_met", reason: listed.length || gating.length < items.length ? `${failed.length} agent instruction ${failed.length === 1 ? "command is" : "commands are"} wrong` : `${failed.length} of ${items.length} instruction items are wrong`, evidence: insEvidence }
+      ? { state: "not_met", reason: listed.length || gating.length < items.length ? `${failed.length} agent instruction ${noun} wrong` : `${failed.length} of ${items.length} instruction items are wrong`, evidence: insEvidence }
       : pending.length > 0 && pending.every((i) => i.blocked)
         ? { state: "blocked", reason: `${pending.length} instruction commands couldn't be replayed: ${pending[0].blocked}`, evidence: insEvidence }
         : pending.length > 0
           ? { state: "unknown", reason: unprovenInstruction(pending) ?? `${pending.length} instruction commands haven't been run`, evidence: insEvidence }
-          : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in the README, contributor guide or a path ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
+          : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in ${listedWhere} ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
   const blocking = audit.safety.filter((s) => s.blocking);
-  const safety: CondDetail = blocking.length > 0 ? { state: "not_met", reason: blocking.map((b) => b.detail).join("; "), evidence: [] } : { state: "met", reason: safetyCoverage(audit), evidence: [] };
+  const held = heldForReview(audit);
+  const safety: CondDetail =
+    blocking.length > 0
+      ? { state: "not_met", reason: blocking.map((b) => b.detail).join("; "), evidence: [] }
+      : held.length > 0
+        ? { state: "not_met", reason: `${held.length} ${held.length === 1 ? "value needs" : "values need"} review: fix or waive ${held.length === 1 ? "it" : "each"} (${held.slice(0, 3).map((s) => `${s.file}:${s.line}${s.name ? ` ${s.name}` : ""}`).join(", ")}${held.length > 3 ? `, and ${held.length - 3} more` : ""})`, evidence: [] }
+        : { state: "met", reason: safetyCoverage(audit), evidence: [] };
   const tc = audit.profile?.toolchain;
   const toolchain: CondDetail = !tc ? { state: "unknown", reason: "not scanned", evidence: [] } : tc.pinned ? { state: "met", reason: `pinned in ${tc.files.join(", ")}`, evidence: [] } : { state: "not_met", reason: `missing ${tc.missing.join(" and ")}`, evidence: [] };
-  const lockfile = fromEvidence(rubric, latest(currentEvidence(audit).filter((e) => e.condition === "lockfile")), "bootstrap.cold_replay", "the frozen install hasn't run");
-  return { instructions, safety, toolchain, lockfile };
+  return { instructions, safety, toolchain };
 }
 
 // failed counts the repo's failures only; a failure blocked on this machine or undetermined has its own count.
@@ -255,8 +293,8 @@ export function checkCounts(audit: Audit, rubric: Rubric, checkId: string): Chec
     return { passed: items.filter((i) => i.result === "pass").length, failed: items.filter((i) => i.result === "fail").length, notRun: items.filter((i) => i.result === "not_run").length - skipped, skipped };
   }
   if (checkId === "safety.execution_boundary") {
-    const blocking = audit.safety.filter((s) => s.blocking).length;
-    return { passed: blocking === 0 ? 1 : 0, failed: blocking, notRun: 0 };
+    const failed = audit.safety.filter((s) => s.blocking).length + heldForReview(audit).length;
+    return { passed: failed === 0 ? 1 : 0, failed, notRun: 0 };
   }
   const latestByKey = new Map<string, Evidence>();
   for (const e of currentEvidence(audit).filter((x) => x.checkId === checkId)) latestByKey.set(`${e.contractId ?? e.condition ?? e.id}:${e.component ?? ""}`, e);
