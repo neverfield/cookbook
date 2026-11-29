@@ -5,7 +5,7 @@ import { provingPlace } from "./rubric.ts";
 import { agentFacing } from "./profile.ts";
 import { SECRET_PATTERN_COUNT } from "./secrets.ts";
 import type { Audit, CondId, CondState, Evidence, Ground } from "./types.ts";
-import { UNDETERMINED, belowProof, blockedBy, countVerdicts, judge } from "./verdict.ts";
+import { UNDETERMINED, belowProof, blockedBy, countVerdicts, judge, verdictOf } from "./verdict.ts";
 
 export { UNDETERMINED, blockedBy, hostToolMissing } from "./verdict.ts";
 
@@ -165,7 +165,7 @@ function cutPart(audit: Audit, ev: Evidence): CondDetail {
 // How one test command passed. A pass only with the network on fails the condition only when one
 // more run with it cut failed again: one flaky failure with the network cut never blames the repo,
 // and a fetch from a package registry is the install's gap, not the tests'.
-function offlinePart(audit: Audit, evs: Evidence[], cmd: Audit["contract"][number]): CondDetail {
+function offlinePart(audit: Audit, rubric: Rubric, evs: Evidence[], cmd: Audit["contract"][number]): CondDetail {
   const ev = commandEvidence(evs, cmd.id, true)!;
   if (ev.network !== "on") return cutPart(audit, ev);
   const rows = audit.evidence.filter((e) => e.contractId === cmd.id && replayed(e));
@@ -177,20 +177,27 @@ function offlinePart(audit: Audit, evs: Evidence[], cmd: Audit["contract"][numbe
   const from = first?.diagnosis?.fetchFrom;
   if (from) return { state: "unknown", reason: `${UNDETERMINED}the test run fetched a dependency or plugin from ${from} with the network cut, which is a gap in the install rather than tests that need the network; an install that fetches everything the tests use would settle it`, evidence: ids(first, ev) };
   const conf = latest(audit.evidence.filter((e) => e.condition === "clean.offline" && e.component === cmd.component && e.command === cmd.command && e.cwd === cmd.cwd));
-  if (conf?.result === "fail") {
-    return { state: "not_met", reason: "the tests pass only with the network on: they failed with it cut, passed with it on, and failed again with it cut", evidence: ids(first, ev, conf), grounds: [{ kind: "experiment", changed: "network", control: ev.id, evidence: ids(first, ev, conf) }] };
+  const cv = conf ? verdictOf(conf, rubric) : null;
+  if (conf && cv === "repo_fault") {
+    const runs = [
+      { network: "cut" as const, result: "fail" as const, ...(first?.diagnosis ? { cause: first.diagnosis.cause } : {}) },
+      { network: "on" as const, result: "pass" as const },
+      { network: "cut" as const, result: "fail" as const, ...(conf.diagnosis ? { cause: conf.diagnosis.cause } : {}) },
+    ];
+    return { state: "not_met", reason: "the tests pass only with the network on: they failed with it cut, passed with it on, and failed again with it cut", evidence: ids(first, ev, conf), grounds: [{ kind: "experiment", changed: "network", control: ev.id, runs, evidence: ids(first, ev, conf) }] };
   }
+  if (conf && cv === "blocked") return { state: "blocked", reason: `the second run with the network cut was blocked on this machine (${blockedBy(conf)}), so whether the tests need the network is unproven here`, evidence: ids(first, ev, conf) };
   if (conf?.result === "pass") return { state: "unknown", reason: `${UNDETERMINED}the tests failed once with the network cut and passed on a second run with it cut, so that failure was flaky rather than a need for the network`, evidence: ids(first, ev, conf) };
   return { state: "unknown", reason: `${UNDETERMINED}the tests passed with the network on after failing with it cut, and the second run with it cut that would settle whether they need it didn't run`, evidence: ids(first, ev) };
 }
 
 // From 2026-12-beta, Level 2 needs the tests to pass with the network cut. Until the clean test run
 // is met there is nothing to read.
-function offlineState(audit: Audit, evs: Evidence[], componentId: string, clean: CondDetail): CondDetail {
+function offlineState(audit: Audit, rubric: Rubric, evs: Evidence[], componentId: string, clean: CondDetail): CondDetail {
   if (clean.state === "blocked") return { state: "blocked", reason: "not checked: the clean test run was blocked on this machine", evidence: clean.evidence };
   if (clean.state !== "met") return { state: "unknown", reason: "not checked: the tests haven't passed in a clean environment", evidence: clean.evidence };
   const tests = commandsFor(audit.contract, componentId, "test");
-  return allPass(tests.map((c) => offlinePart(audit, evs, c)), `${tests.length} test commands pass with the network cut`);
+  return allPass(tests.map((c) => offlinePart(audit, rubric, evs, c)), `${tests.length} test commands pass with the network cut`);
 }
 
 export function componentStates(audit: Audit, rubric: Rubric, componentId: string): CompStates {
@@ -214,7 +221,7 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   } else {
     states["clean.test"] = allPass(tests.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, true), "bootstrap.cold_replay", "the clean test run hasn't run", componentId)), `${tests.length} test commands pass`);
   }
-  states["clean.offline"] = offlineState(audit, evs, componentId, states["clean.test"]);
+  states["clean.offline"] = offlineState(audit, rubric, evs, componentId, states["clean.test"]);
   const cmdKinds = ["build", "lint", "typecheck", "test"] as const;
   const discovered = cmdKinds.flatMap((k) => commandsFor(contract, componentId, k));
   if (!discovered.some((c) => c.kind === "test")) {

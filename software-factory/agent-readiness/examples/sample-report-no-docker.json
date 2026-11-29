@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "d530fd913f492d9971d10fa2c7b4db45e663c136284c148fb9fcd599be84c822",
+    "scriptsDigest": "6d9f6c6a855ad7ed036027089e429c3f43ebcebab595efb83b3e71d3107a5576",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -635,7 +635,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "d530fd913f49"
+        "value": "6d9f6c6a855a"
       },
       {
         "label": "Planted faults",

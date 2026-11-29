@@ -51,7 +51,7 @@ describe("offline tests at Level 2 (2026-12-beta, option 5A)", () => {
     assert.equal(s.state, "not_met");
     assert.equal(s.reason, "the tests pass only with the network on: they failed with it cut, passed with it on, and failed again with it cut");
     assert.deepEqual(s.evidence, ["ev-002", "ev-013", "ev-090"]);
-    assert.deepEqual(s.state === "not_met" && s.grounds, [{ kind: "experiment", changed: "network", control: "ev-013", evidence: ["ev-002", "ev-013", "ev-090"] }]);
+    assert.deepEqual(s.state === "not_met" && s.grounds, [{ kind: "experiment", changed: "network", control: "ev-013", runs: [{ network: "cut", result: "fail", cause: "network" }, { network: "on", result: "pass" }, { network: "cut", result: "fail" }], evidence: ["ev-002", "ev-013", "ev-090"] }]);
     assert.equal(states(audit)["clean.test"].state, "met", "Level 1 still holds with the network on");
     assert.deepEqual(level(audit), { level: 1, couldBe: null, missing: ["clean.offline"], unknown: [] });
     const r = reportFor(audit);
@@ -73,6 +73,18 @@ describe("offline tests at Level 2 (2026-12-beta, option 5A)", () => {
       assert.match(s.reason, why);
       assert.deepEqual(level(audit), { level: 1, couldBe: 2, missing: [], unknown: ["clean.offline"] });
     }
+  });
+
+  test("a second run with the network cut that this machine blocked reads blocked, never not met", () => {
+    const audit = onlyOnline({ online: ["pass"], confirm: "fail" });
+    const conf = audit.evidence.find((e) => e.id === "ev-090")!;
+    conf.blocked = "the test ran out of memory on this machine";
+    delete conf.attribution;
+    const s = states(audit)["clean.offline"];
+    assert.equal(s.state, "blocked");
+    assert.equal(s.reason, "the second run with the network cut was blocked on this machine (the test ran out of memory on this machine), so whether the tests need the network is unproven here");
+    assert.deepEqual(s.evidence, ["ev-002", "ev-013", "ev-090"]);
+    assert.deepEqual(level(audit), { level: 1, couldBe: 2, missing: [], unknown: ["clean.offline"] });
   });
 
   test("a test run that fetched a dependency from a package registry is an install gap, undetermined, not tests that need the network", () => {
@@ -150,6 +162,16 @@ describe("the replay's second run with the network cut", () => {
     const confirm = r.audit.evidence.find((e) => e.condition === "clean.offline")!;
     assert.deepEqual([confirm.contractId, confirm.kind, confirm.supersededBy], [undefined, undefined, undefined], "it never stands in for the command's own result");
     assert.match(confirm.summary, /^test failed again with the network cut \(.*\), after passing with it on$/);
+  });
+
+  test("a second run with the network cut that this machine blocked is recorded blocked, with no repo verdict", async () => {
+    const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    const cmd = audit.contract.find((c) => c.kind === "test")!;
+    const ex = { where: "container", strength: "clean_replay", image: "golang:1.27" } as Executor;
+    const outcome = { exitCode: 137, timedOut: false, durationMs: 1, output: "Killed" };
+    const row = confirmationEvidence(audit, ex, { cmd, status: "fail", outcome, diagnosis: { cause: "network", detail: "a test tried to reach the network" }, note: "", confirmation: { cmd, status: "fail", outcome, diagnosis: { cause: "resource", detail: "the test ran out of memory", limit: "memory" }, note: "", blocked: "the test ran out of memory on this machine" } }, [])!;
+    assert.deepEqual([row.result, row.blocked, row.attribution], ["fail", "the test ran out of memory on this machine", undefined]);
+    assert.match(row.summary, /^test's second run with the network cut was blocked on this machine \(the test ran out of memory on this machine\)$/);
   });
 
   test("a second pass with the network cut is a flaky failure", async () => {

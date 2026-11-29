@@ -755,10 +755,19 @@ export function confirmationEvidence(audit: Audit, ex: Executor, r: PhaseResult,
   const c = r.confirmation;
   if (!c?.outcome) return null;
   const redacted = redact(c.outcome.output, registryValues);
-  const failed = c.status === "fail";
+  // A run this machine blocked (out of memory, a full disk, a daemon error, a missing tool) decides
+  // nothing about the repo, so only an unblocked failure is the experiment's second failure.
+  const failed = c.status === "fail" && !c.blocked;
   const summary = failed
     ? `test failed again with the network cut (${c.diagnosis?.detail ?? "non-zero exit"}), after passing with it on`
-    : "test passed with the network cut on a second run, so its first failure with the network cut was flaky";
+    : c.status === "pass"
+      ? "test passed with the network cut on a second run, so its first failure with the network cut was flaky"
+      : `test's second run with the network cut was blocked on this machine (${c.blocked ?? c.note ?? "not run"})`;
+  const runs = [
+    { network: "cut" as const, result: "fail" as const, ...(r.diagnosis ? { cause: r.diagnosis.cause } : {}) },
+    { network: "on" as const, result: "pass" as const },
+    { network: "cut" as const, result: "fail" as const, ...(c.diagnosis ? { cause: c.diagnosis.cause } : {}) },
+  ];
   return addEvidence(audit, {
     checkId: KIND_CHECK.test.check,
     condition: "clean.offline",
@@ -776,7 +785,8 @@ export function confirmationEvidence(audit: Audit, ex: Executor, r: PhaseResult,
     outputDigest: sha256(redacted),
     summary,
     diagnosis: c.diagnosis ?? undefined,
-    ...(failed ? { attribution: { verdict: "repo" as const, basis: "experiment" as const, changed: "network" as const, detail: OFFLINE_CONFIRMED } } : {}),
+    ...(c.blocked ? { blocked: c.blocked } : {}),
+    ...(failed ? { attribution: { verdict: "repo" as const, basis: "experiment" as const, changed: "network" as const, detail: OFFLINE_CONFIRMED, grounds: [{ kind: "experiment" as const, changed: "network" as const, control: "the run with the network on passed", runs }] } } : {}),
   });
 }
 
