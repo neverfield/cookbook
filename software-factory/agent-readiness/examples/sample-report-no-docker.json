@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2026-12-beta",
     "tier": "local-exec",
-    "scriptsDigest": "4dd617c2e86cbdcf68f388192b778112e4634bb0e03cca05d29d591a80fc1573",
+    "scriptsDigest": "6d9f6c6a855ad7ed036027089e429c3f43ebcebab595efb83b3e71d3107a5576",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -438,7 +438,7 @@
     ],
     "levelRules": {
       "level1": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment",
-      "level2": "Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access",
+      "level2": "Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access",
       "scenarios": [],
       "levels3and4": "Levels 3 and 4 are measured against the team's targets, which aren't recorded in this roadmap (`readiness roadmap targets` records them); agent PRs are the ones the outcomes step's filter matches (`readiness outcomes`)"
     },
@@ -635,7 +635,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "4dd617c2e86c"
+        "value": "6d9f6c6a855a"
       },
       {
         "label": "Planted faults",
@@ -670,7 +670,7 @@
       "ran": "`node --version && npm --version` (blocked), `npm ci` (blocked), `npm run build` (blocked), `npm run lint` (blocked) and `npm run test` (blocked)",
       "where": "not run",
       "happened": "Held unproven by installs in a clean environment: blocked on this machine (no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect), builds in a clean environment: blocked on this machine (no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect) and passes every test in a clean environment: blocked on this machine (no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect)",
-      "rule": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine."
+      "rule": "Level 1 needs: installs in a clean environment, builds in a clean environment and passes every test in a clean environment. Level 2 needs: tests pass with the network cut, build, lint, type-check and test commands pass, tests catch planted faults, agent instructions are accurate and normal work needs no production access. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets. Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine."
     },
     {
       "kind": "condition",
@@ -701,6 +701,16 @@
       "happened": "no container runtime: this audit was run with container runtimes turned off (--runtime none or SA_READINESS_RUNTIME=none), and host mode wasn't allowed (--allow-host), so no repo command ran outside a container, a limit of the audit's environment rather than a repo defect",
       "rule": "Level 1 needs it: passes every test in a clean environment (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
       "cite": "AR-01@0.5 Q1"
+    },
+    {
+      "kind": "condition",
+      "subject": "healthy-node: tests pass with the network cut",
+      "result": "blocked on this machine",
+      "ran": "`npm run test` (blocked)",
+      "where": "not run",
+      "happened": "not checked: the clean test run was blocked on this machine",
+      "rule": "Level 2 needs it: tests pass with the network cut (Setup works from a clean checkout). Blocked means a limit of this machine kept it from running; that never counts against the repo.",
+      "cite": "AR-01@0.5 Q3"
     },
     {
       "kind": "condition",

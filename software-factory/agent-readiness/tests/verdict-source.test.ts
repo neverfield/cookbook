@@ -17,11 +17,11 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
     allowed: {
       "lib/verdict.ts": { count: 1, why: "the verdict itself" },
       "lib/attribute.ts": { count: 1, why: "only a failed step is attributed" },
-      "lib/replay.ts": { count: 12, why: "the runner deciding which experiments a failed step gets, and the row's own summary, before any verdict" },
-      "lib/score.ts": { count: 6, why: "instruction items, whose result is their verdict; a repo-wide row's failing files; the evidence a ground cites" },
+      "lib/replay.ts": { count: 13, why: "the runner deciding which experiments a failed step gets, and the row's own summary, before any verdict; an offline confirmation run that failed again and wasn't blocked, the only one that gets the experiment's attribution" },
+      "lib/score.ts": { count: 8, why: "instruction items, whose result is their verdict; a repo-wide row's failing files; the evidence a ground cites; the offline experiment's first run with the network cut and a failed rerun with it on, which make it flaky (the confirmation run is read through verdictOf)" },
       "readiness.ts": { count: 4, why: "instruction items, whose result is their verdict" },
       "lib/model.ts": { count: 4, why: "instruction items; the evidence log's summary text; a superseded failure for the confidence cap" },
-      "lib/roadmap.ts": { count: 2, why: "instruction items" },
+      "lib/roadmap.ts": { count: 3, why: "instruction items; the offline step quoting its first run's diagnosis" },
       "lib/explain.ts": { count: 2, why: "instruction items" },
       "lib/static.ts": { count: 2, why: "static lookups, which are static facts" },
       "lib/instructions.ts": { count: 1, why: "the wording of a skipped item" },
@@ -36,7 +36,7 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
     re: /verdict: "repo"/g,
     allowed: {
       "lib/attribute.ts": { count: 7, why: "the attribution, each with its ground, and the rules a row recorded before grounds was attributed by" },
-      "lib/replay.ts": { count: 1, why: "a declared image whose Dockerfile step failed, a static fact" },
+      "lib/replay.ts": { count: 2, why: "a declared image whose Dockerfile step failed, a static fact; the offline confirmation that failed again with the network cut and wasn't blocked, an experiment whose ground lists its three runs" },
       "lib/types.ts": { count: 1, why: "the type" },
     },
   },
@@ -44,7 +44,7 @@ const RULES: { name: string; re: RegExp; allowed: Record<string, { count: number
     name: 'a condition written as not met ("state: "not_met"")',
     re: /state: "not_met"/g,
     allowed: {
-      "lib/score.ts": { count: 8, why: "the conditions, each typed to carry its grounds" },
+      "lib/score.ts": { count: 9, why: "the conditions, each typed to carry its grounds" },
       "lib/levels.ts": { count: 2, why: "outcome targets missed, measured from agent PR counts, which the schema exempts from grounds" },
     },
   },

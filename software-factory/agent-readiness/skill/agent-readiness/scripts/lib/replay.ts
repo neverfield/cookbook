@@ -85,6 +85,7 @@ export function banRepeats(ex: Executor, timedOut: Set<string>): Executor {
 
 export const SUDO_REFUSED = "not run on the host: it uses sudo, which the audit only runs inside a container";
 export const NETWORK_ON = "the network couldn't be switched off for the test phase, so this pass doesn't prove a clean checkout";
+export const PLANTED_ONLINE = "planted with the network on, because the tests pass only with it on";
 export const NEEDS_NETWORK = "the tests pass only with the network on, and it couldn't be switched back on to plant faults";
 
 export { registryValuesOf };
@@ -268,6 +269,9 @@ export interface PhaseResult {
   networkOn?: boolean;
   // On a pass after a failed rerun with the network on: what that rerun failed on.
   flaky?: string;
+  // On a test run that failed with the network cut and then passed with it on: one more run with it
+  // cut, which decides the offline condition and never the command's own result.
+  confirmation?: PhaseResult;
 }
 
 export const INSTALL_BLOCKED = "not run because the install was blocked on this machine";
@@ -578,13 +582,17 @@ export async function runContract(
 // failure gets one more try with the network on, since a test flaky on its own fails a rerun as often
 // as a first run: a pass there makes the failures flaky, recorded as such. A third failure is judged
 // on its own terms, as any run is, and is the repo's only with a ground. The network goes back off
-// for the steps after.
+// for the steps after. A run that passed on the first try with the network on runs once more with it
+// cut, so one flaky failure with it cut can't say the tests need the network; a fetch from a package
+// registry is the install's gap and gets no such run.
 async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>, push: (r: PhaseResult) => void, ground?: (ex: Executor, r: PhaseResult) => GroundContext): Promise<void> {
   const judged = (r: PhaseResult) => attribute(phaseAttributionInput(ex, r, ground?.(ex, r)), ex.imageSource);
   const verdictOf = (r: PhaseResult) => r.attribution ?? judged(r);
   const latest = [...new Map(offline.map((r) => [r.cmd.id, r])).values()];
   const failed = latest.filter((r) => r.cmd.kind === "test" && r.status === "fail" && !r.blocked && rerunsOnline(verdictOf(r)));
   if (!failed.length || !ex.online?.()) return;
+  const confirm: PhaseResult[] = [];
+  let cut = false;
   try {
     for (const r of failed) {
       const again = await attempt(r.cmd);
@@ -596,11 +604,17 @@ async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: 
       const stillFailing = last?.status === "fail" ? last : again.status === "fail" && !last ? again : null;
       r.attribution = networkVerdict(first, again.status === "pass" || flaky !== null, stillFailing ? judged(stillFailing) : null, failedOnline ?? "", [r, again, ...(last ? [last] : [])].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })));
       push({ ...again, networkOn: true, attribution: again.status === "fail" && !flaky ? r.attribution : undefined, note: again.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
+      if (again.status === "pass" && !r.diagnosis?.fetchFrom) confirm.push(r);
       if (!last || last.status === "not_run") continue;
       push({ ...last, networkOn: true, attribution: flaky ? undefined : r.attribution, note: flaky ? FLAKY_RERUN_PASSED : "failed a third time with the network on", ...(flaky ? { flaky } : {}) });
     }
   } finally {
-    ex.offline();
+    cut = ex.offline();
+  }
+  if (!cut) return;
+  for (const r of confirm) {
+    const again = await attempt(r.cmd);
+    if (again && again.status !== "not_run") r.confirmation = again;
   }
 }
 
@@ -730,6 +744,49 @@ export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, re
     ...(r.cmd.kind === "test" && r.outcome ? { tests: counts ?? ("unread" as const) } : {}),
     ...(attribution ? { attribution } : {}),
     ...(r.networkOn ? { network: "on" as const } : {}),
+  });
+}
+
+export const OFFLINE_CONFIRMED = "the tests failed twice with the network cut and passed with it on in between, so they need the network";
+
+// The rerun with the network cut that confirms a test run's offline failure. It is the offline
+// condition's row only: no contract id or kind, so it never stands in for the command's result.
+export function confirmationEvidence(audit: Audit, ex: Executor, r: PhaseResult, registryValues: string[]): Evidence | null {
+  const c = r.confirmation;
+  if (!c?.outcome) return null;
+  const redacted = redact(c.outcome.output, registryValues);
+  // A run this machine blocked (out of memory, a full disk, a daemon error, a missing tool) decides
+  // nothing about the repo, so only an unblocked failure is the experiment's second failure.
+  const failed = c.status === "fail" && !c.blocked;
+  const summary = failed
+    ? `test failed again with the network cut (${c.diagnosis?.detail ?? "non-zero exit"}), after passing with it on`
+    : c.status === "pass"
+      ? "test passed with the network cut on a second run, so its first failure with the network cut was flaky"
+      : `test's second run with the network cut was blocked on this machine (${c.blocked ?? c.note ?? "not run"})`;
+  const runs = [
+    { network: "cut" as const, result: "fail" as const, ...(r.diagnosis ? { cause: r.diagnosis.cause } : {}) },
+    { network: "on" as const, result: "pass" as const },
+    { network: "cut" as const, result: "fail" as const, ...(c.diagnosis ? { cause: c.diagnosis.cause } : {}) },
+  ];
+  return addEvidence(audit, {
+    checkId: KIND_CHECK.test.check,
+    condition: "clean.offline",
+    component: r.cmd.component,
+    strength: ex.strength,
+    where: ex.where,
+    result: c.status,
+    command: r.cmd.command,
+    cwd: r.cmd.cwd,
+    image: ex.image ?? undefined,
+    exitCode: c.outcome.exitCode ?? null,
+    timedOut: c.outcome.timedOut,
+    durationMs: c.outcome.durationMs,
+    outputTail: outputTail(redacted),
+    outputDigest: sha256(redacted),
+    summary,
+    diagnosis: c.diagnosis ?? undefined,
+    ...(c.blocked ? { blocked: c.blocked } : {}),
+    ...(failed ? { attribution: { verdict: "repo" as const, basis: "experiment" as const, changed: "network" as const, detail: OFFLINE_CONFIRMED, grounds: [{ kind: "experiment" as const, changed: "network" as const, control: "the run with the network on passed", runs }] } } : {}),
   });
 }
 
@@ -892,7 +949,8 @@ const confidence = (x: number) => `${Math.round(x * 1000) / 10}%`;
 // `cleanMs`: the longest clean run of the test command. From 2026-12-beta a run with a planted fault
 // gets mutation.timeoutFactor times it, at least mutation.minRunSec and never more than the fixed limit,
 // so a fault that makes the suite hang costs seconds rather than the whole limit.
-export async function plantFaults(audit: Audit, repo: string, tree: string, ex: Executor, rubric: Rubric, testCmd: ContractCommand, budget: Budget, log: (s: string) => void, cleanMs?: number): Promise<void> {
+// networkOn: the tests passed only with the network on, so the faults run with it on and say so.
+export async function plantFaults(audit: Audit, repo: string, tree: string, ex: Executor, rubric: Rubric, testCmd: ContractCommand, budget: Budget, log: (s: string) => void, cleanMs?: number, networkOn = false): Promise<void> {
   const comp = audit.profile!.components.find((c) => c.id === testCmd.component)!;
   const runSec = faultRunSec(rubric, comp);
   const factor = rubric.mutation.timeoutFactor;
@@ -1063,6 +1121,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
             ? `caught ${caught} of ${counted.length} planted faults, at or above${share} (tried: ${operators})${cutNote}${missedNote}`
             : `caught ${caught} of ${counted.length} planted faults${share ? `, below${share}` : ""}${cutNote}${missedNote}`;
   }
+  if (networkOn) summary += `; ${PLANTED_ONLINE}`;
   log(`  faults in ${comp.id}: ${summary}`);
   // Too few results because the budget ran out is the audit's limit, not weak tests.
   const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : stalledOut && result === "not_run" ? { blocked: "test runs with planted faults kept timing out, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
@@ -1652,6 +1711,8 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
       audit.safety.push({ id: `saf-${String(audit.safety.length + 1).padStart(3, "0")}`, kind: "credential_needed", file: ev.id, detail: `tests ${r.diagnosis.detail}, from the failing output; listed for review`, blocking: false, rule: "credential-from-output" });
     }
   }
+  // After every run they follow, so the log reads offline, online, offline again.
+  for (const r of results) confirmationEvidence(audit, r.executor ?? ex, r, registryValues);
   const allInstalls = results.filter((r) => r.cmd.kind === "install");
   // When this machine blocked the shared install, the components' own frozen installs stand in for it.
   const installs = allInstalls.some((r) => r.cmd.fallbackFor) ? allInstalls.filter((r) => r.cmd.fallbackFor || !r.blocked) : allInstalls;
@@ -1720,7 +1781,7 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
           return;
         }
         try {
-          await plantFaults(audit, repo, tree, ex, rubric, testRes.cmd, budget, opts.log, Math.max(second.durationMs, testRes.outcome?.durationMs ?? 0));
+          await plantFaults(audit, repo, tree, ex, rubric, testRes.cmd, budget, opts.log, Math.max(second.durationMs, testRes.outcome?.durationMs ?? 0), needsNetwork);
         } catch (e) {
           const why = (e as Error).message.split("\n")[0].slice(0, 200);
           opts.log(`  faults in ${comp}: couldn't be planted (${why}); the other results are kept`);

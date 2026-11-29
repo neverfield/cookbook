@@ -80,6 +80,11 @@ function neededConds(rubric: Rubric, level: Level): CondId[] {
   return [];
 }
 
+function evidenceById(audit: Audit, ids: string[]): Audit["evidence"] {
+  const set = new Set(ids);
+  return audit.evidence.filter((e) => set.has(e.id));
+}
+
 function latestEvidence(audit: Audit, pred: (e: Audit["evidence"][number]) => boolean) {
   const hits = audit.evidence.filter(pred);
   return hits[hits.length - 1];
@@ -145,6 +150,11 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     const canary = latestEvidence(audit, (e) => e.canary?.kind === "typecheck" && e.component === c.id);
     if (rubric.templates["commands:canary"] && s.commands.state === "not_met" && faulted(canary) && canary.canary?.file && s.commands.evidence.includes(canary.id)) {
       out.push({ id: `commands:canary:${c.id}`, template: "commands:canary", kind: "fix", component: c.id, fixes: [{ condition: "commands", component: c.id }], vars: { component: c.id, file: canary.canary.file, canary: canary.canary.line ?? "", command: canary.command ?? "the type-check", cwd: !canary.cwd || canary.cwd === "." ? "the repo root" : `\`${canary.cwd}\`` }, evidence: [canary.id] });
+    }
+    if (rubric.templates["clean.offline"] && s["clean.offline"].state === "not_met") {
+      const offline = evidenceById(audit, s["clean.offline"].evidence);
+      const first = offline.find((e) => e.network !== "on" && e.result === "fail");
+      out.push({ id: `clean.offline:${c.id}`, template: "clean.offline", kind: "fix", component: c.id, fixes: [{ condition: "clean.offline", component: c.id }], vars: { component: c.id, diagnosis: first?.diagnosis?.detail ?? s["clean.offline"].reason }, evidence: s["clean.offline"].evidence });
     }
     if (goalNeedsFaults && s.faults.state === "not_met") {
       const mine = audit.mutants.filter((m) => m.component === c.id && (m.result === "caught" || m.result === "survived"));
@@ -224,6 +234,7 @@ export function watchFor(metric: string, scope: string, o: OutcomesSnapshot | nu
 function expectedFor(c: Candidate, ctx: RoadmapContext): RoadmapItem["expected"] {
   const { rubric, outcomes, audit } = ctx;
   const scope = c.component === "*" ? "repo" : c.component;
+  if (c.template === "clean.offline") return { outcome: `${scope === "repo" ? "The repo" : scope}'s tests give agents the same result in a sandbox without internet as in CI, so a red run means a wrong change, not an unreachable host.`, watch: watchFor("first_time_ci_pass", scope, outcomes, rubric) };
   if (c.template.startsWith("clean.") || c.template.startsWith("commands")) {
     return { outcome: `Agents can run ${scope === "repo" ? "the repo" : scope}'s checks before they push, so fewer agent PRs fail CI the first time.`, watch: watchFor("first_time_ci_pass", scope, outcomes, rubric) };
   }
@@ -272,7 +283,9 @@ function planningMaps(rubric: Rubric, maps: Map<string, StateMap>): { maps: Map<
     const unmet = rubric.level1.filter((c) => m[c] !== "met");
     if (unmet.length > 0 && unmet.every((c) => m[c] === "blocked")) {
       unproven.add(id);
-      out.set(id, { ...m, ...Object.fromEntries(unmet.map((c) => [c, "met"])) });
+      // The offline condition reads the clean test run, so a blocked one leaves nothing to plan for it.
+      const follows = unmet.includes("clean.test") && m["clean.offline"] === "blocked" ? ["clean.offline"] : [];
+      out.set(id, { ...m, ...Object.fromEntries([...unmet, ...follows].map((c) => [c, "met"])) });
     } else out.set(id, m);
   }
   return { maps: out, unproven };

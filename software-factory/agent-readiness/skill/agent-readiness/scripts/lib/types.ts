@@ -14,6 +14,7 @@ export type CondId =
   | "clean.install"
   | "clean.build"
   | "clean.test"
+  | "clean.offline"
   | "commands"
   | "faults"
   | "instructions"
@@ -242,6 +243,9 @@ export interface Diagnosis {
   // it names none), such as a .NET restore with no target for the machine's runtime. Whether that is
   // this machine's limit or the repo's is decided where the machine is known (replay.ts).
   architecture?: { needs: string | null; detail: string };
+  // For a network failure in a test run: the package registry a build tool was fetching a
+  // dependency or plugin from, which the install should have fetched already.
+  fetchFrom?: string;
 }
 
 // A secret-shaped value the seal masked in the repo's own text: its pattern and where it came from.
