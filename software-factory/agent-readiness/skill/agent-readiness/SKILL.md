@@ -1,6 +1,6 @@
 ---
 name: agent-readiness
-description: Audit whether coding agents can work in this repository, from evidence the audit's scripts execute. Reports one level for the repo and one for each app or component it finds, the top three things holding them back, and a fix for each that can be proved. Use when asked for an agent readiness audit or report, whether agents can take bug fixes or features here, what blocks agents in this repo, or to re-audit or recheck after fixes.
+description: Audit whether coding agents can work in this repository, from evidence the audit's scripts execute. Reports one level for the repo and one for each app or component it finds, the top three things holding them back, and a fix for each that can be proved. Use when asked for an agent readiness audit or report, whether agents can take bug fixes or features here, what blocks agents in this repo, or to re-audit or recheck after fixes. The audit runs the repo's tests and builds in a clean container itself: don't run them on this machine first, not even to see a failure the user reported.
 ---
 
 # Agent readiness audit
