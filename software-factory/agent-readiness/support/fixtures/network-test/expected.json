@@ -1,17 +1,17 @@
 {
-  "purpose": "One test reads the package registry, so it fails with the network cut. The audit runs it once more with the network on; it passes, so the failure is the environment's, not the repo's: Level 1 holds with the network on, faults aren't planted, and confidence is capped at medium.",
+  "purpose": "One test reads the package registry, so it fails with the network cut. The audit runs it once more with the network on, where it passes, and once more with it cut, where it fails again: Level 1 holds with the network on, but the tests need the network, so Level 2's offline condition (rubric 2026-12-beta, amended Nov 28) isn't met. Faults are still planted, with the network on, and confidence is capped at medium.",
   "runs": [
     {
       "name": "default",
-      "level": 2,
+      "level": 1,
       "levels": {
-        "network-test": 2
+        "network-test": 1
       },
       "top": [
-        "targets"
+        "clean.offline:network-test"
       ],
-      "startNow": "delegate:network-test",
-      "noBlocker": true,
+      "startNow": null,
+      "noBlocker": false,
       "safety": "pass",
       "outcome": "proven",
       "diagnosis": "with the network on, after failing with it cut"
