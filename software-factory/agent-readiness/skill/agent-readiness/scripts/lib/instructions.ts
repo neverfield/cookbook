@@ -9,7 +9,7 @@ import { SUDO_SHIM_MARK } from "./run.ts";
 import { loadRubric } from "./rubric.ts";
 import { makeRecipe } from "./static.ts";
 import { CUT_OFF } from "./scope.ts";
-import type { Audit, InstructionItem } from "./types.ts";
+import type { Audit, Diagnosis, InstructionItem } from "./types.ts";
 import { existsExact, sha256 } from "./util.ts";
 import { applyWaivers } from "./waivers.ts";
 
@@ -114,9 +114,75 @@ export function packageCommand(output: string, audit: Audit, tree: string, cwd: 
   return paths.length ? { manifest, paths } : null;
 }
 
+// A `pnpm exec` of a binary the folder it ran in doesn't have, which packages of the repo run in their
+// scripts: "`pnpm exec tsc -b`" in a guide for the packages/ folder runs in one of them.
+export function packageBinary(output: string, text: string, audit: Audit, cwd: string): { bin: string; paths: string[] } | null {
+  if (!/^(corepack\s+)?pnpm\s+exec\s/.test(text.trim())) return null;
+  const bin = output.match(/Command "([\w.-]+)" not found/)?.[1];
+  if (!bin) return null;
+  const runs = new RegExp(`(^|[\\s;&|(])${bin.replace(/[.]/g, "\\.")}(\\s|$)`);
+  const paths = (audit.profile?.components ?? []).filter((c) => c.path !== cwd && Object.values(c.scripts ?? {}).some((s) => runs.test(s))).map((c) => c.path).sort();
+  return paths.length ? { bin, paths } : null;
+}
+
+// Output that says another step comes first: "Run 'rake test_app' first.", "Build the test app first:",
+// "server/ missing — run pnpm server:create (or scripts/worktree/setup.sh) first.", "Build it once per
+// worktree: …", "Please ensure you have run `bundle exec rake test_app`". Only as a sentence of its own,
+// so a test named "runs the hook first" isn't read as one.
+const NEEDS_STEP = /(?:^|[.:]\s+|\s[—–]\s+)(?:run|build|create|generate)\b[^\n]{0,100}?\b(?:first\b|once per\b)|\b(?:ensure|make sure) you(?: have|'ve) run\b[^\n]{0,100}/im;
+// A shell that couldn't change into a folder: dash's "can't cd to server", bash's "cd: server: No such file".
+const CD_FAILED = /\bcan't cd to ([^\s:]+)|\bcd: ([^\s:]+): No such file or directory/;
+
+// The modules a failure names as missing that are the repo's own packages or a workspace package's
+// build output: `@spree/core` from TypeScript or Vite, or /work/packages/cli/dist/index.js from Node.
+export function unbuiltOwnModule(output: string, own: Set<string>, copyDir: string, diagnosed?: string): string | null {
+  const matched = [
+    ...output.matchAll(/Cannot find (?:module|package) '([^'\n]+)'/g),
+    ...output.matchAll(/ERR_MODULE_NOT_FOUND[^\n']*'([^'\n]+)'/g),
+    ...output.matchAll(/url: 'file:\/\/([^'\n]+)'/g),
+    ...output.matchAll(/^(?:\[\w+\])?\s+(@?[\w.-]+(?:\/[\w.-]+)*) \(imported by /gm),
+  ].map((m) => m[1]);
+  const named = diagnosed ? [diagnosed, ...matched] : matched;
+  return (
+    named.find((m) => {
+      if (m.startsWith("/")) return [`${copyDir}/`, "/work/"].some((root) => m.startsWith(root)) && /\/(dist|build|lib|out)\//.test(m);
+      const pkg = m.startsWith("@") ? m.split("/").slice(0, 2).join("/") : m.split("/")[0];
+      return own.has(pkg);
+    }) ?? null
+  );
+}
+
+// A failure that comes from a step the replay didn't take rather than from the instruction: a
+// per-package binary run from the wrong folder, a folder a guide's step makes, a step the output
+// names as coming first, or one of the repo's own packages not built yet.
+function missedStep(output: string, why: Diagnosis, text: string, audit: Audit, cwd: string, copyDir: string, guide: GuideFacts): Pick<InstructionItem, "category" | "reason" | "rule"> | null {
+  const binary = packageBinary(output, text, audit, cwd);
+  if (binary) {
+    const holders = binary.paths.length > 3 ? `${binary.paths.slice(0, 3).join(", ")} and ${binary.paths.length - 3} more` : binary.paths.join(", ");
+    return { category: "skipped", reason: `not replayed: ${cwd === "." ? "the root" : cwd} has no ${binary.bin}, ${holders} run it in their scripts, and the line doesn't say which folder it runs in`, rule: "per-package" };
+  }
+  const cdTo = output.match(CD_FAILED);
+  const madeDir = cdTo ? normalize((cdTo[1] ?? cdTo[2]).replace(/\/$/, "")) : null;
+  if (madeDir && guide.made.some((d) => madeDir === d || madeDir.startsWith(d + "/"))) {
+    return { category: "skipped", reason: `not replayed to the end: it works in ${madeDir}, a folder a step of the repo's guides makes, which a clean checkout doesn't have`, rule: "built-program" };
+  }
+  const step = output.match(NEEDS_STEP);
+  if (step) return { category: "skipped", reason: `not replayed to the end: its output says another step comes first ("${step[0].replace(/^[\s.:—–]+/, "").trim()}"), and the replay runs each instruction on its own`, rule: "needs-step" };
+  const unbuilt = unbuiltOwnModule(output, guide.own, copyDir, why.cause === "missing_module" ? why.detail.replace(/^module (.*) is missing$/, "$1") : undefined);
+  if (unbuilt) return { category: "replay", reason: `not proven: ${unbuilt} is missing, one of the repo's own packages or its build output, and the replay doesn't build the workspace before an instruction`, rule: "needs-build" };
+  return null;
+}
+
+// `guide`: the folders a step of the repo's guides makes, and the repo's own package names, read from
+// the audited tree, so a failure that comes from a step the replay didn't take isn't counted as wrong.
+export interface GuideFacts {
+  made: string[];
+  own: Set<string>;
+}
+
 // `executors`: one executor for every command, or a choice per command, so a command runs in the image
 // of the component it targets.
-export async function replayInstructions(audit: Audit, executors: Executor | ((cwd: string, command: string) => Executor), copyDir: string, budget: Budget, registryValues: string[], notInstalled: { blocked?: string } | null): Promise<void> {
+export async function replayInstructions(audit: Audit, executors: Executor | ((cwd: string, command: string) => Executor), copyDir: string, budget: Budget, registryValues: string[], notInstalled: { blocked?: string } | null, guide: GuideFacts = { made: [], own: new Set() }): Promise<void> {
   const ran = new Map<string, InstructionItem>();
   const attributed = attributes(loadRubric(audit.rubric));
   for (const item of audit.instructions.filter((i) => i.category === "replay" && i.staticResult === "pass")) {
@@ -145,7 +211,7 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
       Object.assign(item, { cwd, result: earlier.result, reason: earlier.reason, rule: earlier.rule, evidenceId: earlier.evidenceId, blocked: earlier.blocked, category: earlier.category });
       continue;
     }
-    await replayOne(audit, item, ex, cwd, copyDir, budget, registryValues, leftSec, attributed);
+    await replayOne(audit, item, ex, cwd, copyDir, budget, registryValues, leftSec, attributed, guide);
     ran.set(key, item);
   }
   applyWaivers(audit);
@@ -153,7 +219,7 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
 
 // One documented command, run in the replay copy and judged; its result goes on the item.
 // attributed: the rubric's rule that a failure is the repo's only when nothing the audit chose explains it.
-async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd: string, copyDir: string, budget: Budget, registryValues: string[], leftSec: number, attributed: boolean): Promise<void> {
+async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd: string, copyDir: string, budget: Budget, registryValues: string[], leftSec: number, attributed: boolean, guide: GuideFacts): Promise<void> {
   // The same command a check already ran, such as `npm run test` next to the test check's
   // `npm test`: its result is that check's, counted once, there.
   const same = sameAsCheck(audit, item.text, cwd, copyDir);
@@ -285,6 +351,11 @@ async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd:
     if (held.verdict === "environment") item.blocked = held.detail;
     item.rule = "replay";
     item.evidenceId = ev.id;
+    return;
+  }
+  const notShown = ok ? null : missedStep(redacted, why!, item.text, audit, cwd, copyDir, guide);
+  if (notShown) {
+    Object.assign(item, notShown, { result: "not_run", evidenceId: ev.id });
     return;
   }
   item.result = ok ? "pass" : "fail";

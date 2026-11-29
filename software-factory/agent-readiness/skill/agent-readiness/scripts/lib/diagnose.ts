@@ -580,6 +580,9 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   // from ("Node.js was not found on PATH; using the pure-Python extractor").
   const onPath = phase === "test" ? null : output.match(/\bno usable [`'"]?([\w.+-]+)[`'"]? CLI\b|(?:^|[\s(`'"])[`'"]?([A-Za-z][\w.+-]*)[`'"]? (?:CLI )?(?:was |is )?(?:not found|not installed|not available) on (?:your |the )?PATH\b/im);
   if (onPath) return { cause: "missing_tool", detail: `${onPath[1] ?? onPath[2]} is not installed` };
+  // "portless not found — install with: npm install -g portless (Node >= 24)".
+  const installHint = phase === "test" ? null : output.match(/^([A-Za-z][\w.+-]*) (?:not found|is not installed)\b[^\n]{0,20}?\binstall (?:it )?with\b/m);
+  if (installHint) return { cause: "missing_tool", detail: `${installHint[1]} is not installed` };
   // GitPython can't find git: "ImportError: Failed to initialize: Bad git executable."
   if (/Bad git executable/.test(output)) return { cause: "missing_tool", detail: "git is not installed" };
   const tool = output.match(/(?:^|\n)(?:[^\n:]*: line \d+: |[^\n:]*: \d+: |(?:ba)?sh: )?([\w.+-]+): (?:command )?not found/);

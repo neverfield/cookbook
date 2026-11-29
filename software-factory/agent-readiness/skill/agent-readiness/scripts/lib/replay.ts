@@ -27,7 +27,7 @@ import type { TempDir } from "./teardown.ts";
 import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
 import { commandsFor } from "./score.ts";
 import { BUDGET_OUT, CUT_OFF } from "./scope.ts";
-import { makeRecipe } from "./static.ts";
+import { guideFolders, makeRecipe, ownPackageNames } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
 import { HELD_OUT_NETWORK, heldOutBudget, heldOutCheck } from "./heldout.ts";
 import type { HeldOutInput } from "./heldout.ts";
@@ -1806,7 +1806,7 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
   }
   if (opts.instructions) {
     const blocked = installs.find((r) => r.blocked)?.blocked;
-    await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, installed ? null : { blocked });
+    await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, installed ? null : { blocked }, { made: guideFolders(tree, profile), own: ownPackageNames(tree, profile) });
   }
   if (opts.heldOut) {
     const inputs = [...components].map((comp) => heldOutInput(audit, exs, results, comp));

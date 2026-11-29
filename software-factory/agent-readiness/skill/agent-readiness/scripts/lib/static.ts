@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
 import { checkOnly, makeRuleFor, makeTargets as targetsIn } from "./contract.ts";
 import { LANGUAGES, secretScanSkips } from "./languages/index.ts";
@@ -60,6 +60,8 @@ export const INSTRUCTION_RULES: Record<string, string> = {
   "future-path": "A path the docs say will exist later isn't counted as stale.",
   "per-package": "A command written without its folder, whose script or file is in another package of the repo, runs in one of those packages, and the line doesn't say which, so it isn't replayed.",
   "pm-command": "A package-manager command that no package.json defines as a script, with words after it, reads as one of the package manager's own commands, so it isn't counted as a missing script.",
+  "needs-step": "A replayed command whose output says another step must run first, such as \"Run 'rake test_app' first\", isn't shown wrong: the replay runs each instruction on its own.",
+  "needs-build": "A replayed command that fails because one of the repo's own packages isn't built yet, such as a workspace package's missing dist/, isn't shown wrong: the replay doesn't build the workspace first.",
   waived: "A committed waiver marks this finding as a false positive; it no longer counts, and the report lists it.",
 };
 
@@ -74,7 +76,7 @@ export function isRisky(cmd: string): boolean {
   return NETWORK_PIPED.test(cmd) || DESTRUCTIVE.test(cmd) || DEPLOY.test(cmd);
 }
 
-export type Cue = "example" | "negated" | "link_text" | "deleted" | "table_name";
+export type Cue = "example" | "negated" | "link_text" | "deleted" | "table_name" | "table_split";
 
 interface Extracted {
   kind: "command" | "path";
@@ -93,6 +95,11 @@ interface Extracted {
   forLockfile?: string;
   // The folder of this repo the section says to work in.
   within?: string;
+  // A folder named right after a command that this checkout doesn't have, as in "`bin/rails x`
+  // (from `server/`)".
+  trailingDir?: string;
+  // A link's #fragment.
+  anchor?: string;
 }
 
 const EXAMPLE_CUE = /\b(like|such as|e\.g\.|eg\.|for example|for instance|i\.e\.|say|as in)[\s,:]*[("'`]*$/i;
@@ -100,7 +107,13 @@ const NEGATED_CUE = /\b(never|don't|do not|doesn't|does not|must not|mustn't|sho
 const DELETED_CUE = /\b(is|are|was|were|has been|have been|got)\s+(now\s+)?(gone|deleted|removed|retired|dropped)\b|\((deleted|removed|gone|retired)\)|\bno longer (exists?|used|there)\b|\bused to (be|live)\b/i;
 // A folder named right after a span, for that span only: "`go generate ./...` in the `tsc` module",
 // or "`pnpm run test:prepare` in `dev-packages/e2e-tests`" at the end of a clause.
-const TRAILING_DIR = /^\s+(?:from\s+)?(?:in|inside|within)\s+(?:the\s+)?`([^`]+)`(?:\s+(?:module|package|crate|workspace|directory|folder|subdirectory|subfolder)\b|\s*(?=[.,;:)]|$))/i;
+const TRAILING_DIR = /^\s+(?:from\s+)?(?:in|inside|within)\s+(?:the\s+)?`([^`]+)`(?:\s+(?:module|package|crate|workspace|directory|folder|subdirectory|subfolder)\b|\s*(?=[.,;:)]|$))|^\s+\(from\s+`([^`]+)`\)/i;
+// A span that names an approach rather than giving a step: "the `data.sql` + `make explain` approach".
+const NAMES_APPROACH = /^\s+(?:approach|method|technique|workflow)\b/i;
+// A sentence about a storage bucket or an upstream package: a path in it is the bucket's or the
+// package's, as in "The S3 sync step excludes the entire `api/providers/` subtree" or "Include barrel
+// exports (`enums/index.ts`, etc.) if the upstream has them".
+const OFF_REPO_SENTENCE = /\b(?:S3|GCS)\b|\b(?:[Bb]uckets?|[Uu]pstream)\b/;
 const ELSEWHERE_CUE = /\b(inside|within|in|work (?:in|from)|runs? (?:\w+ )?from|navigate to|go to|switch to|cd into)\s+(the\s+)?`([^`]+)`\s*(directory|folder|subdirectory|subfolder|sub-directory|repo|repository|checkout|clone|project)?/i;
 // A span on either side of an arrow or "becomes" illustrates a convention, as in "`src/a.ts` →
 // `test/a.test.ts`", rather than naming a file of this repo.
@@ -164,6 +177,35 @@ function sentenceAt(raw: string, index: number): string {
     }
   }
   return raw.slice(start, end);
+}
+
+// The prose of the sentence around a position in a paragraph, without its code spans, so a word
+// inside a span, as in `scripts/sync-upstream.sh`, isn't read as the sentence's.
+function proseSentence(paragraph: string, index: number): string {
+  const masked = paragraph.replace(/\b(e\.g|i\.e|eg|etc|vs|cf)\./gi, (m) => m.replace(/\./g, "\u0000"));
+  let start = 0;
+  let end = masked.length;
+  for (const m of masked.matchAll(/[.!?](?=\s)|\|/g)) {
+    if (m.index! < index) start = m.index! + 1;
+    else {
+      end = m.index!;
+      break;
+    }
+  }
+  return masked.slice(start, end).replace(/`[^`]*`/g, " ");
+}
+
+// The texts of the links in markdown that point off the repo, as "[docs/rules.md](https://github.com/
+// other/repo/blob/main/docs/rules.md)": a span with the same text names that file, not one of this repo.
+export function offRepoLinkTexts(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.matchAll(/\[([^\]]+)\]\((?:https?:)?\/\/[^)\s]+\)/g)) out.add(m[1].replace(/`/g, "").trim().replace(/\/$/, ""));
+  return out;
+}
+
+// GitHub's anchor for a heading: lowercase, punctuation dropped, spaces as hyphens.
+function headingSlug(heading: string): string {
+  return heading.toLowerCase().replace(/[`*_]/g, "").replace(/[^\w\s-]/g, "").trim().replace(/\s/g, "-");
 }
 
 function inLinkText(raw: string, start: number, end: number): boolean {
@@ -278,25 +320,32 @@ export function extractFromMarkdown(text: string, opts: { exists?: (p: string) =
     };
     const here = placeAt(Infinity);
     const otherRepo = otherRepoIn(paragraph[i], opts.exists);
+    const lineAt = paragraph[i].indexOf(raw);
     for (const m of raw.matchAll(/`([^`]+)`/g)) {
       const span = m[1].trim();
       const before = clauseBefore(raw.slice(0, m.index));
       const column = tableHeader ? tableHeader[raw.slice(0, m.index).split("|").length - 2] : undefined;
       const after = raw.slice(m.index! + m[0].length);
       const mapped = MAPS_FROM.test(after) || MAPS_TO.test(raw.slice(0, m.index)) || (!raw.slice(0, m.index).trim() && MAPS_TO.test(lines[i - 1] ?? ""));
-      const cue: Cue | undefined = inLinkText(raw, m.index!, m.index! + m[0].length) ? "link_text" : column && TOOL_COLUMN.test(column) ? "table_name" : EXAMPLE_CUE.test(before) ? "example" : NEGATED_CUE.test(before) ? "negated" : DELETED_CUE.test(sentenceAt(raw, m.index!)) ? "deleted" : undefined;
-      const trailing = after.match(TRAILING_DIR)?.[1].replace(/\/$/, "");
+      // In a table row, `a | | b` is `a || b` broken by the cell separator.
+      const split = /^\s*\|/.test(raw) && /\|\s+\|/.test(span);
+      const cue: Cue | undefined = inLinkText(raw, m.index!, m.index! + m[0].length) ? "link_text" : column && TOOL_COLUMN.test(column) ? "table_name" : split ? "table_split" : EXAMPLE_CUE.test(before) || NAMES_APPROACH.test(after) ? "example" : NEGATED_CUE.test(before) ? "negated" : DELETED_CUE.test(sentenceAt(raw, m.index!)) ? "deleted" : undefined;
+      const trailingMatch = after.match(TRAILING_DIR);
+      const trailing = (trailingMatch?.[1] ?? trailingMatch?.[2])?.replace(/\/$/, "");
       const at = placeAt(m.index!);
       const place = trailing && opts.exists?.(trailing) && !/\.\w+$/.test(trailing) && !at.elsewhere ? { ...at, within: trailing } : at;
+      const missingDir = trailing && opts.exists && !opts.exists(trailing) && !/\.\w+$/.test(trailing) ? { trailingDir: trailing } : {};
       const base = { line: lineNo, via: "code" as const, ...place, ...(cue ? { cue } : {}) };
-      if (COMMAND_START.test(span) && span.includes(" ")) out.push({ kind: "command", text: span, ...base });
-      else if (PATH_LIKE.test(span) && !span.startsWith("http") && !span.includes("<")) out.push({ kind: "path", text: span, ...base, ...(mapped && !cue ? { cue: "example" as const } : {}), ...(otherRepo ? { otherRepo } : {}) });
+      const offRepo = otherRepo ?? (lineAt >= 0 && OFF_REPO_SENTENCE.test(proseSentence(paragraph[i], lineAt + m.index!)) ? "a bucket or upstream package the sentence names" : undefined);
+      if (COMMAND_START.test(span) && span.includes(" ")) out.push({ kind: "command", text: span, ...base, ...missingDir });
+      else if (PATH_LIKE.test(span) && !span.startsWith("http") && !span.includes("<")) out.push({ kind: "path", text: span, ...base, ...(mapped && !cue ? { cue: "example" as const } : {}), ...(offRepo ? { otherRepo: offRepo } : {}) });
     }
-    for (const m of raw.matchAll(/\[[^\]]*\]\(([^)\s#?]+)(?:[?#][^)\s]*)?(?:\s+"[^"]*")?\)/g)) {
+    for (const m of raw.matchAll(/\[[^\]]*\]\(([^)\s#?]+)(?:[?#]([^)\s]*))?(?:\s+"[^"]*")?\)/g)) {
       const target = m[1];
       // A scheme, an anchor or a protocol-relative //host link points off the repo.
       if (/^([a-z][\w+.-]*:|#|\/\/)/i.test(target) || target.includes("<")) continue;
-      out.push({ kind: "path", text: target, line: lineNo, via: "link", ...here, ...(otherRepo ? { otherRepo } : {}) });
+      const anchor = m[0].includes("#") && m[2] ? { anchor: m[2] } : {};
+      out.push({ kind: "path", text: target, line: lineNo, via: "link", ...here, ...anchor, ...(otherRepo ? { otherRepo } : {}) });
     }
   });
   const seen = new Set<string>();
@@ -652,11 +701,18 @@ function checkOne(ctx: CheckCtx, dir: string, words: string[]): Check {
     return { result: "fail", rule: "file-exists", reason: `${tool} doesn't exist` };
   }
   if (tool === "uv") {
-    for (let i = 1; i < words.length; i++) {
-      const m = words[i].match(/^--(directory|project)(=(.*))?$/);
-      const value = m ? (m[3] ?? words[i + 1]) : undefined;
-      if (value && !pathIn(ctx, dir, value)) return { result: "fail", rule: "folder-exists", reason: `there is no ${value} folder` };
-    }
+    const flag = (name: string) => {
+      const i = words.findIndex((w) => w === `--${name}` || w.startsWith(`--${name}=`));
+      return i < 0 ? undefined : words[i].includes("=") ? words[i].slice(name.length + 3) : words[i + 1];
+    };
+    const directory = flag("directory");
+    if (directory && !pathIn(ctx, dir, directory)) return { result: "fail", rule: "folder-exists", reason: `there is no ${directory} folder` };
+    const project = flag("project");
+    // uv reads --project from the --directory folder, and a project folder that doesn't exist only
+    // warns: it finds the project above it, so `--project apache-airflow-task-sdk --directory task-sdk`
+    // works when task-sdk's pyproject.toml names that project.
+    const from = directory ? ([dir, ctx.fileDir, "."].map((d) => normalize(join(d, directory))).find((d) => existsExact(ctx.tree, d)) ?? dir) : dir;
+    if (project && !pathIn(ctx, dir, project) && !pathIn(ctx, from, project) && !(!project.includes("/") && projectNameAbove(ctx.tree, from) === project)) return { result: "fail", rule: "folder-exists", reason: `there is no ${project} folder` };
     return PASS;
   }
   if (/^(node|python3?|tsx|ts-node)$/.test(tool)) {
@@ -674,6 +730,14 @@ function checkOne(ctx: CheckCtx, dir: string, words: string[]): Check {
     return { result: "fail", rule: "file-exists", reason: `${file} doesn't exist` };
   }
   return PASS;
+}
+
+// The [project] name of the nearest pyproject.toml at or above a folder, as uv finds it.
+function projectNameAbove(tree: string, dir: string): string | null {
+  for (let d = normalize(dir); ; d = dirname(d)) {
+    if (existsExact(tree, join(d, "pyproject.toml"))) return pyproject(join(tree, d)).match(/^\[project\][\s\S]*?^name\s*=\s*["']([^"']+)["']/m)?.[1] ?? null;
+    if (d === "." || d === "" || d === "/") return null;
+  }
 }
 
 // Every piece of a command line is checked in order, following `cd`, so `cd web && npm test` checks web's scripts.
@@ -863,6 +927,16 @@ function duplicateOf(tree: string, file: string, seen: Map<string, string>): str
 const README = /(^|\/)readme\.md$/i;
 const DEV_HEADING = /contribut|develop|hacking|local (dev|setup|install)|from source|build(ing)? (it |the [\w ]+ )?locally|running (the )?tests|run(ning)? (it )?locally|\btesting\b|set ?up for|working on|maintain/i;
 
+// The other markdown documents in an instruction file's folder, such as a skill's references.md.
+function siblingDocs(tree: string, file: string): string[] {
+  const dir = dirname(file) === "" ? "." : dirname(file);
+  try {
+    return readdirSync(join(tree, dir)).filter((n) => /\.mdx?$/i.test(n) && n !== basename(file)).map((n) => readText(join(tree, dir, n)));
+  } catch {
+    return [];
+  }
+}
+
 // Tracked paths that end in the given one, for a package-relative path written from the root:
 // `server/index.ts` in a monorepo skill means src/everything/server/index.ts.
 function packageRelative(files: string[], scope: string, rel: string): boolean {
@@ -876,14 +950,36 @@ const CUE_SKIP: Record<Cue, { reason: string; rule: string }> = {
   negated: { reason: "not replayed: the instructions say not to run it", rule: "negated" },
   deleted: { reason: "", rule: "path-exists" },
   table_name: { reason: "not replayed: it names a tool in a table's runner or tool column, not a command to run", rule: "mention" },
+  table_split: { reason: "not replayed: it sits in a table, whose cell separator `|` breaks its `||`, so it can't run as written", rule: "mention" },
 };
 
-export function instructionItems(tree: string, profile: Profile): InstructionItem[] {
+// The folders a step of the repo's own guides makes, such as a starter app a setup script clones.
+export function guideFolders(tree: string, profile: Profile): string[] {
+  const vendored = vendoredSkills(tree, profile.instructionFiles);
+  const own = profile.instructionFiles.filter((f) => !vendored.has(f));
+  return [...new Set(own.flatMap((f) => madeFolders(readText(join(tree, f)), (p) => existsExact(tree, normalize(join(dirname(f), p))) || existsExact(tree, p))))];
+}
+
+export function ownPackageNames(tree: string, profile: Profile): Set<string> {
+  return repoNames(tree, profile).own;
+}
+
+// `maxFiles`: the cap on the repo-wide file list, which a nested guide's own folder is searched past.
+export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_FILES): InstructionItem[] {
   const items: InstructionItem[] = [];
   let n = 1;
   let files: string[] | null = null;
   let basenames: Set<string> | null = null;
-  const tracked = () => (files ??= listFiles(tree, { includeHidden: true }));
+  const tracked = () => (files ??= listFiles(tree, { includeHidden: true, maxFiles }));
+  // A nested guide's paths are written from its own folder, as sand/AGENTS.md's `client/x.ts` for
+  // sand/src/electron-renderer/client/x.ts. Its folder is listed on its own, so a repo-wide list cut
+  // off by the file cap before that depth still finds them.
+  const folderFiles = new Map<string, string[]>();
+  const underFolder = (dir: string, rel: string) => {
+    if (!folderFiles.has(dir)) folderFiles.set(dir, listFiles(join(tree, dir), { includeHidden: true, maxFiles }));
+    const tail = "/" + rel;
+    return folderFiles.get(dir)!.some((f) => f.endsWith(tail) || f.includes(tail + "/"));
+  };
   const vendored = vendoredSkills(tree, profile.instructionFiles);
   const seen = new Map<string, string>();
   const listed = new Set(profile.instructionFiles);
@@ -892,10 +988,8 @@ export function instructionItems(tree: string, profile: Profile): InstructionIte
   // What one guide says about a folder holds for the others: spree's CONTRIBUTING.md says a setup
   // step clones the app into server/, and its AGENTS.md runs `cd server && ...`.
   const own = profile.instructionFiles.filter((f) => !vendored.has(f));
-  const texts = new Map(own.map((f) => [f, readText(join(tree, f))]));
-  const rootExists = (p: string) => existsExact(tree, p);
-  const madeAnywhere = [...new Set(own.flatMap((f) => madeFolders(texts.get(f)!, (p) => existsExact(tree, normalize(join(dirname(f), p))) || rootExists(p))))];
-  const uncommitted = new Set(own.flatMap((f) => uncommittedPaths(texts.get(f)!)));
+  const madeAnywhere = guideFolders(tree, profile);
+  const uncommitted = new Set(own.flatMap((f) => uncommittedPaths(readText(join(tree, f)))));
   for (const file of profile.instructionFiles) {
     // Reached through a symlink to a file the scan also lists: check it once, at its tracked path.
     const real = inTreePath(tree, file);
@@ -911,6 +1005,12 @@ export function instructionItems(tree: string, profile: Profile): InstructionIte
     const readme = README.test(file);
     const fromHere = (p: string) => existsExact(tree, normalize(join(fileDir, p))) || existsExact(tree, p);
     const ctx: CheckCtx = { tree, profile, fileDir, names, via: "fence", made: madeAnywhere, files: tracked };
+    // Files the guide, or a document beside it such as a skill's references.md, links on another site.
+    const offLinks = offRepoLinkTexts([text, ...siblingDocs(tree, file)].join("\n"));
+    // A link to this document's extensionless name with one of its own headings, as CONTRIBUTING.md's
+    // "[tests file structure](./contributing#tests-file-structure)", is a link to that section.
+    const slugs = new Set(lines.flatMap((l) => (/^#{1,6}\s/.test(l) ? [headingSlug(l.replace(/^#{1,6}\s+/, ""))] : [])));
+    const selfLink = (e: Extracted, rel: string) => e.via === "link" && e.anchor !== undefined && rel.replace(/^\.\//, "").toLowerCase() === basename(file).replace(/\.\w+$/, "").toLowerCase() && slugs.has(e.anchor.toLowerCase());
     for (const e of extractFromMarkdown(text, { exists: fromHere })) {
       // A vendored skill's paths belong to its own workflow, such as the plans it writes, not this repo.
       if (e.kind === "path" && thirdParty) continue;
@@ -919,12 +1019,13 @@ export function instructionItems(tree: string, profile: Profile): InstructionIte
         const rel = e.text.replace(/\/\.\.\.$/, "").replace(/\/$/, "");
         const fromFile = normalize(join(fileDir, rel));
         if (fromFile.startsWith("..") && normalize(rel).startsWith("..")) continue;
-        const found = existsExact(tree, fromFile) || (!normalize(rel).startsWith("..") && (existsExact(tree, rel) || existsExact(tree, normalize(join(pkgDir, rel))) || (e.within !== undefined && existsExact(tree, normalize(join(e.within, rel)))) || abbreviated(tracked(), rel)));
+        const found = existsExact(tree, fromFile) || selfLink(e, rel) || (!normalize(rel).startsWith("..") && (existsExact(tree, rel) || existsExact(tree, normalize(join(pkgDir, rel))) || (e.within !== undefined && existsExact(tree, normalize(join(e.within, rel)))) || abbreviated(tracked(), rel)));
         if (!found) {
           // A path the docs say comes later, or say is gone, can't mislead an agent into using it now.
           const line = lines[e.line - 1] ?? "";
           if (FUTURE.test(line) || GENERATED.test(line) || NOT_COMMITTED.test(line) || NOT_COMMITTED.test(leadIn(lines, e.line - 1)) || uncommitted.has(normalize(rel)) || e.cue === "deleted") continue;
           if (e.elsewhere || e.otherRepo || e.cue === "example" || e.cue === "negated") continue;
+          if (offLinks.has(normalize(rel))) continue;
           if (madeAnywhere.some((d) => within(normalize(rel), d))) continue;
           // Written in prose, ../x is relative to the reader's working directory, such as a sibling worktree.
           if (e.via !== "link" && normalize(rel).startsWith("..")) continue;
@@ -938,7 +1039,7 @@ export function instructionItems(tree: string, profile: Profile): InstructionIte
         }
         // A path written relative to the package it's about, such as a provider's `log/x.py` named in a
         // sibling provider's guide, is found by its tail anywhere in the repo.
-        const ok = found || (e.via === "code" && !rel.includes("/")) || (e.via === "code" && packageRelative(tracked(), ".", rel));
+        const ok = found || (e.via === "code" && !rel.includes("/")) || (e.via === "code" && (packageRelative(tracked(), ".", rel) || (fileDir !== "." && !normalize(rel).startsWith("..") && underFolder(fileDir, normalize(rel)))));
         // A README's usage sections describe the user's project, such as Sinatra's `./views`.
         if (!ok && readme && e.via === "code" && !e.headings.some((h) => DEV_HEADING.test(h))) continue;
         const id = `ins-${String(n++).padStart(3, "0")}`;
@@ -958,6 +1059,10 @@ export function instructionItems(tree: string, profile: Profile): InstructionIte
       if (e.elsewhere) {
         if (PLACEHOLDER.test(e.elsewhere)) skipped(`not replayed: it runs in ${e.elsewhere}, a folder the docs leave to the reader`, "placeholder");
         else skipped(`not checked: it's a step for ${e.elsewhere}, not this repo`, "elsewhere");
+        continue;
+      }
+      if (e.trailingDir && madeAnywhere.some((d) => within(normalize(e.trailingDir!), d))) {
+        skipped(`not replayed: it works in ${e.trailingDir}, a folder a step of the repo's guides makes, which a clean checkout doesn't have`, "built-program");
         continue;
       }
       if (e.forLockfile && !existsExact(tree, join(start, e.forLockfile)) && !existsExact(tree, e.forLockfile)) {
