@@ -125,9 +125,20 @@ export function detectDisposableVm(m: MachineProbe = thisMachine(), answer: Disp
   return answer?.answer === "yes" ? { kind: "declared", label: LABELS.declared, signals: [`${DECLARED} ("${answer.note}")`] } : null;
 }
 
+// What the person at this machine types in answer to a prompt, read from the controlling terminal
+// rather than stdin, so a piped "yes" can't stand in for them. Null with no controlling terminal
+// (an agent's shell tool, CI) or no answer within five minutes.
+export type TerminalAsk = (prompt: string) => string | null;
+export const askTerminal: TerminalAsk = (prompt) => {
+  const r = spawnSync("bash", ["-c", 'printf "%s" "$1" > /dev/tty && IFS= read -r -t 300 a < /dev/tty && printf "%s" "$a"', "readiness", prompt], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 310_000 });
+  return r.status === 0 ? r.stdout : null;
+};
+
 // Checks an answer before `readiness disposable` records it: only on a machine the audit asks about,
-// once per audit, and in the user's own words, never the question pasted back.
-export function disposableAnswer(audit: { id: string; environment: { disposable?: DisposableAnswer } }, answer: string | undefined, note: string, clean: (s: string) => string = (s) => s, m: MachineProbe = thisMachine()): DisposableAnswer {
+// once per audit, and in the user's own words, never the question pasted back. A yes lets repo code
+// prove Level 1 here, so the person confirms it at this machine's terminal, where an agent passing
+// the flag in their voice can't; a no only takes proof away and needs no confirmation.
+export function disposableAnswer(audit: { id: string; environment: { disposable?: DisposableAnswer } }, answer: string | undefined, note: string, clean: (s: string) => string = (s) => s, m: MachineProbe = thisMachine(), ask: TerminalAsk = askTerminal): DisposableAnswer {
   if (answer !== "yes" && answer !== "no") fail(`Pass --answer yes or --answer no: the user's answer to "${DISPOSABLE_QUESTION}"`);
   const words = note.trim();
   if (!words) fail("Pass --note with the user's own words. Record an answer only after the user gives it; never answer the question yourself.");
@@ -137,7 +148,13 @@ export function disposableAnswer(audit: { id: string; environment: { disposable?
   if (!v) fail("This machine isn't one the audit asks about: it isn't Linux, or SA_READINESS_VM_DETECT is off. Host mode here never proves Level 1.");
   if (v.outcome === "detected") fail(`No need to ask: the audit detected ${v.vm.label} (${v.vm.signals.join(", ")}).`);
   if (audit.environment.disposable) fail(`${audit.id} already holds the user's answer (${audit.environment.disposable.answer}); the question is asked once per audit.`);
-  return { answer, note: clean(words).slice(0, 300), at: nowIso() };
+  const kept = clean(words).slice(0, 300);
+  if (answer === "yes") {
+    const typed = ask(`\n${DISPOSABLE_QUESTION}\nA yes was given for you: "${kept}". Only the person this machine belongs to answers here. Type yes to confirm: `);
+    if (typed === null) fail(`A yes needs the person at this machine's terminal to confirm it, and this command has none. Ask the user to run \`readiness disposable --answer yes --note "<their words>"\` in their own terminal and type yes when it asks. Nothing was recorded: without their yes, host mode runs here and Level 1 is unproven.`);
+    if (!/^\s*y(es)?\s*$/i.test(typed)) fail("The yes wasn't confirmed at this machine's terminal, so nothing was recorded: host mode runs here and Level 1 is unproven.");
+  }
+  return { answer, note: kept, at: nowIso() };
 }
 
 // How the report names why a machine counted as disposable: the signs that fired, or the user's answer.
@@ -155,7 +172,7 @@ export function unclearMachineNote(m: MachineProbe = thisMachine(), answer: Disp
   if (answer?.answer === "no") return "The user said this machine isn't disposable, so host mode runs here and Level 1 is unproven.";
   if (answer?.answer === "yes") return null;
   const hints = v.hints.length ? ` (it shows ${v.hints.join(" and ")}, which any Linux VM does)` : "";
-  return `The audit can't tell whether this machine is disposable${hints}. Ask the user once: "${DISPOSABLE_QUESTION}" Record their answer with \`readiness disposable --answer yes|no --note "<their words>"\` and replay; without one, host mode runs here and Level 1 is unproven.`;
+  return `The audit can't tell whether this machine is disposable${hints}. Ask the user once: "${DISPOSABLE_QUESTION}" Record their answer with \`readiness disposable --answer yes|no --note "<their words>"\`, where they confirm a yes at this machine's terminal, and replay; without one, host mode runs here and Level 1 is unproven.`;
 }
 
 // Which environments prove Level 1 is the rubric's: rubrics before proof.environments prove only
