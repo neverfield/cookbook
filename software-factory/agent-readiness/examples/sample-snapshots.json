@@ -12,7 +12,7 @@
         "dirtyTree": false,
         "rubric": "2026-12-beta",
         "tier": "local-exec",
-        "scriptsDigest": "4378086aef39ec5582cc5b9d0aecb6a6416967f03b70442b7c11cb841b10ef61",
+        "scriptsDigest": "4dd617c2e86cbdcf68f388192b778112e4634bb0e03cca05d29d591a80fc1573",
         "seedPinned": true,
         "clockPinned": true,
         "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -1168,7 +1168,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "doctor passed",
-            "durationMs": 333,
+            "durationMs": 150,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && node --version && npm --version'\\'''",
             "supersededBy": null
           },
@@ -1180,7 +1180,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "install passed",
-            "durationMs": 1360,
+            "durationMs": 455,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci'\\'''",
             "supersededBy": null
           },
@@ -1192,7 +1192,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "lint passed",
-            "durationMs": 208,
+            "durationMs": 244,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run lint)'\\'''",
             "supersededBy": null
           },
@@ -1204,7 +1204,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "lint passed",
-            "durationMs": 223,
+            "durationMs": 218,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/shared && npm run lint)'\\'''",
             "supersededBy": null
           },
@@ -1216,7 +1216,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "lint passed",
-            "durationMs": 202,
+            "durationMs": 204,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/worker && npm run lint)'\\'''",
             "supersededBy": null
           },
@@ -1228,7 +1228,7 @@
             "where": "ran in a clean container",
             "result": "fail",
             "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed)",
-            "durationMs": 388,
+            "durationMs": 281,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
             "supersededBy": "ev-014"
           },
@@ -1240,7 +1240,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "test passed (3 of 3 tests)",
-            "durationMs": 352,
+            "durationMs": 306,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/shared && npm run test)'\\'''",
             "supersededBy": null
           },
@@ -1252,7 +1252,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "test passed (2 of 2 tests)",
-            "durationMs": 290,
+            "durationMs": 250,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/worker && npm run test)'\\'''",
             "supersededBy": null
           },
@@ -1264,7 +1264,7 @@
             "where": "ran in a clean container",
             "result": "fail",
             "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-            "durationMs": 270,
+            "durationMs": 301,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
             "supersededBy": "ev-015"
           },
@@ -1276,7 +1276,7 @@
             "where": "ran in a clean container",
             "result": "fail",
             "summary": "test failed: connection refused on port 5432 (1 of 1 tests failed); it failed again with the network on",
-            "durationMs": 279,
+            "durationMs": 281,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && (cd packages/api && npm run test)'\\'''",
             "supersededBy": null
           },
@@ -1372,7 +1372,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "AGENTS.md:6 `npm run test -w shared` replays",
-            "durationMs": 303,
+            "durationMs": 269,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && npm ci && npm run test -w shared'\\'''",
             "supersededBy": null
           }
@@ -1404,7 +1404,7 @@
           },
           {
             "label": "Skill digest",
-            "value": "4378086aef39"
+            "value": "4dd617c2e86c"
           },
           {
             "label": "Planted faults",
@@ -1758,7 +1758,7 @@
         "dirtyTree": false,
         "rubric": "2026-12-beta",
         "tier": "local-exec",
-        "scriptsDigest": "4378086aef39ec5582cc5b9d0aecb6a6416967f03b70442b7c11cb841b10ef61",
+        "scriptsDigest": "4dd617c2e86cbdcf68f388192b778112e4634bb0e03cca05d29d591a80fc1573",
         "seedPinned": true,
         "clockPinned": true,
         "sealStatus": "Scripts match the agent-readiness-v0.2.0 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest, which shows edits but not who sealed it",
@@ -2891,7 +2891,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "doctor passed",
-            "durationMs": 140,
+            "durationMs": 126,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && node --version && npm --version'\\'''",
             "supersededBy": null
           },
@@ -2903,7 +2903,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "install passed",
-            "durationMs": 9605,
+            "durationMs": 8826,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh'\\'''",
             "supersededBy": null
           },
@@ -2915,7 +2915,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "lint passed",
-            "durationMs": 202,
+            "durationMs": 203,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/api && npm run lint)'\\'''",
             "supersededBy": null
           },
@@ -2927,7 +2927,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "lint passed",
-            "durationMs": 189,
+            "durationMs": 193,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/shared && npm run lint)'\\'''",
             "supersededBy": null
           },
@@ -2939,7 +2939,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "lint passed",
-            "durationMs": 190,
+            "durationMs": 185,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/worker && npm run lint)'\\'''",
             "supersededBy": null
           },
@@ -2951,7 +2951,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "start passed",
-            "durationMs": 2302,
+            "durationMs": 2285,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && bash scripts/agent-start.sh'\\'''",
             "supersededBy": null
           },
@@ -2963,7 +2963,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "test passed (1 of 1 tests)",
-            "durationMs": 240,
+            "durationMs": 265,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/api && npm run test)'\\'''",
             "supersededBy": null
           },
@@ -2975,7 +2975,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "test passed (3 of 3 tests)",
-            "durationMs": 242,
+            "durationMs": 298,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/shared && npm run test)'\\'''",
             "supersededBy": null
           },
@@ -2987,7 +2987,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "test passed (2 of 2 tests)",
-            "durationMs": 245,
+            "durationMs": 225,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && (cd packages/worker && npm run test)'\\'''",
             "supersededBy": null
           },
@@ -3071,7 +3071,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": ".cursor/rules/style.mdc:6 `npm run lint -w api` replays",
-            "durationMs": 192,
+            "durationMs": 215,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm run lint -w api'\\'''",
             "supersededBy": null
           },
@@ -3083,7 +3083,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "AGENTS.md:6 `npm run test -w shared` replays",
-            "durationMs": 233,
+            "durationMs": 241,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm run test -w shared'\\'''",
             "supersededBy": null
           },
@@ -3095,7 +3095,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": "AGENTS.md:7 `npm test` replays",
-            "durationMs": 500,
+            "durationMs": 473,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm test'\\'''",
             "supersededBy": null
           },
@@ -3107,7 +3107,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": ".cursor/skills/verify/SKILL.md:15 `node --version && npm --version` replays",
-            "durationMs": 133,
+            "durationMs": 120,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && node --version && npm --version'\\'''",
             "supersededBy": null
           },
@@ -3119,7 +3119,7 @@
             "where": "ran in a clean container",
             "result": "pass",
             "summary": ".cursor/skills/verify/SKILL.md:56 `npm run test` replays",
-            "durationMs": 503,
+            "durationMs": 493,
             "repro": "docker run --rm --user \"$(id -u):$(id -g)\" -e HOME=/tmp/home -e CI=1 -v \"$PWD\":/work -w /work node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb bash -c 'SA_READINESS_IMAGE_PATH=\"$PATH\" exec bash -lc '\\''export PATH=\"$SA_READINESS_IMAGE_PATH:$PATH\"; unset SA_READINESS_IMAGE_PATH; mkdir -p \"$HOME\" && bash scripts/agent-install.sh && npm run test'\\'''",
             "supersededBy": null
           }
@@ -3151,7 +3151,7 @@
           },
           {
             "label": "Skill digest",
-            "value": "4378086aef39"
+            "value": "4dd617c2e86c"
           },
           {
             "label": "Planted faults",

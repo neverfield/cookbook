@@ -238,6 +238,10 @@ export interface Diagnosis {
   // Composer's problem, PHPStan's first error, Ruby's uncaught error), not a guessed last line, so
   // report text may quote it as the cause.
   fromTool?: boolean;
+  // The output says the step needed something built for one CPU architecture (needs, or null when
+  // it names none), such as a .NET restore with no target for the machine's runtime. Whether that is
+  // this machine's limit or the repo's is decided where the machine is known (replay.ts).
+  architecture?: { needs: string | null; detail: string };
 }
 
 // A secret-shaped value the seal masked in the repo's own text: its pattern and where it came from.
