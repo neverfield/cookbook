@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,7 +94,7 @@ describe("proof environments", () => {
       const note = unclearMachineNote(m) ?? "";
       assert.match(note, hint, what);
       assert.ok(note.includes(`Ask the user once: "${DISPOSABLE_QUESTION}"`) && note.includes("readiness disposable --answer yes|no"), what);
-      const yes = disposableAnswer(draft(), "yes", "yes, it's a throwaway box", undefined, m);
+      const yes = disposableAnswer(draft(), "yes", "yes, it's a throwaway box", undefined, m, () => "yes");
       assert.deepEqual(detectDisposableVm(m, yes), { kind: "declared", label: "a machine the user declared disposable", signals: [`declared by the user ("yes, it's a throwaway box")`] }, what);
       assert.equal(unclearMachineNote(m, yes), null);
     }
@@ -119,6 +119,34 @@ describe("proof environments", () => {
     assert.throws(() => disposableAnswer(draft({ answer: "no", note: "no", at: "t" }), "yes", "actually yes", undefined, m), /asked once per audit/);
     assert.throws(() => disposableAnswer(draft(), "yes", "yes", undefined, machine({ files: ["/.dockerenv"] })), /No need to ask: the audit detected a container/);
     assert.equal(detectDisposableVm(machine({ env: { SA_READINESS_DISPOSABLE: "1", SA_READINESS_VM_DETECT: "on" } })), null, "no variable declares one");
+  });
+
+  test("a yes counts only when the person confirms it at this machine's terminal; a no never asks", () => {
+    const m = machine();
+    const prompts: string[] = [];
+    const typed = (reply: string | null) => (prompt: string) => (prompts.push(prompt), reply);
+    assert.throws(() => disposableAnswer(draft(), "yes", "yes, it's a throwaway box", undefined, m, typed(null)), /needs the person at this machine's terminal[\s\S]*in their own terminal[\s\S]*Level 1 is unproven/, "no terminal: the agent's own yes is refused");
+    assert.match(prompts[0], new RegExp(DISPOSABLE_QUESTION.replace(/\?/, "\\?")));
+    assert.ok(prompts[0].includes(`"yes, it's a throwaway box"`), "the prompt shows the words the agent passed");
+    for (const reply of ["", "no", "n", "yes please do not"]) assert.throws(() => disposableAnswer(draft(), "yes", "yes", undefined, m, typed(reply)), /wasn't confirmed at this machine's terminal/, JSON.stringify(reply));
+    for (const reply of ["yes", " Y ", "YES\n"]) assert.equal(disposableAnswer(draft(), "yes", "yes", undefined, m, typed(reply)).answer, "yes", JSON.stringify(reply));
+    const never = () => assert.fail("asked the terminal");
+    assert.equal(disposableAnswer(draft(), "no", "no, that's my workstation", undefined, m, never).answer, "no", "a no only takes proof away, so it isn't confirmed");
+    assert.throws(() => disposableAnswer(draft(), "yes", DISPOSABLE_QUESTION, undefined, m, never), /repeats the question/, "a refused answer never reaches the terminal");
+    assert.throws(() => disposableAnswer(draft({ answer: "no", note: "no", at: "t" }), "yes", "actually yes", undefined, m, never), /asked once per audit/);
+  });
+
+  test("the terminal confirmation reads the controlling terminal, never stdin, so a piped yes is no answer", async () => {
+    const lib = join(import.meta.dirname, "../skill/agent-readiness/scripts/lib/proofenv.ts");
+    const code = `const { askTerminal } = await import(${JSON.stringify(lib)}); process.stdout.write(JSON.stringify(askTerminal("q? ")));`;
+    // detached: a session of its own, with no controlling terminal, as an agent's shell tool has.
+    const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", code], { detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.end("yes\n");
+    const out: Buffer[] = [];
+    child.stdout.on("data", (b: Buffer) => out.push(b));
+    const status = await new Promise<number | null>((done) => child.on("close", done));
+    assert.equal(status, 0);
+    assert.equal(Buffer.concat(out).toString("utf8"), "null");
   });
 
   test("an answer written into the draft by hand, or through the command without the user's words, never counts", () => {

@@ -726,7 +726,7 @@ function cmdDisposable(a: Args): void {
   const answer = opt(a, "answer");
   audit.environment.disposable = disposableAnswer(audit, answer, opt(a, "note") ?? "", redact);
   saveDraft(p, audit);
-  log(answer === "yes" ? "Recorded the user's yes: this machine is disposable, declared by the user. Host mode here can prove Level 1, and the report says it was declared." : "Recorded the user's no: host mode here stays unproven.");
+  log(answer === "yes" ? "Recorded the user's yes, confirmed at this machine's terminal: this machine is disposable, declared by the user. Host mode here can prove Level 1, and the report says it was declared." : "Recorded the user's no: host mode here stays unproven.");
 }
 
 function cmdAllowHost(a: Args): void {
