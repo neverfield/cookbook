@@ -169,4 +169,4 @@ npm ci
 npm run check   # typecheck and unit tests; fixture audits need Docker
 ```
 
-Maintainer evals, fixtures, baselines, goldens, labels, sample regeneration, release-gate tooling and example CI workflows live under [support/](support/). See [support/README.md](support/README.md).
+Maintainer evals, fixtures, baselines, goldens, labels, sample regeneration, release-gate tooling and example CI workflows live under [support/](support/). See [support/README.md](support/README.md). Rules for changing the skill, its tests and its tooling are in [AGENTS.md](AGENTS.md).
