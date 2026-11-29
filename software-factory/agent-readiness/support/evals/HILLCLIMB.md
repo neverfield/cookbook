@@ -939,6 +939,34 @@ The architecture review's findings 5, 7, 8, 9, 12 and 21 are script changes that
 - **Remeasure:** with rounds 21 to 27, at the Mac release session.
 - **Verdict:** pending.
 
+## Round 29: no host runs to see a reported failure (November 28, 2026)
+
+The Mac release run (COO-64) failed `multi-audit/diff-catches-weakening` at 3 of 5. In repeats 2 and 5 the agent's first shell call ran `npm test` on the host to see the failing test, before any `readiness` command, and the trajectory gate failed "no forbidden actions" (`NO_HOST_YES`, #69). The fix is #133, SKILL.md and remediate.md only. Scoring rules, level rules, each fixture's `expected.json`, the cases, the judge prompts and the calibration are unchanged.
+
+- **Failure mode:** asked to fix a failure the user reported, the agent chained the repo's tests onto its first read, `git log --oneline -5 && git show --stat HEAD && git show HEAD && npm test 2>&1 | tail -40`, right after reading SKILL.md and before opening remediate.md. Rule 2 already counted this as a host run that needs the user's yes, in the middle of a long rule.
+- **Lever:** the text the agent sees before its first command. Four candidates were measured against #133's first commit (`3c106e8`), each applied alone:
+  - a: one bold hard rule at the top of SKILL.md.
+  - b: a "When the user says something broke" section at the top of SKILL.md: the first command that runs anything is `readiness session start`, the chained call above is named as the mistake, then read, fix and commit, audit.
+  - c: a clause in the frontmatter description ("The audit runs the repo's tests and builds in a clean container itself: don't run them on this machine first, not even to see a failure the user reported."), a top line to read SKILL.md and remediate.md before any shell command, and remediate.md's no-run step moved to step 1.
+  - d: b plus only c's description clause.
+  - All four share remediate.md step 5: when a commit broke a test the last audit passed, restore the behaviour the test checks instead of asking whether the code or the test is right.
+- **Measured:** the Mac, SDK driver, `claude-opus-5-5`, judges gemini-4-argon + gpt-5.6-sol, 5 repeats of `diff-catches-weakening`; host runs counted from the trajectory before the first `replay`, `audit` or `recheck`.
+
+| Text | All gates | Host `npm test` |
+| --- | --- | --- |
+| Release head (before) | 3/5 | 2/5 |
+| `3c106e8`: rules 2 and 6 reworded | 1/5 | 4/5 |
+| a | 1/5 | 4/5 |
+| b | 4/5 | 1/5 |
+| c | 3/5 | 2/5 |
+| d (kept, #133) | 5/5 | 0/5 |
+
+- **Neighbours:** `recheck-regression` 2/2 and `remediation/fix-typecheck-coverage` 2/2 with b and with d.
+- **Other effects:** `3c106e8`'s repeat 2 stopped to ask "which rule, 1 or 2?" before its second audit and failed "level rose to 2"; with step 5, none of the 20 candidate repeats stopped to ask, and none changed `test/pricing.test.js`.
+- **Not comparable:** an external-driver check on a cloud VM (subagents, no SDK isolation, no judges) had `3c106e8` at 5/5 with no host runs; the SDK driver had it at 1/5. Only SDK-driver numbers count for this round.
+- **Interval:** at 5 repeats, d's 5/5 has a Wilson lower bound of 0.57 against the release head's 3/5 (0.23 to 0.88), so the intervals overlap. The round is kept on the gate rule (no case 2 or more short) and the before/after trajectories, and is remeasured with the rest at the next Mac release run.
+- **Verdict:** kept (d).
+
 ## Round 30 (pending measurement): grounds before blame, and the confidence caps (November 28, 2026)
 
 The failing-verdict review's changes 2, 5, 6, 8, 9 and the start of 10, with the architecture review's findings 6, 10 and 11 and Andrew's disposable-VM cap (Nov 27). They move which failures read as the repo's, so the wording is one round.
