@@ -178,7 +178,7 @@ describe("time bounds on large repos", () => {
     const bound: ScanBound = { until: Date.now() - 1, scope: { boundMinutes: 3, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
     safetyScan(dir, profile, bound);
     const assets = inventory(dir, dir, [], bound);
-    assert.deepEqual(bound.scope.secrets, { scanned: 0, total: 53 });
+    assert.deepEqual(bound.scope.secrets, { scanned: 0, total: 53, read: 0 });
     assert.deepEqual(bound.scope.assetHistory, { read: 0, total: 2 });
     assert.deepEqual(assets.map((a) => [a.path, a.authors]), [["AGENTS.md", []], ["packages/a/AGENTS.md", []]], "assets are still listed and checked");
     const open: ScanBound = { until: Date.now() + 60000, scope: { ...bound.scope, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
@@ -231,7 +231,28 @@ describe("time bounds on large repos", () => {
     const full = at(53, 53);
     assert.equal(full.state, "met");
     assert.match(full.reason, /over 53 files$/);
-    assert.equal(at(0, 0).state, "met", "a tree with no files has nothing left unread");
+    const empty = at(0, 0);
+    assert.deepEqual([empty.state, empty.reason], ["unknown", "undetermined: the secret scan had no files to read"]);
+  });
+
+  test("a secret scan that read no file for any reason reads safety undetermined, with no time bound hit", () => {
+    const beta = loadRubric("2026-12-beta");
+    const dir = tree({ "package-lock.json": "{}\n", "assets/logo.png": "\u0089PNG\r\n\u001a\n\u0000\u0000\u0000\rIHDR\u0000" }, { git: true });
+    const bound: ScanBound = { until: Date.now() + 60000, scope: { boundMinutes: 3, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
+    safetyScan(dir, buildProfile(dir, dir, beta), bound);
+    assert.deepEqual(bound.scope.secrets, { scanned: 2, total: 2, read: 0 }, "it reached every file and skipped each");
+    const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }], rubric: "2026-12-beta" });
+    audit.profile!.scope = bound.scope;
+    const s = componentStates(audit, beta, "app").safety;
+    assert.deepEqual([s.state, s.reason], ["unknown", "undetermined: the secret scan read none of the 2 files: each was a lockfile, a binary file or the skill's own"]);
+    assert.deepEqual(checkCounts(audit, beta, "safety.execution_boundary"), { passed: 0, failed: 0, notRun: 1 });
+    assert.equal(reportFor(audit).components.included.find((c) => c.id === "app")!.level, 1);
+    assert.doesNotMatch(JSON.stringify(reportFor(audit)), /over \d+ files/);
+
+    audit.profile!.scope = { ...bound.scope, secrets: { scanned: 40, total: 40, read: 0 } };
+    assert.equal(componentStates(audit, beta, "app").safety.state, "unknown", "40 files reached and none read is still nothing read");
+    audit.profile!.scope = { ...bound.scope, secrets: { scanned: 40, total: 40, read: 12 } };
+    assert.match(componentStates(audit, beta, "app").safety.reason, /over 12 files$/, "met counts only the files the patterns ran over");
   });
 
   test("scan --budget-scan samples a large tree, finishes, and says what it sampled", () => {

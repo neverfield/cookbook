@@ -274,7 +274,8 @@ export function heldForReview(audit: Audit): Audit["safety"] {
 
 // "No findings" says what was looked at, so it never reads as a guarantee the scan didn't make.
 function safetyCoverage(audit: Audit): string {
-  const read = audit.profile?.scope?.secrets.scanned;
+  const secrets = audit.profile?.scope?.secrets;
+  const read = secrets ? (secrets.read ?? secrets.scanned) : undefined;
   const over = read === undefined ? "" : ` from ${SECRET_PATTERN_COUNT} secret patterns over ${read} ${read === 1 ? "file" : "files"}`;
   return `no blocking safety findings${over}${listedForReview(audit)}`;
 }
@@ -284,16 +285,23 @@ function listedForReview(audit: Audit): string {
   return listed ? `; ${listed} ${listed === 1 ? "item" : "items"} listed for review` : "";
 }
 
-// A secret scan the time bound stopped before its last file found nothing in the files it never
-// read, so finding nothing there is undetermined, not met. Null when it read every file.
+// Finding nothing in files the secret scan never read is undetermined, not met: a scan that read no
+// file, for any reason, or one the time bound stopped before its last file. Null when it reached
+// every file and read at least one, or when the audit records no scope.
 export function secretScanShort(audit: Audit): string | null {
   const scope = audit.profile?.scope;
-  if (!scope || scope.secrets.scanned >= scope.secrets.total) return null;
+  if (!scope) return null;
   const { scanned, total } = scope.secrets;
+  const read = scope.secrets.read ?? scanned;
   const n = (x: number) => x.toLocaleString("en-US");
   const bound = `before the scan's ${scope.boundMinutes}-minute bound`;
-  if (scanned === 0) return `the secret scan read none of the ${n(total)} files ${bound} (--budget-scan)`;
-  return `no blocking safety findings in the ${n(scanned)} of ${n(total)} files the secret scan read ${bound}; the other ${n(total - scanned)} weren't read (--budget-scan)`;
+  if (total === 0) return "the secret scan had no files to read";
+  if (scanned < total) {
+    if (read === 0) return `the secret scan read none of the ${n(total)} files ${bound} (--budget-scan)`;
+    return `no blocking safety findings in the ${n(scanned)} of ${n(total)} files the secret scan read ${bound}; the other ${n(total - scanned)} weren't read (--budget-scan)`;
+  }
+  if (read === 0) return `the secret scan read none of the ${n(total)} ${total === 1 ? "file" : "files"}: ${total === 1 ? "it was" : "each was"} a lockfile, a binary file or the skill's own`;
+  return null;
 }
 
 // From 2026-12-beta only an item in a file written for agents can hold Level 2: README and
