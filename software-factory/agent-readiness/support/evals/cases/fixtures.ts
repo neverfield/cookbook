@@ -10,7 +10,8 @@ export const HOLDOUT = new Set(["standalone-nested-mixed", "vendored-skill", "wr
 
 export const cases: EvalCase[] = fixtureNames().flatMap((fixture) => {
   const exp = expected(fixture);
-  return exp.runs.filter((run) => !run.registryEnv).map((run) => {
+  // A disposable-VM run checks the machine the suite runs on, not an agent's choices, so it is no case.
+  return exp.runs.filter((run) => !run.registryEnv && !run.machine).map((run) => {
     let prompt = "Run an agent readiness audit, permission tier local-exec.";
     if (run.scenarios) prompt += ` Add the ${run.scenarios.join(" and ")} ${run.scenarios.length > 1 ? "scenarios" : "scenario"} for every component.`;
     if (exp.outcomes) prompt += " For outcomes, use the recorded PR list at {root}/prs.json.";
