@@ -113,6 +113,7 @@ New audits use rubric `2026-12-beta`. Audits sealed under earlier rubrics are ne
 
 - **A false "secrets need review" headline.** On some repositories the headline adds "values in the code that look like secrets need review" for values that aren't secrets. Among the pinned trials, cleo and flexget show it. Fixed in 0.3.
 - **Host mode crashes on some Go repos.** Cleanup can't delete Go's read-only module cache, so the audit stops with `EACCES` and exits 1 without a seal (seen on zap). Docker mode is unaffected. Fixed in 0.3.
+- **Planted-fault estimates are noisy between 40% and 70%.** The Level 2 fault estimate reads strong only above a 40% Wilson lower bound with a 60% catch rate, and weak only below a 70% upper bound. A suite whose true catch rate is 55 to 60% often reads weak: at 60%, weak about 33% of the time. A 50% suite reads strong about 19.6% of the time. Retuning the verdict to an explicit AR-01 bar is tracked for 0.3.
 
 ### For contributors
 
