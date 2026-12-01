@@ -1,10 +1,12 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Site } from "../mutate.ts";
+import type { CiCommand } from "../plan/ci.ts";
 import type { Component } from "../types.ts";
 import { exists, readText } from "../util.ts";
+import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
-import type { DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
+import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
 
 // Owned by the PHP and Ruby group.
 
@@ -97,10 +99,84 @@ function rakeTask(rakefile: string, cls: "Rake::TestTask" | "RSpec::Core::RakeTa
 
 const TEST_TASK = /task\s*\(?\s*[:"']test\b|default:\s*:test|default\s*=>\s*:test/;
 
-function rubyCommands(tree: string, comp: Component): DraftCommand[] {
+const RAKE_LINT_ONLY = /^(rubocop|standard|standardrb|lint|style|format|fmt|reek|brakeman|yard|rdoc|docs?)(?::[\w:-]+)?(?:\[.*\])?$/i;
+const RAKE_NON_TEST = /^(rubocop|standard|standardrb|lint|style|format|fmt|reek|brakeman|yard|rdoc|docs?|release|build|install|clobber|clean|db:[\w:]+|assets:[\w:]+|tailwindcss:[\w:]+|importmap:[\w:]+)(?:\[.*\])?$/i;
+const BARE_RAKE = /^(?:(?:bundle\s+exec\s+)?rake|bin\/rake)(?:\s+(?:-[a-zA-Z]+|--[\w-]+(?:=\S+)?))*$/;
+const RAKE_WITH_ARGS = /^((?:bundle\s+exec\s+)?rake|bin\/rake)\s+(.+)$/;
+const RSPEC_CMD = /^(?:(?:bundle\s+exec\s+)?rspec|bin\/rspec)(?:\s|$)/;
+const RAILS_TEST_CMD = /^(?:(?:bundle\s+exec\s+)?rails|bin\/rails)\s+test(?::[\w:]+)?(?:\s|$)/;
+const OTHER_RUBY_TEST = /^(?:bundle\s+exec\s+)?(?:mtest|minitest|cucumber)(?:\s|$)|^(?:bundle\s+exec\s+)?ruby\s+[^\n]*(?:test|spec)/;
+
+function matchCiRubyCommand(c: CiCommand, hasGemfile: boolean): string | null {
+  if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) return null;
+  const { prefix, body } = splitLeadingEnv(c.command);
+  const withPrefix = (cmd: string) => (prefix ? `${prefix} ${cmd}` : cmd);
+  const bundleWrap = (cmd: string) => (hasGemfile && !/^(?:bundle\s+exec\s+|bin\/)/.test(cmd) ? `bundle exec ${cmd}` : cmd);
+  // Bare `rake` / `bundle exec rake` / `bin/rake`: keep verbatim without appending `test`.
+  if (BARE_RAKE.test(body)) return withPrefix(bundleWrap(body));
+  const rakeArgs = body.match(RAKE_WITH_ARGS);
+  if (rakeArgs) {
+    const tokens = rakeArgs[2].trim().split(/\s+/).filter((t) => t && !t.startsWith("-") && !/^[A-Za-z_]\w*=/.test(t));
+    if (tokens.length === 0) return withPrefix(bundleWrap(body));
+    if (tokens.every((t) => RAKE_NON_TEST.test(t))) return null;
+    return withPrefix(bundleWrap(body));
+  }
+  if (RSPEC_CMD.test(body) || RAILS_TEST_CMD.test(body) || OTHER_RUBY_TEST.test(body)) return withPrefix(bundleWrap(body));
+  return null;
+}
+
+function ciRubyTest(steps: CiCommand[], hasGemfile: boolean, tree: string, dir: string): { command: string; source: string; env: Record<string, string> } | null {
+  for (const c of steps) {
+    const cmd = matchCiRubyCommand(c, hasGemfile);
+    if (cmd) return { command: cmd, source: `${c.file}:${c.line}`, env: c.env };
+  }
+  const make = ciMakeTest(steps, tree, dir, /\b(rake|rspec|rails\s+test|minitest)\b/);
+  return make ? { command: make.command, source: make.source, env: make.env } : null;
+}
+
+function parseRakeDefault(rakefile: string): { deps: string[]; hasBlock: boolean } | null {
+  const m = rakefile.match(/^\s*task\s*\(?\s*(?:default:\s*|[:'"]default['"]?\s*=>\s*)([^\n#]+)/m);
+  const blockOnly = !m ? rakefile.match(/^\s*task\s*\(?\s*[:'"]default['"]?\s*\)?\s*(?:\bdo\b|\{)/m) : null;
+  if (!m && !blockOnly) return null;
+  if (blockOnly) return { deps: [], hasBlock: true };
+  const rhs = m![1].trim();
+  const hasBlock = /\bdo\b|\{/.test(rhs);
+  const clean = rhs.replace(/\s*(?:\bdo\b|\{).*$/, "").replace(/\)\s*$/, "").trim();
+  const pct = clean.match(/^%[iIwW]\[([^\]]+)\]/);
+  if (pct) return { deps: pct[1].trim().split(/\s+/).filter(Boolean), hasBlock };
+  const arr = clean.match(/^\[([^\]]+)\]/);
+  if (arr) {
+    const deps = [...arr[1].matchAll(/[:'"]?([\w:-]+)['"]?/g)].map((x) => x[1]).filter(Boolean);
+    return { deps, hasBlock };
+  }
+  const single = clean.match(/^[:'"]?([\w:-]+)['"]?$/);
+  return { deps: single ? [single[1]] : [], hasBlock };
+}
+
+// True when `bundle exec rake` runs more than a single plain default task (so narrowing to
+// `bundle exec rspec` or `bundle exec rake test` would drop suites, custom options or prerequisites).
+function rakeDefaultPrefersBareRake(rakefile: string, rspec: string | undefined, hasSpec: boolean, rspecTask: string | null): boolean {
+  const def = parseRakeDefault(rakefile);
+  if (!def) return false;
+  if (def.hasBlock) return true;
+  const nonLint = def.deps.filter((d) => !RAKE_LINT_ONLY.test(d));
+  if (nonLint.length >= 2) return true;
+  const testTaskCount = [...rakefile.matchAll(/Rake::TestTask\.new\b/g)].length;
+  const rspecMatches = [...rakefile.matchAll(/RSpec::Core::RakeTask\.new[^\n]*/g)];
+  const rspecHasBlock = rspecMatches.some((x) => /\bdo\b|\{/.test(x[0]));
+  if (rspec && hasSpec) {
+    if (testTaskCount > 0 || rspecMatches.length > 1 || rspecHasBlock) return true;
+    if (nonLint.length === 1 && !(rspecTask === nonLint[0] && rspecMatches.length === 1)) return true;
+    return false;
+  }
+  return testTaskCount > 1;
+}
+
+function rubyCommands(tree: string, comp: Component, ctx?: ContractContext): DraftCommand[] {
   const dir = comp.path;
   const g = gems(tree, dir);
   const locked = exists(join(tree, dir, "Gemfile.lock"));
+  const hasGemfile = exists(join(tree, dir, "Gemfile")) || locked;
   const from = (name: string) => (locked ? `Gemfile.lock ${name}` : `Gemfile or gemspec ${name}`);
   const inBundle = (family: keyof typeof FAMILIES) => FAMILIES[family].find((n) => g.has(n));
   const has = (f: string) => exists(join(tree, dir, f));
@@ -108,9 +184,16 @@ function rubyCommands(tree: string, comp: Component): DraftCommand[] {
   const rspec = inBundle("rspec");
   const rails = inBundle("rails");
   const rspecTask = rakeTask(rakefile, "RSpec::Core::RakeTask");
+  const rspecHasBlock = /RSpec::Core::RakeTask\.new[^\n]*(?:\bdo\b|\{)/.test(rakefile);
   const testTask = rakeTask(rakefile, "Rake::TestTask") ?? (TEST_TASK.test(rakefile) ? "test" : null);
+  const ci = ciRubyTest(ciForPath(ctx?.ci(), tree, dir), hasGemfile, tree, dir);
   const out: DraftCommand[] = [];
-  if (rspec && has("spec")) out.push({ kind: "test", command: "bundle exec rspec", source: from(rspec), reason: "RSpec, which the bundle holds" });
+  if (ci) out.push({ kind: "test", command: ci.command, source: ci.source, reason: "the test command CI runs", tier: "ci", confidence: "declared", env: ci.env });
+  else if (g.has("rake") && rakefile && rakeDefaultPrefersBareRake(rakefile, rspec, has("spec"), rspecTask)) {
+    out.push({ kind: "test", command: "bundle exec rake", source: "Rakefile", reason: "the Rakefile's default task", tier: "task_runner", confidence: "declared" });
+  } else if (rspec && rspecTask && rspecHasBlock && g.has("rake")) {
+    out.push({ kind: "test", command: `bundle exec rake ${rspecTask}`, source: "Rakefile", reason: "the Rakefile's RSpec task", tier: "task_runner", confidence: "declared" });
+  } else if (rspec && has("spec")) out.push({ kind: "test", command: "bundle exec rspec", source: from(rspec), reason: "RSpec, which the bundle holds" });
   else if (rspec && rspecTask && g.has("rake")) out.push({ kind: "test", command: `bundle exec rake ${rspecTask}`, source: "Rakefile", reason: "the Rakefile's RSpec task" });
   else if (rails && has("bin/rails") && has("config/application.rb")) out.push({ kind: "test", command: "bin/rails test", source: "bin/rails", reason: "the Rails app's test runner" });
   else if (g.has("rake") && testTask) out.push({ kind: "test", command: `bundle exec rake ${testTask}`, source: "Rakefile", reason: "the Rakefile's test task" });
@@ -324,7 +407,14 @@ export const ruby: LanguageDef = {
     manifestScripts: null,
     tool: /^(bundle|bundler|ruby|rake|rspec|rails|bin\/rails|bin\/rake)$/,
     countedTests: isTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux).sort((a, b) => workflowRank(a.file) - workflowRank(b.file));
+      for (const c of steps) {
+        const cmd = matchCiRubyCommand(c, true);
+        if (cmd) return { command: cmd, source: `${c.file}:${c.line}` };
+      }
+      return null;
+    },
   },
   mutation: {
     isTest,

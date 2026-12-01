@@ -6,6 +6,7 @@ import type { Rubric } from "./rubric.ts";
 import type { CommandKind, Component, ContractCommand, PackageManager, Profile, SafetyFinding } from "./types.ts";
 import { fail } from "./util.ts";
 import { ciCommands, ciEnvFor, ciTestScript, scriptCalled } from "./plan/ci.ts";
+import type { CiCommand } from "./plan/ci.ts";
 import { DELEGATES } from "./profile.ts";
 import { HOME_DIR } from "./container.ts";
 
@@ -15,8 +16,8 @@ export { requiredPython } from "./languages/python.ts";
 export type { ToolchainCopy, ToolSetup };
 
 // The ecosystem's frozen install, from its language file.
-function frozenInstall(pm: Profile["packageManager"], tree: string, path: string, ignoreScripts: boolean): { command: string; reason: string } {
-  return ecosystemOf(pm)?.install(tree, path, { ignoreScripts }) ?? { command: "true", reason: "no package manager found" };
+function frozenInstall(pm: Profile["packageManager"], tree: string, path: string, ignoreScripts: boolean, ci?: CiCommand[]): { command: string; reason: string } {
+  return ecosystemOf(pm)?.install(tree, path, { ignoreScripts, ci }) ?? { command: "true", reason: "no package manager found" };
 }
 
 // A component a language file's replay hooks install, build and test in an image of its own.
@@ -198,26 +199,20 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   // component's missing toolchain doesn't keep the others from being checked.
   const fallbackFor = declared ? "cmd-repo-install" : undefined;
   if (pm || (!declared && standalone.length === 0 && own.length === 0)) {
-    const install = frozenInstall(pm, tree, ".", ignoreScripts);
+    const install = frozenInstall(pm, tree, ".", ignoreScripts, ci());
     cmds.push({ id: declared ? "cmd-repo-frozen-install" : "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: install.command, source: "readiness", reason: install.reason + hookNote, timeoutSec: timeout, ...(fallbackFor ? { fallbackFor } : {}) });
   }
   for (const c of standalone) {
-    const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts);
+    const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts, ci());
     cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason} in ${c.path}${hookNote}`, timeoutSec: timeout, ...(fallbackFor ? { fallbackFor } : {}) });
   }
   for (const c of own) {
-    const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts);
+    const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts, ci());
     const where = c.path === "." ? "" : ` in ${c.path}`;
     cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason}${where}`, timeoutSec: commandTimeout(rubric, c), ...(fallbackFor ? { fallbackFor } : {}) });
   }
   if (profile.environmentJson?.start) {
     cmds.push({ id: "cmd-repo-start", kind: "start", component: "*", cwd: ".", command: profile.environmentJson.start, source: ".cursor/environment.json start", reason: "the repo's declared services", timeoutSec: 180 });
-  }
-  for (const c of own) {
-    for (const d of hooked(c)!.commands(tree, c)) {
-      const cwd = d.cwd && d.cwd !== "." ? (c.path === "." ? d.cwd : `${c.path}/${d.cwd}`) : c.path;
-      cmds.push(checkOnlyCommand({ id: `cmd-${c.id}-${d.kind}`, kind: d.kind, component: c.id, cwd, command: d.command, source: d.source, reason: d.reason, timeoutSec: commandTimeout(rubric, c), tier: "convention", confidence: "derived" }, {}, null));
-    }
   }
   const ctx: ContractContext = {
     profile,
@@ -230,16 +225,40 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
     checkOnly: checkOnlyCommand,
     makeTestTarget,
   };
+  for (const c of own) {
+    for (const d of hooked(c)!.commands(tree, c, ctx)) {
+      const cwd = d.cwd && d.cwd !== "." ? (c.path === "." ? d.cwd : `${c.path}/${d.cwd}`) : c.path;
+      cmds.push(
+        checkOnlyCommand(
+          {
+            id: `cmd-${c.id}-${d.kind}`,
+            kind: d.kind,
+            component: c.id,
+            cwd,
+            command: d.command,
+            source: d.source,
+            reason: d.reason,
+            timeoutSec: commandTimeout(rubric, c),
+            tier: d.tier ?? "convention",
+            confidence: d.confidence ?? "derived",
+            ...(d.env && Object.keys(d.env).length ? { env: d.env } : {}),
+            ...(d.ciAlternative ? { ciAlternative: d.ciAlternative } : {}),
+          },
+          {},
+          null,
+        ),
+      );
+    }
+  }
   for (const c of assessed) cmds.push(...(sharedOf(c)?.commands(tree, c, ctx) ?? []));
   // From 2026-12-beta a component's commands run with the literal variables CI sets for the step
   // that runs its tests, such as a placeholder database URL its build and tests read.
   if (rubric.attribution) {
     for (const c of assessed) {
-      const testEnv = sharedOf(c)?.testEnv;
-      if (!testEnv) continue;
       const test = cmds.find((k) => k.component === c.id && k.kind === "test");
       if (!test) continue;
-      const env = testEnv(c, test, ctx);
+      const testEnv = sharedOf(c)?.testEnv;
+      const env = testEnv ? testEnv(c, test, ctx) : test.tier === "ci" ? { ...ctx.ciEnvFor(test.cwd, null, test.source), ...test.env } : {};
       if (!Object.keys(env).length) continue;
       const names = Object.keys(env).sort().join(", ");
       for (const k of cmds.filter((x) => x.component === c.id || (c.path === "." && x.component === "*" && x.kind !== "doctor"))) {
@@ -279,7 +298,7 @@ export function makeTargets(text: string | null): string[] {
   return text ? [...text.matchAll(/^([\w.%/-]+)\s*:(?!=)/gm)].map((m) => m[1]) : [];
 }
 
-const TEST_RUN = /\b(npm|pnpm|yarn|bun)\s+(run\s+)?test[\w:.-]*|\b(pytest|vitest|jest|mocha|tox|nox|phpunit|rspec)\b|\b(go|cargo|dotnet|mix)\s+test\b|\bnode\s+--test\b|\bpython3?\s+-m\s+(pytest|unittest)\b/;
+const TEST_RUN = /\b(npm|pnpm|yarn|bun)\s+(run\s+)?test[\w:.-]*|\b(pytest|vitest|jest|mocha|tox|nox|phpunit|pest|rspec|rake)\b|\b(go|cargo|dotnet|mix)\s+test\b|\bnode\s+--test\b|\bpython3?\s+-m\s+(pytest|unittest|[\w.]+\.tests?)\b|\b(?:bin\/rails|php\s+artisan)\s+test\b|\b(?:mvnw?|gradlew?)\b[^\n]*\b(test|verify|check)\b/;
 const MAKE_CALL = /(?:\$\(MAKE\)|\$\{MAKE\}|\bmake)\s+(?:-\S+\s+)*([\w./-]+)/g;
 
 // The Make target that runs the tests, as `make test` does when its recipe, or a target it depends on

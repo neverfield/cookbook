@@ -301,7 +301,11 @@ async function cmdRun(a: Args): Promise<void> {
       }
     }
   } finally {
-    ex?.close();
+    try {
+      ex?.close();
+    } catch {
+      // Teardown errors must not skip scratch disposal or discard collected results.
+    }
     scratch.dispose();
   }
   saveDraft(p, audit);

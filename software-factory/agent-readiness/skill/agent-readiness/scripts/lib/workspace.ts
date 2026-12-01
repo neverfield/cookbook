@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { showFromBranch } from "./history.ts";
-import { tempDir } from "./teardown.ts";
+import { removeTree, tempDir, tryRemoveTree } from "./teardown.ts";
 import { latestRubricVersion, loadRubric, rubricDigest } from "./rubric.ts";
 import { attachAudit, endSession, lease, renewSession } from "./session.ts";
 import type { Audit, ScenarioSpec, Tier } from "./types.ts";
@@ -132,7 +132,7 @@ function treeGit(args: string[], cwd: string, hooks: string): { ok: boolean; std
 function cloneCommit(repo: string, commit: string, dest: string, hooks: string): boolean {
   if (!treeGit(["init", "-q", dest], repo, hooks).ok) return false;
   if (treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok && treeGit(["checkout", "-q", "-f", "--detach", commit], dest, hooks).ok) return true;
-  rmSync(dest, { recursive: true, force: true });
+  removeTree(dest);
   ensureDir(dest);
   return false;
 }
@@ -169,7 +169,7 @@ function copySubmodules(repo: string, commit: string, dest: string, info: TreeIn
       continue;
     }
     const target = join(dest, path);
-    rmSync(target, { recursive: true, force: true });
+    removeTree(target);
     const sub = exportTree(src, sha, target);
     info.submodulesMissing.push(...sub.submodulesMissing.map((s) => `${prefix}${path}/${s}`));
     info.lfsPointers.push(...sub.lfsPointers.map((s) => `${prefix}${path}/${s}`));
@@ -216,7 +216,7 @@ export function exportTree(repo: string, commit: string, dest: string): TreeInfo
 // The audit tree's path is printed and anything can write to it, so every step that reads or
 // runs the repo starts again from the recorded commit.
 export function refreshTree(repo: string, commit: string, dest: string): string {
-  rmSync(dest, { recursive: true, force: true });
+  removeTree(dest);
   exportTree(repo, commit, dest);
   return dest;
 }
@@ -258,9 +258,9 @@ export function discardDraft(p: Paths, id: string): void {
   const f = join(p.work, id, "local.json");
   if (exists(f)) {
     const parent = dirname(readJson<LocalInfo>(f).tree);
-    if (basename(parent).startsWith(`readiness-${id}-`)) rmSync(parent, { recursive: true, force: true });
+    if (basename(parent).startsWith(`readiness-${id}-`)) tryRemoveTree(parent);
   }
-  rmSync(join(p.work, id), { recursive: true, force: true });
+  tryRemoveTree(join(p.work, id));
 }
 
 // Drafts under work/ other than the open one: left by a crash or an older copy of the skill.

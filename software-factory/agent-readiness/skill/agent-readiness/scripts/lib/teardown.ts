@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { constants, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -68,22 +68,90 @@ export interface TempDir {
   keep(): void;
 }
 
+const RETRYABLE_RM = new Set(["EACCES", "EPERM", "ENOTEMPTY", "EBUSY"]);
+
+// Grants owner read/write/search on every directory under `root` without following symlinks, so
+// recursive removal can clear read-only caches (such as Go's 0555 module cache) without touching
+// symlink targets outside the tree.
+function makeDirsWritable(root: string): void {
+  const stack = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let st;
+    try {
+      st = lstatSync(current);
+    } catch {
+      continue;
+    }
+    if (!st.isDirectory()) continue;
+    if ((st.mode & 0o700) !== 0o700) {
+      try {
+        chmodSync(current, (st.mode & 0o777) | 0o700);
+      } catch {
+        // Keep walking siblings even when one directory cannot be chmodded.
+      }
+    }
+    let entries: string[];
+    try {
+      entries = readdirSync(current);
+    } catch {
+      continue;
+    }
+    for (const name of entries) stack.push(join(current, name));
+  }
+}
+
+// Removes a file or folder tree, including nested read-only directories and files created by build
+// or test tools, without following or chmodding symlinks.
+export function removeTree(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 });
+    return;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return;
+    if (!code || !RETRYABLE_RM.has(code)) throw e;
+  }
+  makeDirsWritable(path);
+  rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+}
+
+export function tryRemoveTree(path: string): boolean {
+  try {
+    removeTree(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // A temp folder that is removed when it is disposed of or when the process stops, whichever comes first.
 export function tempDir(prefix: string, base: string = tmpdir()): TempDir {
   const path = mkdtempSync(join(base, prefix));
   const owner: Owner = { pid: process.pid, host: hostname() };
   writeFileSync(join(path, OWNER_FILE), JSON.stringify(owner) + "\n");
   writeFileSync(join(path, TEMP_MARK), "");
-  const drop = onTeardown(() => rmSync(path, { recursive: true, force: true }));
+  const drop = onTeardown(() => {
+    tryRemoveTree(path);
+  });
   return {
     path,
     dispose: () => {
-      drop();
-      rmSync(path, { recursive: true, force: true });
+      if (tryRemoveTree(path)) drop();
     },
     keep: () => {
       drop();
-      rmSync(join(path, OWNER_FILE), { force: true });
+      try {
+        rmSync(join(path, OWNER_FILE), { force: true });
+      } catch {
+        try {
+          const st = lstatSync(path);
+          if (st.isDirectory()) chmodSync(path, (st.mode & 0o777) | 0o700);
+          rmSync(join(path, OWNER_FILE), { force: true });
+        } catch {
+          // Keep must not abort the audit if the owner file could not be removed.
+        }
+      }
     },
   };
 }
@@ -124,8 +192,9 @@ export function orphanedTempDirs(dir: string = tmpdir()): string[] {
 }
 
 export function removeOrphanedTempDirs(dir: string = tmpdir()): string[] {
-  return orphanedTempDirs(dir).map((full) => {
-    rmSync(full, { recursive: true, force: true });
-    return `temp folder ${full}`;
-  });
+  const removed: string[] = [];
+  for (const full of orphanedTempDirs(dir)) {
+    if (tryRemoveTree(full)) removed.push(`temp folder ${full}`);
+  }
+  return removed;
 }
