@@ -111,8 +111,8 @@ export function rustTestCounts(output: string): { passed: number; failed: number
   return seen ? { passed, failed, total: passed + failed } : null;
 }
 
-// The opening of a raw string, r"..." or br#"..."#, up to its quote.
-const RAW = /(?:^|[^\w])b?r(#*)$/;
+// The opening of a raw string, r"...", br#"..."# or cr#"..."#, up to its quote.
+const RAW = /(?:^|[^\w])(?:b|c)?r(#*)$/;
 
 // Whether index `at` of a line is inside a string or a character literal. A quote that isn't a
 // one-character or escaped literal starts a lifetime or a label, as in `&'a str`.
@@ -288,6 +288,200 @@ export function rustQuoted(text: string): Set<number> {
     } else if (ch === "}") {
       depth--;
       if (tests.length && tests.at(-1)!.depth === depth) span(tests.pop()!.from, line, true);
+    }
+  }
+  return out;
+}
+
+// Whether a `cfg(...)` predicate only compiles under `test` (`test` or `all(test, ...)`), never
+// in a non-test build. `not(test)` and `any(test, feature = "...")` return false.
+function cfgIsTest(pred: string): boolean {
+  let i = 0;
+  const ws = () => {
+    while (/\s/.test(pred[i] ?? "")) i++;
+  };
+  const ident = () => {
+    ws();
+    const m = pred.slice(i).match(/^[A-Za-z_][\w]*/);
+    i += m ? m[0].length : 0;
+    return m?.[0] ?? "";
+  };
+  const skipStr = () => {
+    ws();
+    const m = pred.slice(i).match(/^"([^"]*)"/);
+    i += m ? m[0].length : 0;
+  };
+  const list = (): boolean[] => {
+    const out: boolean[] = [];
+    ws();
+    if (pred[i] !== "(") return out;
+    i++;
+    for (ws(); i < pred.length && pred[i] !== ")"; ws()) {
+      out.push(expr());
+      ws();
+      if (pred[i] === ",") i++;
+    }
+    if (pred[i] === ")") i++;
+    return out;
+  };
+  const expr = (): boolean => {
+    const name = ident();
+    ws();
+    if (name === "all") return list().some(Boolean);
+    if (name === "any") {
+      const args = list();
+      return args.length > 0 && args.every(Boolean);
+    }
+    if (name === "not") {
+      list();
+      return false;
+    }
+    if (pred[i] === "=") {
+      i++;
+      skipStr();
+      return false;
+    }
+    return name === "test";
+  };
+  return expr();
+}
+
+// Advance past a Rust attribute (`#[...]` or `#![...]`), respecting strings and comments inside it.
+function skipAttribute(text: string, start: number): { end: number; newlines: number } | null {
+  const open = text[start + 1] === "!" ? start + 2 : start + 1;
+  if (text[open] !== "[") return null;
+  let depth = 0;
+  let newlines = 0;
+  const n = text.length;
+  for (let i = open; i < n; i++) {
+    const ch = text[i];
+    if (ch === "\n") newlines++;
+    else if (ch === "/" && text[i + 1] === "/") {
+      while (i + 1 < n && text[i + 1] !== "\n") i++;
+    } else if (ch === "/" && text[i + 1] === "*") {
+      let nest = 1;
+      for (i += 2; i < n && nest > 0; i++) {
+        if (text[i] === "\n") newlines++;
+        else if (text.startsWith("/*", i)) (nest++, i++);
+        else if (text.startsWith("*/", i)) (nest--, i++);
+      }
+      i--;
+    } else if (ch === '"') {
+      const raw = text.slice(Math.max(0, i - 260), i).match(RAW);
+      const close = raw ? `"${raw[1]}` : '"';
+      for (i++; i < n && !text.startsWith(close, i); i++) {
+        if (!raw && text[i] === "\\") i++;
+        if (text[i] === "\n") newlines++;
+      }
+      i += close.length - 1;
+    } else if (ch === "[") depth++;
+    else if (ch === "]" && --depth === 0) return { end: i, newlines };
+  }
+  return null;
+}
+
+const RUST_TEST_ATTR = /^#\[(?:\s*(?:[A-Za-z_]\w*::)*test\b|\s*rstest\b)/;
+
+// 0-based lines in a Rust source file that only compile under `cargo test`: `#[cfg(test)]` /
+// `#[cfg(all(test, ...))]` items, `#![cfg(test)]` modules/files, `#[test]` / `#[...::test]`
+// functions, and fenced doc-test code blocks inside `///` or `//!` doc comments.
+export function rustTestLines(text: string): Set<number> {
+  const out = new Set<number>();
+  const lines = text.split("\n");
+  let docFence: "///" | "//!" | null = null;
+  lines.forEach((raw, idx) => {
+    const m = raw.match(/^\s*(\/\/\/|\/\/!)(.*)$/);
+    if (!m || (docFence && m[1] !== docFence)) {
+      docFence = null;
+      if (!m) return;
+    }
+    const body = m[2].trim();
+    if (!docFence) {
+      if (/^`{3,}/.test(body)) {
+        docFence = m[1] as "///" | "//!";
+        out.add(idx);
+      }
+    } else {
+      out.add(idx);
+      if (/^`{3,}\s*$/.test(body)) docFence = null;
+    }
+  });
+
+  const span = (from: number, to: number) => {
+    for (let l = from; l <= to; l++) out.add(l);
+  };
+  let line = 0;
+  let depth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let pendingTest: number | null = null;
+  const tests: { from: number; depth: number }[] = [];
+  const n = text.length;
+  for (let i = 0; i < n; i++) {
+    const ch = text[i];
+    if (ch === "\n") line++;
+    else if (ch === "/" && text[i + 1] === "/") {
+      while (i + 1 < n && text[i + 1] !== "\n") i++;
+    } else if (ch === "/" && text[i + 1] === "*") {
+      let nest = 1;
+      for (i += 2; i < n && nest > 0; i++) {
+        if (text[i] === "\n") line++;
+        else if (text.startsWith("/*", i)) (nest++, i++);
+        else if (text.startsWith("*/", i)) (nest--, i++);
+      }
+      i--;
+    } else if (ch === '"') {
+      const raw = text.slice(Math.max(0, i - 260), i).match(RAW);
+      const close = raw ? `"${raw[1]}` : '"';
+      for (i++; i < n && !text.startsWith(close, i); i++) {
+        if (!raw && text[i] === "\\") i++;
+        if (text[i] === "\n") line++;
+      }
+      i += close.length - 1;
+    } else if (ch === "'") {
+      const end = text[i + 1] === "\\" ? text.indexOf("'", i + 2) : text[i + 2] === "'" ? i + 2 : -1;
+      if (end > 0 && !text.slice(i, end).includes("\n")) i = end;
+    } else if (ch === "#" && (text[i + 1] === "[" || (text[i + 1] === "!" && text[i + 2] === "["))) {
+      const inner = text[i + 1] === "!";
+      const skipped = skipAttribute(text, i);
+      if (skipped) {
+        const attrText = text.slice(i, skipped.end + 1);
+        if (inner && attrText.startsWith("#![cfg(")) {
+          const cfg = cfgAt(attrText, 0);
+          if (cfg && cfgIsTest(cfg.pred)) {
+            if (depth === 0) {
+              span(0, lines.length - 1);
+              return out;
+            }
+            tests.push({ from: line, depth: depth - 1 });
+          }
+        } else if (!inner) {
+          if (attrText.startsWith("#[cfg(")) {
+            const cfg = cfgAt(attrText, 0);
+            if (cfg && cfgIsTest(cfg.pred)) pendingTest ??= line;
+          } else if (RUST_TEST_ATTR.test(attrText)) {
+            pendingTest ??= line;
+          }
+        }
+        line += skipped.newlines;
+        i = skipped.end;
+      }
+    } else if (ch === "(") parenDepth++;
+    else if (ch === ")" && parenDepth > 0) parenDepth--;
+    else if (ch === "[") bracketDepth++;
+    else if (ch === "]" && bracketDepth > 0) bracketDepth--;
+    else if (ch === ";" && pendingTest !== null && parenDepth === 0 && bracketDepth === 0) {
+      span(pendingTest, line);
+      pendingTest = null;
+    } else if (ch === "{") {
+      if (pendingTest !== null && parenDepth === 0 && bracketDepth === 0) {
+        tests.push({ from: pendingTest, depth });
+        pendingTest = null;
+      }
+      depth++;
+    } else if (ch === "}") {
+      if (depth > 0) depth--;
+      while (tests.length && tests.at(-1)!.depth === depth) span(tests.pop()!.from, line);
     }
   }
   return out;
