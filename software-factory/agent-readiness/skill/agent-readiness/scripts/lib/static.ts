@@ -411,7 +411,12 @@ export function makeRecipe(tree: string, dir: string, target: string): string {
   for (const d of [dir, "."]) {
     const file = makefileIn(tree, d);
     if (!file) continue;
-    const text = readText(join(tree, file));
+    let text: string;
+    try {
+      text = readText(join(tree, file));
+    } catch {
+      continue;
+    }
     const rule = makeRuleFor(targetsIn(text), target);
     if (!rule) continue;
     const lines = text.split("\n");
