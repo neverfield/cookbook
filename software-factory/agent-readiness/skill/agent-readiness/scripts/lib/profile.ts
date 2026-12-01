@@ -72,8 +72,9 @@ function workspacePatterns(tree: string): string[] {
         continue;
       }
       if (inPackages) {
-        const m = line.match(/^\s*-\s*['"]?([^'"#]+?)['"]?\s*$/);
-        if (m) fromPnpm.push(m[1]);
+        const m = line.match(/^\s*-\s*(?:'([^']+)'|"([^"]+)"|([^#\s][^#]*?))\s*(?:#.*)?$/);
+        const entry = m?.[1] ?? m?.[2] ?? m?.[3]?.trim();
+        if (entry) fromPnpm.push(entry);
         else if (/^\S/.test(line)) inPackages = false;
       }
     }
@@ -128,10 +129,17 @@ interface Claim {
 const claimKind = (c: { language?: Language; manifest?: string | null }): Claim["kind"] => (c.manifest?.endsWith("package.json") ? "js" : c.language === "py" ? "py" : "other");
 const deepestFound = (xs: FoundManifest[], dir: string) => xs.filter((x) => within(dir, x.dir)).sort((a, b) => b.dir.length - a.dir.length)[0];
 
-// Folders that usually hold tests, samples or tooling next to the product. A manifest there is a
-// satellite: it becomes a component only when the repo has nothing else to assess.
-const SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|bench|benchmarks?|plugins?|utils?|configs?|tooling|dev|scripts)$/;
-const EXAMPLE_SEGMENT = /^(samples?|examples?|demos?|bench|benchmarks?)$/;
+// Folders that hold tests, samples, benchmarks or repo tooling rather than the product. A manifest
+// there stays a satellite regardless of change share, and becomes a component only when the repo
+// has nothing else to assess.
+const UNAMBIGUOUS_SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|bench|benches|benchmarks?|tooling|dev|scripts|fuzz|build-logic|buildSrc)$/i;
+// Folder names that are usually satellites, unless the folder holds enough of the repo's changes
+// that it is the product (such as a plugins/ folder holding most of the work).
+const AMBIGUOUS_SATELLITE_SEGMENT = /^(plugins?|utils?|configs?)$/i;
+const SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|bench|benches|benchmarks?|plugins?|utils?|configs?|tooling|dev|scripts|fuzz|build-logic|buildSrc)$/i;
+const EXAMPLE_SEGMENT = /^(samples?|examples?|demos?|bench|benches|benchmarks?)$/i;
+const TOOLS_SEGMENT = /^tools$/i;
+const SATELLITE_SUFFIX = /(?:[-._])(examples?|samples?|demos?|benchmarks?|benches)$/i;
 // Packaging and mobile platform folders, such as a Homebrew formula next to a Rust CLI or the
 // android/ shell of a Flutter app, hold another toolchain's files without being another product.
 const PACKAGING_SEGMENT = /^(HomebrewFormula|Formula|pkg|packaging|android|ios|debian|rpm|snap)$/;
@@ -149,7 +157,7 @@ function packagingSegment(tree: string, dir: string): string | undefined {
 }
 const CONFIG_PACKAGE = /^(@[^/]+\/)?((eslint|prettier|stylelint|babel|jest|vitest|tsconfig|typescript)-config(-[\w.-]+)?|eslint-config|tsconfig|config)$/;
 
-// A Python manifest under docs/ is usually the docs build's requirements, such as Sphinx or MkDocs.
+// A documentation or website folder next to the product is a docs build, not a product component.
 const DOCS_SEGMENT = /^(docs?|documentation|website)$/i;
 
 const SATELLITE_HOLDS = "tests, samples or tooling";
@@ -158,41 +166,57 @@ const PACKAGING_HOLDS = "packaging or a mobile platform shell";
 const hasTestScript = (scripts: Record<string, string> | undefined) => Boolean(scripts?.test && !/no test specified/.test(scripts.test));
 
 // A folder-name hint that the project is a satellite, and the folder the hint names, whose share of
-// changes decides whether the hint holds.
+// changes decides whether an ambiguous hint holds.
 interface Hint {
   reason: string;
   folder: string;
+  overridable: boolean;
 }
 
-function satelliteHint(tree: string, m: FoundManifest): Hint | null {
+interface HintContext extends LayoutOptions {
+  hasRoot?: boolean;
+  files?: string[];
+}
+
+function satelliteHint(tree: string, m: FoundManifest, ctx: HintContext = {}): Hint | null {
   const parts = m.dir.split("/");
   const upTo = (s: string) => parts.slice(0, parts.indexOf(s) + 1).join("/");
-  const segment = parts.find((s) => SATELLITE_SEGMENT.test(s));
-  if (segment) return { reason: `it sits under ${segment}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(segment) };
-  // A Python manifest or a package with no tests under docs/ is the documentation build or site.
-  const docsBuild = m.kind === "py" || (m.kind === "js" && !hasTestScript(readPackageJson(join(tree, m.dir))?.scripts));
-  const docs = docsBuild ? parts.find((s) => DOCS_SEGMENT.test(s)) : undefined;
-  if (docs) return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs) };
+  const unambiguous = parts.find((s) => UNAMBIGUOUS_SATELLITE_SEGMENT.test(s));
+  if (unambiguous) return { reason: `it sits under ${unambiguous}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(unambiguous), overridable: false };
+  const ambiguous = parts.find((s) => AMBIGUOUS_SATELLITE_SEGMENT.test(s));
+  if (ambiguous) return { reason: `it sits under ${ambiguous}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(ambiguous), overridable: true };
+  const toolsSeg = parts.find((s) => TOOLS_SEGMENT.test(s));
+  if (toolsSeg && (ctx.hasRoot || (m.kind === "js" && !hasTestScript(readPackageJson(join(tree, m.dir))?.scripts)))) {
+    return { reason: `it sits under ${toolsSeg}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(toolsSeg), overridable: false };
+  }
+  const docs = parts.find((s) => DOCS_SEGMENT.test(s));
+  if (docs) return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: false };
+  const last = parts[parts.length - 1];
+  if (last && SATELLITE_SUFFIX.test(last)) return { reason: `${last} looks like a sample, demo or benchmark rather than the product`, folder: m.dir, overridable: false };
   const packaging = m.kind === "other" ? packagingSegment(tree, m.dir) : undefined;
-  if (packaging) return { reason: `it sits under ${packaging}/, which usually holds ${PACKAGING_HOLDS} rather than the product`, folder: upTo(packaging) };
+  if (packaging) return { reason: `it sits under ${packaging}/, which usually holds ${PACKAGING_HOLDS} rather than the product`, folder: upTo(packaging), overridable: false };
   const name = m.kind === "js" ? readPackageJson(join(tree, m.dir))?.name : undefined;
-  if (name && CONFIG_PACKAGE.test(name)) return { reason: `${name} is a shared config package, not a product`, folder: m.dir };
+  if (name && CONFIG_PACKAGE.test(name)) return { reason: `${name} is a shared config package, not a product`, folder: m.dir, overridable: false };
+  if (m.kind === "js" && ctx.files) {
+    const tools = toolingOnlyPackage(tree, m.dir, ctx.files, []);
+    if (tools) return { reason: `it holds only tooling (${tools.slice(0, 3).join(", ")}${tools.length > 3 ? ` and ${tools.length - 3} more` : ""}) rather than product code`, folder: m.dir, overridable: false };
+  }
   return null;
 }
 
 export interface LayoutOptions {
   // The share of every counted change under a folder, once the history has been read.
   shareOf?: (dir: string) => number;
-  // A hint demotes only while the folder it names holds less than this share.
+  // An ambiguous hint demotes only while the folder it names holds less than this share.
   hintShare?: number;
 }
 
-// A hint demotes a project to a satellite, unless the folder it names holds enough of the changes
-// that the hint is wrong, as with a plugins/ folder that holds most of the work.
-function satelliteReason(tree: string, m: FoundManifest, opts: LayoutOptions = {}): string | null {
-  const hint = satelliteHint(tree, m);
+// A hint demotes a project to a satellite; ambiguous folder names such as plugins/ stay components
+// when the folder holds enough of the changes.
+function satelliteReason(tree: string, m: FoundManifest, opts: HintContext = {}): string | null {
+  const hint = satelliteHint(tree, m, opts);
   if (!hint) return null;
-  if (opts.shareOf && opts.hintShare !== undefined && opts.shareOf(hint.folder) >= opts.hintShare) return null;
+  if (hint.overridable && opts.shareOf && opts.hintShare !== undefined && opts.shareOf(hint.folder) >= opts.hintShare) return null;
   return hint.reason;
 }
 
@@ -219,8 +243,8 @@ function discoverManifests(tree: string, files: string[], claimed: Claim[], hasR
   for (const [dir, names] of namesByDir(files)) if (!skipSegment(dir, LOCKFILES.some((l) => names.includes(l)))) byDir.set(dir, names);
   const found: FoundManifest[] = [];
   const satellites: (FoundManifest & { reason: string })[] = [];
-  const add = (m: FoundManifest) => {
-    const reason = m.dir === "." ? null : satelliteReason(tree, m, opts);
+  const add = (m: FoundManifest, ctx: HintContext) => {
+    const reason = m.dir === "." ? null : satelliteReason(tree, m, ctx);
     if (reason) satellites.push({ ...m, reason });
     else found.push(m);
   };
@@ -229,6 +253,8 @@ function discoverManifests(tree: string, files: string[], claimed: Claim[], hasR
     const has = (n: string) => names.includes(n);
     const claim = deepest(claimed, dir);
     if (claim?.path === dir) continue;
+    const hasAnyRoot = hasRoot || found.some((f) => f.dir === ".");
+    const ctx: HintContext = { ...opts, hasRoot: hasAnyRoot, files };
     // The deepest project holding the folder: a component already placed, or a Node or Python
     // manifest found above it. A web client inside an unsupported project is still its own.
     const package_ = deepestFound([...found, ...satellites].filter((f) => f.kind !== "other"), dir);
@@ -236,14 +262,30 @@ function discoverManifests(tree: string, files: string[], claimed: Claim[], hasR
     // A Node package with its own lockfile inside a Python project, such as a UI inside a Python
     // package, is a project of its own, and so is a locked Python project inside a Node package.
     const free = (kind: "js" | "py") => !outer || (outer.kind !== "other" && outer.kind !== kind && (kind === "js" ? NODE_LOCKFILES : PY_LOCKFILES).some(has));
-    if (dir !== "." && has("package.json") && free("js") && (!hasRoot || NODE_LOCKFILES.some(has))) {
-      add({ dir, kind: "js", manifest: `${dir}/package.json` });
-      continue;
+    if (dir !== "." && has("package.json") && free("js")) {
+      const m: FoundManifest = { dir, kind: "js", manifest: `${dir}/package.json` };
+      const reason = satelliteReason(tree, m, ctx);
+      if (reason) {
+        satellites.push({ ...m, reason });
+        continue;
+      }
+      if (!hasAnyRoot || NODE_LOCKFILES.some(has)) {
+        found.push(m);
+        continue;
+      }
     }
     const py = pythonManifest(names);
-    if (dir !== "." && py && free("py") && (!hasRoot || !rootPy || PY_LOCKFILES.some(has))) {
-      add({ dir, kind: "py", manifest: `${dir}/${py}` });
-      continue;
+    if (dir !== "." && py && free("py")) {
+      const m: FoundManifest = { dir, kind: "py", manifest: `${dir}/${py}` };
+      const reason = satelliteReason(tree, m, ctx);
+      if (reason) {
+        satellites.push({ ...m, reason });
+        continue;
+      }
+      if (!hasRoot || !rootPy || PY_LOCKFILES.some(has)) {
+        found.push(m);
+        continue;
+      }
     }
     if (claim) continue;
     const rule = UNSUPPORTED_MANIFESTS.find((u) => names.some((n) => u.match.test(n)));
@@ -256,7 +298,7 @@ function discoverManifests(tree: string, files: string[], claimed: Claim[], hasR
     const project = bundle ? `${picked}/${XCODE_MANIFEST[bundle]}` : picked;
     const manifest = dir === "." ? project : `${dir}/${project}`;
     if (workspaceOnly(tree, manifest, rule.language)) continue;
-    add({ dir, kind: "other", manifest, stack: rule.language.detect.refine?.(manifest, readText(join(tree, manifest)), tree) ?? rule.stack, language: rule.language });
+    add({ dir, kind: "other", manifest, stack: rule.language.detect.refine?.(manifest, readText(join(tree, manifest)), tree) ?? rule.stack, language: rule.language }, ctx);
   }
   return { found, satellites };
 }
@@ -366,25 +408,39 @@ function rootApps(tree: string, files: string[], repoName: string): Component[] 
 const JS_SOURCE = /\.(c|m)?[jt]sx?$/;
 const JS_CONFIG = /(^|\/)[^/]*(\.config|rc)\.(c|m)?[jt]s$/;
 
-// A root package.json next to the repo's real projects that holds only repo tooling, such as
-// markdownlint: no dependencies, entry points or tests, and no source of its own. It names the tools,
-// or null when the root is a package.
-function toolingOnlyRoot(tree: string, files: string[], others: Component[], elsewhere: string[]): string[] | null {
-  const pkg = readPackageJson(tree) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
-  if (!pkg || others.length === 0) return null;
+// A package.json that holds only repo or auxiliary tooling (such as markdownlint, prettier,
+// release-it or a Playwright e2e harness): no runtime dependencies, entry points or test script,
+// and no JS/TS product source of its own. Returns the devDependency names, or null when it is a
+// real package.
+function toolingOnlyPackage(tree: string, dir: string, files: string[], elsewhere: string[]): string[] | null {
+  const pkg = readPackageJson(dir === "." ? tree : join(tree, dir)) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
+  if (!pkg) return null;
   const deps = ["dependencies", "peerDependencies", "optionalDependencies"].some((k) => Object.keys((pkg[k] as Record<string, string> | undefined) ?? {}).length > 0);
   const entry = ["main", "module", "exports", "bin", "types", "browser"].some((k) => pkg[k] !== undefined);
-  const test = pkg.scripts?.test && !/no test specified/.test(pkg.scripts.test);
+  const test = hasTestScript(pkg.scripts);
   if (deps || entry || test) return null;
-  const ownSource = files.some((f) => JS_SOURCE.test(f) && !f.endsWith(".d.ts") && !JS_CONFIG.test(f) && !f.split("/").slice(0, -1).some((s) => s.startsWith(".") || SKIP_SEGMENT.test(s)) && ![...others.map((c) => c.path), ...elsewhere].some((p) => within(f, p)));
+  const prefix = dir === "." ? "" : `${dir}/`;
+  const ownSource = files.some((f) => {
+    if (prefix && !f.startsWith(prefix)) return false;
+    const rel = prefix ? f.slice(prefix.length) : f;
+    if (!JS_SOURCE.test(rel) || rel.endsWith(".d.ts") || JS_CONFIG.test(rel)) return false;
+    const parentSegs = rel.split("/").slice(0, -1);
+    if (parentSegs.some((s) => s.startsWith(".") || SKIP_SEGMENT.test(s) || SATELLITE_SEGMENT.test(s) || DOCS_SEGMENT.test(s) || TOOLS_SEGMENT.test(s))) return false;
+    return !elsewhere.some((p) => within(f, p));
+  });
   const tools = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {});
   return ownSource || tools.length === 0 ? null : tools;
+}
+
+function toolingOnlyRoot(tree: string, files: string[], others: Component[], elsewhere: string[]): string[] | null {
+  return toolingOnlyPackage(tree, ".", files, [...others.filter((c) => c.path !== ".").map((c) => c.path), ...elsewhere]);
 }
 
 export interface Layout {
   components: Component[];
   satellites: Profile["satellites"];
   members: NonNullable<Profile["members"]>;
+  excluded: string[];
   units: Unit[];
 }
 
@@ -425,16 +481,17 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
   const excludedDirs = included.length < patterns.length ? workspaceDirs(tree, included).filter((d) => !listed.includes(d)) : [];
   if (included.length) {
     const all = listed.filter((d) => exists(join(tree, d, "package.json")));
+    const rootPkg = readPackageJson(tree);
+    const rootProject = Boolean(rootPkg) && !all.includes(".") && (rootRunsTests(rootPkg?.scripts) || rootTests(files, [...all, ...excludedDirs]));
+    const wsCtx: HintContext = { ...opts, hasRoot: rootProject || all.includes("."), files };
     // Workspace members under tooling/ or examples/ are satellites too, unless nothing else exists.
-    const reasons = new Map(all.map((d) => [d, d === "." ? null : satelliteReason(tree, { dir: d, kind: "js", manifest: `${d}/package.json` }, opts)]));
+    const reasons = new Map(all.map((d) => [d, d === "." ? null : satelliteReason(tree, { dir: d, kind: "js", manifest: `${d}/package.json` }, wsCtx)]));
     const product = all.filter((d) => !reasons.get(d));
     const dirs = product.length ? product : all;
     if (product.length) for (const d of all.filter((x) => reasons.get(x))) memberSatellites.push({ path: d, manifest: `${d}/package.json`, toolchain: "Node", reason: reasons.get(d)! });
     // The workspace root is a project of its own beside its members when it runs a test runner itself,
     // as an app at the root of a pnpm workspace does, or has tests of its own. Members with no test
     // script of their own are then built and tested through the root's test run.
-    const rootPkg = readPackageJson(tree);
-    const rootProject = Boolean(rootPkg) && !dirs.includes(".") && (rootRunsTests(rootPkg?.scripts) || rootTests(files, [...all, ...excludedDirs]));
     const rootRuns = rootProject && rootRunsTests(rootPkg?.scripts);
     const rootId = sanitizeId(rootPkg?.name ?? "root");
     if (rootProject) comps.push({ id: rootId, path: ".", language: languageOf(tree, ".", files), manifest: "package.json", scripts: rootPkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
@@ -473,7 +530,8 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     // A workspace root with no [project] of its own is virtual: only its members are projects.
     if (uvMembers.length && !/^\[project\]/m.test(pyproject(tree))) comps.pop();
     // Members under dev/, scripts/ or docs/ are tooling, as in a Node workspace, unless nothing else is.
-    const uvReasons = new Map(uvMembers.map((d) => [d, satelliteReason(tree, { dir: d, kind: "py", manifest: `${d}/pyproject.toml` }, opts)]));
+    const uvCtx: HintContext = { ...opts, hasRoot: comps.some((c) => c.path === "."), files };
+    const uvReasons = new Map(uvMembers.map((d) => [d, satelliteReason(tree, { dir: d, kind: "py", manifest: `${d}/pyproject.toml` }, uvCtx)]));
     const uvProduct = uvMembers.some((d) => !uvReasons.get(d));
     for (const dir of uvMembers) {
       members.add(dir);
@@ -530,12 +588,15 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     }
   }
   // A tooling-only root would take every change outside the projects and set the level with no tests.
-  const roots = comps.filter((c) => c.path === ".");
-  if (!included.length && roots.length === 1 && roots[0].manifest === "package.json") {
-    const tools = toolingOnlyRoot(tree, files, comps.filter((c) => c.path !== "."), [...memberSatellites.map((s) => s.path), ...satellites.map((s) => s.dir)]);
+  const jsRoot = comps.find((c) => c.path === "." && c.manifest === "package.json");
+  const otherComps = comps.filter((c) => c !== jsRoot && c.stack !== "python-behind-root-package");
+  if (!included.length && jsRoot && otherComps.length > 0) {
+    const tools = toolingOnlyRoot(tree, files, otherComps, [...memberSatellites.map((s) => s.path), ...satellites.map((s) => s.dir)]);
     if (tools) {
-      comps.splice(comps.indexOf(roots[0]), 1);
-      memberSatellites.push({ path: ".", manifest: "package.json", toolchain: "Node", reason: `it holds only repo tooling (${tools.slice(0, 3).join(", ")}${tools.length > 3 ? ` and ${tools.length - 3} more` : ""}) and no product code, so the projects under it are the components` });
+      comps.splice(comps.indexOf(jsRoot), 1);
+      if (!comps.some((c) => c.path === ".")) {
+        memberSatellites.push({ path: ".", manifest: "package.json", toolchain: "Node", reason: `it holds only repo tooling (${tools.slice(0, 3).join(", ")}${tools.length > 3 ? ` and ${tools.length - 3} more` : ""}) and no product code, so the projects under it are the components` });
+      }
     }
   }
   const rootPm = detectPackageManager(tree);
@@ -563,7 +624,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     // By language, so a root build a language file refined (a Gradle build applying the Android
     // plugin) still owns its source folders.
     if ([...rootStacks].some((s) => sameLanguage(s, hit.stack)) && !EXAMPLE_SEGMENT.test(dir)) continue;
-    const holds = SATELLITE_SEGMENT.test(dir) ? SATELLITE_HOLDS : packagingSegment(tree, dir) ? PACKAGING_HOLDS : null;
+    const holds = SATELLITE_SEGMENT.test(dir) ? SATELLITE_HOLDS : DOCS_SEGMENT.test(dir) ? "the documentation build" : TOOLS_SEGMENT.test(dir) ? "repo tooling" : packagingSegment(tree, dir) ? PACKAGING_HOLDS : null;
     if (holds && comps.length > 0) {
       // No manifest of its own: the folder is listed, never one of its source files as if it were one.
       satelliteList.push({ path: dir, manifest: null, toolchain: stack(hit.stack).label, reason: `it sits under ${dir}/, which usually holds ${holds} rather than the product` });
@@ -572,7 +633,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     if (rootOnly && NOT_A_PROJECT.test(dir)) continue;
     comps.push({ ...languageComponent(tree, { id: sanitizeId(dir), path: dir, manifest: null }, hit.stack), lockfile: null });
   }
-  const layout = { components: uniqueIds(comps), satellites: satelliteList, members: memberList };
+  const layout = { components: uniqueIds(comps), satellites: satelliteList, members: memberList, excluded: excludedDirs };
   return { ...layout, units: placeUnits(files, layout, { members, excluded: excludedDirs }) };
 }
 
@@ -744,7 +805,7 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
   const pm = detectPackageManager(tree);
   const counts: ChangeCounts = changeCounts(repo, rubric, commit);
   const hintShare = rubric.components.satelliteHintShare;
-  const { components, satellites, members, units } = discoverLayout(tree, files, basename(repo), hintShare === undefined ? {} : { shareOf: (d) => shareUnder(counts, d), hintShare });
+  const { components, satellites, members, excluded, units } = discoverLayout(tree, files, basename(repo), hintShare === undefined ? {} : { shareOf: (d) => shareUnder(counts, d), hintShare });
   // A folder the file cap left partly unlisted may hold projects the scan never saw. Unless a
   // component already covers it, it's listed with its own share of changes, so it can't vanish.
   for (const dir of cut.filter((d) => !components.some((c) => c.path !== "." && within(c.path, d)))) {
@@ -752,7 +813,11 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
     for (let i = 2; components.some((c) => c.id === id); i++) id = `${sanitizeId(dir)}-${i}`;
     components.push({ id, path: dir, language: "other", manifest: null, scripts: {}, changes: 0, changeShare: 0, assessed: false, lockfile: null, notAssessedReason: capCutReason(maxFiles) });
   }
-  const ownership = assignShares(components, satellites, counts, rubric);
+  const excludedUnits = [...new Set([...units.filter((u) => u.placement === "excluded").map((u) => u.path), ...excluded])];
+  const unitFiles = units
+    .filter((u) => u.path === "." && u.placement === "satellite" && u.manifest)
+    .flatMap((u) => [u.manifest!, ...(u.manifest === "package.json" ? ["pnpm-workspace.yaml", "lerna.json"] : [])]);
+  const ownership = assignShares(components, satellites, counts, rubric, { members, excluded: excludedUnits, unitFiles });
   const totalChanges = ownership.counted ? ownership.changes : components.reduce((s, c) => s + c.changes, 0);
   const supported = components.filter((c) => !c.notAssessedReason && rubric.mutation.languages.includes(c.language === "other" ? "x" : c.language));
   for (const c of components) {

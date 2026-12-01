@@ -271,7 +271,11 @@ function globRegex(pattern: string): RegExp {
 // `{a,b}`, and `!` exclusions, which apply whatever their position in the list. `accept` filters
 // the folders a glob reaches, such as to those with a package.json.
 export function workspaceDirs(tree: string, patterns: string[], accept: (dir: string) => boolean = () => true): string[] {
-  const clean = (p: string) => p.trim().replace(/^\.\//, "").replace(/\/+$/, "");
+  const clean = (p: string) => {
+    const t = p.trim();
+    if (t === "." || /^\.\/+$/.test(t)) return ".";
+    return t.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+  };
   const include = patterns.filter((p) => !p.trim().startsWith("!")).map(clean).filter(Boolean);
   const exclude = patterns.filter((p) => p.trim().startsWith("!")).map((p) => globRegex(clean(p.trim().slice(1))));
   const found = new Set<string>();
