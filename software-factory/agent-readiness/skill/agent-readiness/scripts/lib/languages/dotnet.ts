@@ -1,9 +1,10 @@
 import { readdirSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { exists, listFiles, readText } from "../util.ts";
+import { ciForPath, ciMakeTest, ciTaskRunnerTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { namedAfter } from "./coverage.ts";
 import { cLikeQuoted, cLikeSites } from "./jvm.ts";
-import type { DraftCommand, Ecosystem, LanguageDef, ToolSetup } from "./language.ts";
+import type { ContractContext, DraftCommand, Ecosystem, LanguageDef, ToolSetup } from "./language.ts";
 
 // Microsoft's install script, pinned to a commit of dotnet/install-scripts and checked against its
 // digest before it runs as root in the audit's container: the pattern the audit flags in a repo's
@@ -258,15 +259,47 @@ function testProjects(tree: string, path: string): string[] {
   return portable(tree, path).filter((f) => TEST_PROJECT.test(readText(join(tree, path, f))) || (arcade && ARCADE_TEST_NAME.test(f)));
 }
 
-function dotnetCommands(tree: string, path: string): DraftCommand[] {
+const DOTNET_TEST_CI = /^dotnet\s+test(?:\s|$)/;
+const DOTNET_MAKE_RUNNER = /(?:\bdotnet|\$\(?DOTNET\)?)\s+test\b|\b(xunit|nunit|vstest)\b/i;
+const WINDOWS_TFM_ARG = /(?:^|\s)(?:-f|--framework)(?:=|\s+)['"]?(?:net[1-4]\d+|[^\s'"]*-windows)['"]?(?:\s|$)/i;
+
+type DotnetCiMatch =
+  | { kind: "adopted"; command: string; source: string; env: Record<string, string>; reason: string }
+  | { kind: "fallback_warning"; command: string; source: string };
+
+function ciDotnetTest(tree: string, path: string, ctx?: ContractContext): DotnetCiMatch | null {
+  const steps = ciForPath(ctx?.ci(), tree, path);
+  if (!steps.length) return null;
+  const runner = ciTaskRunnerTest(steps, tree, path, DOTNET_MAKE_RUNNER);
+  if (runner?.runnable) {
+    return { kind: "adopted", command: runner.command, source: runner.source, env: runner.env, reason: "the test command CI runs" };
+  }
+  for (const c of steps) {
+    if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) continue;
+    const { body } = splitLeadingEnv(c.command);
+    if (!DOTNET_TEST_CI.test(body) || WINDOWS_TFM_ARG.test(body)) continue;
+    const cmd = /--no-restore\b/.test(body) ? c.command.trim() : `${c.command.trim()} --no-restore`;
+    return { kind: "adopted", command: cmd, source: `${c.file}:${c.line}`, env: c.env, reason: "the dotnet test command CI runs" };
+  }
+  if (runner) return { kind: "fallback_warning", command: runner.command, source: runner.source };
+  return null;
+}
+
+function dotnetCommands(tree: string, path: string, ctx?: ContractContext): DraftCommand[] {
   const on = targets(tree, path);
   const windows = buildWindows(tree, path);
   const left = windows.length ? `; ${windows.map((p) => basename(p.file)).join(", ")} ${windows.length === 1 ? "needs" : "need"} Windows and ${windows.length === 1 ? "is" : "are"} listed apart` : "";
+  const ci = ciDotnetTest(tree, path, ctx);
   const out: DraftCommand[] = [{ kind: "build", command: each("build", on, " --no-restore"), source: "readiness", reason: `the .NET SDK's build of the restored projects${left}` }];
+  if (ci?.kind === "adopted") {
+    out.push({ kind: "test", command: ci.command, source: ci.source, reason: ci.reason, tier: "ci", confidence: "declared", env: ci.env });
+    return out;
+  }
+  const fallback = ci?.kind === "fallback_warning" ? { confidence: "guessed" as const, ciAlternative: ci.command, note: `; CI runs \`${ci.command}\` (${ci.source}), so this SDK fallback can't seal Level 0` } : null;
   const tests = testProjects(tree, path).filter(inBuild(tree, path));
   const modern = modernFrameworks(tree, path, tests);
-  if (modern) out.push({ kind: "test", command: tests.map((t) => `dotnet test ${t} --no-restore --framework ${modern.get(t)}`).join(" && "), source: "readiness", reason: `the .NET SDK's test run of ${tests.length === 1 ? tests[0] : `${tests.length} test projects`}, offline, each on its .NET target, since a test project also targets .NET Framework, whose tests run only on Windows${left}` });
-  else if (tests.length) out.push({ kind: "test", command: each("test", windows.length ? tests.map((t) => ` ${t}`) : on, " --no-restore"), source: "readiness", reason: `the .NET SDK's test run of ${tests.length === 1 ? tests[0] : `${tests.length} test projects`}, offline${left}` });
+  if (modern) out.push({ kind: "test", command: tests.map((t) => `dotnet test ${t} --no-restore --framework ${modern.get(t)}`).join(" && "), source: "readiness", reason: `the .NET SDK's test run of ${tests.length === 1 ? tests[0] : `${tests.length} test projects`}, offline, each on its .NET target, since a test project also targets .NET Framework, whose tests run only on Windows${left}${fallback?.note ?? ""}`, ...(fallback ? { tier: "convention", confidence: fallback.confidence, ciAlternative: fallback.ciAlternative } : {}) });
+  else if (tests.length) out.push({ kind: "test", command: each("test", windows.length ? tests.map((t) => ` ${t}`) : on, " --no-restore"), source: "readiness", reason: `the .NET SDK's test run of ${tests.length === 1 ? tests[0] : `${tests.length} test projects`}, offline${left}${fallback?.note ?? ""}`, ...(fallback ? { tier: "convention", confidence: fallback.confidence, ciAlternative: fallback.ciAlternative } : {}) });
   return out;
 }
 
@@ -379,7 +412,14 @@ export const dotnet: LanguageDef = {
     manifestScripts: null,
     tool: /^dotnet$/,
     countedTests: isTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux && workflowRank(c.file) < 3 && isRunnableCiCommand(c.command));
+      const hit = steps.find((c) => {
+        const { body } = splitLeadingEnv(c.command);
+        return (/^make\b/.test(body) && /(^|[\s/:._-])(test|tests|spec|check|verify|unit|ci)([\s/:._=-]|$)/i.test(body)) || (DOTNET_TEST_CI.test(body) && !WINDOWS_TFM_ARG.test(body));
+      });
+      return hit ? { command: hit.command.trim(), source: `${hit.file}:${hit.line}` } : null;
+    },
   },
   mutation: {
     isTest,
@@ -402,7 +442,7 @@ export const dotnet: LanguageDef = {
       const pin = globalJson(tree, dir);
       return pin && /"version"\s*:/.test(readText(join(tree, pin))) ? { found: [pin], missing: [] } : { found: [], missing: ["the .NET SDK version (the sdk version in global.json)"] };
     },
-    commands: (tree, comp) => dotnetCommands(tree, comp.path),
+    commands: (tree, comp, ctx) => dotnetCommands(tree, comp.path, ctx),
     // A global.json that pins a feature band the image doesn't ship, such as 10.0.100 under the
     // default `patch` policy next to the image's 10.0.404, gets that exact SDK added from Microsoft's
     // install script, as a CI's setup-dotnet would. Where that can't be fetched the install is blocked.
@@ -429,6 +469,10 @@ export const dotnet: LanguageDef = {
       // A NativeAOT project links with the platform's C toolchain, which the SDK image doesn't ship;
       // Microsoft's Linux prerequisites are clang and zlib1g-dev.
       if (aotProjects(tree, dir).length) out.push({ tool: "clang", spec: "clang and zlib1g-dev (for NativeAOT)", install: "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends clang zlib1g-dev >/dev/null" });
+      // The .NET SDK image doesn't ship GNU Make; add it when CI runs a Make test target.
+      if (ciMakeTest(ciForPath(undefined, tree, dir), tree, dir, DOTNET_MAKE_RUNNER)) {
+        out.push({ tool: "make", spec: "make", install: "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends make >/dev/null" });
+      }
       return out;
     },
     testCounts: dotnetTestCounts,

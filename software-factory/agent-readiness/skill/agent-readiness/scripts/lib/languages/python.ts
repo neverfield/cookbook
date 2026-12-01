@@ -1,7 +1,9 @@
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
+import type { CiCommand } from "../plan/ci.ts";
 import type { Component, ContractCommand, Profile } from "../types.ts";
 import { exists, lastNumber, readText, shellQuote, workspaceDirs } from "../util.ts";
+import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { quotedLines, sitesForLine } from "./fault-sites.ts";
 import { importedFiles, plantable, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef } from "./language.ts";
@@ -28,14 +30,63 @@ export function uvWorkspaceMembers(tree: string): string[] {
   return workspaceDirs(tree, [...list("members"), ...list("exclude").map((p) => `!${p}`)], (d) => d !== "." && exists(join(tree, d, "pyproject.toml")));
 }
 
-// PEP 735 groups that hold a test runner. uv installs the dev group by default; a separate test
-// group has to be asked for, and only where some project in the lock defines it.
+// PEP 735 groups that hold a test runner. uv installs the dev group by default; any other test
+// group (by name or because it declares pytest) has to be asked for, and only where some project
+// in the lock defines it.
 const TEST_GROUP = /^(test|tests|testing)$/;
+const SAFE_NAME = /^[\w.-]+$/;
+const SAFE_PKG = /^[\w.-]+(?:[<>=!~]=?[\w.*+-]+)?$/;
+
+function tomlSection(text: string, header: string): string {
+  const escaped = header.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.match(new RegExp(`^\\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, "m"))?.[1] ?? "";
+}
+
+function declaredGroups(tree: string, dirs: string[]): Set<string> {
+  const groups = new Set<string>();
+  for (const d of dirs) {
+    const section = tomlSection(pyproject(join(tree, d)), "dependency-groups");
+    for (const m of section.matchAll(/^([\w.-]+)\s*=/gm)) groups.add(m[1]);
+  }
+  return groups;
+}
+
+function declaredExtras(tree: string, dirs: string[]): Set<string> {
+  const extras = new Set<string>();
+  for (const d of dirs) {
+    const text = pyproject(join(tree, d));
+    for (const sec of ["project.optional-dependencies", "tool.poetry.extras"]) {
+      for (const m of tomlSection(text, sec).matchAll(/^([\w.-]+)\s*=/gm)) extras.add(m[1]);
+    }
+  }
+  return extras;
+}
+
+function poetryGroups(dir: string): { all: Set<string>; optionalTests: string[] } {
+  const text = pyproject(dir);
+  const all = new Set<string>();
+  const optional = new Set<string>();
+  const hasPytest = new Set<string>();
+  for (const m of text.matchAll(/^\[tool\.poetry\.group\.([\w.-]+)\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/gm)) {
+    all.add(m[1]);
+    if (/^\s*optional\s*=\s*true\b/m.test(m[2])) optional.add(m[1]);
+  }
+  for (const m of text.matchAll(/^\[tool\.poetry\.group\.([\w.-]+)\.dependencies\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/gm)) {
+    all.add(m[1]);
+    if (/^\s*pytest(?:-[\w-]+)?\s*=/m.test(m[2])) hasPytest.add(m[1]);
+  }
+  const optionalTests = [...optional].filter((g) => TEST_GROUP.test(g) || hasPytest.has(g)).sort();
+  return { all, optionalTests };
+}
 
 export function testGroups(tree: string, dirs: string[]): string[] {
   const groups = new Set<string>();
   for (const d of dirs) {
-    const section = pyproject(join(tree, d)).match(/^\[dependency-groups\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1] ?? "";
+    const section = tomlSection(pyproject(join(tree, d)), "dependency-groups");
+    for (const m of section.matchAll(/^([\w.-]+)\s*=\s*\[([\s\S]*?)\]/gm)) {
+      const name = m[1];
+      if (TEST_GROUP.test(name) || (name !== "dev" && /["']pytest\b/.test(m[2]))) groups.add(name);
+    }
     for (const m of section.matchAll(/^([\w.-]+)\s*=/gm)) if (TEST_GROUP.test(m[1])) groups.add(m[1]);
   }
   return [...groups].sort();
@@ -55,8 +106,80 @@ const TOX_CONFIG = (dir: string) => exists(join(dir, "tox.ini")) || exists(join(
 
 // The extras of [project.optional-dependencies] that declare pytest, so the install has the runner.
 export function testExtras(dir: string): string[] {
-  const section = pyproject(dir).match(/^\[project\.optional-dependencies\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1] ?? "";
+  const section = tomlSection(pyproject(dir), "project.optional-dependencies");
   return [...section.matchAll(/^([\w.-]+)\s*=\s*\[([\s\S]*?)\]/gm)].filter((m) => /["']pytest\b/.test(m[2])).map((m) => m[1]).sort();
+}
+
+interface CiInstallHints {
+  extras: Set<string>;
+  groups: Set<string>;
+  allExtras: boolean;
+  allGroups: boolean;
+  reqFiles: string[];
+  installsProject: boolean;
+  withPackages: Set<string>;
+}
+
+const DOCS_REQ = /(^|\/)docs?\//i;
+const TEST_RUNNER_PKG = /^(pytest(?:-[\w-]+)?|tox|nox|coverage|hypothesis|mock|unittest[\w-]*)(?:[<>=!~]=?[\w.*+-]+)?$/i;
+
+function ciPythonInstall(ci: CiCommand[] | undefined, tree: string, path: string): CiInstallHints {
+  const hints: CiInstallHints = { extras: new Set(), groups: new Set(), allExtras: false, allGroups: false, reqFiles: [], installsProject: false, withPackages: new Set() };
+  const dir = join(tree, path);
+  const reqSeen = new Set<string>();
+  for (const c of ciForPath(ci, tree, path)) {
+    if (workflowRank(c.file) >= 3) continue;
+    const { body } = splitLeadingEnv(c.command);
+    const isPip = /^(?:(?:python3?\s+-m\s+|uv\s+)?pip3?)\s+install\b/.test(body);
+    const isUvSync = /^uv\s+sync\b/.test(body);
+    const isUvRun = /^uv\s+run\b/.test(body);
+    const isPoetry = /^poetry\s+(?:install|sync)\b/.test(body);
+    if (!isPip && !isUvSync && !isUvRun && !isPoetry) continue;
+    if (isPip) {
+      for (const m of body.matchAll(/(?:^|\s)['"]?(?:\.\/|\.)\[([^\]]+)\]['"]?(?=\s|$)/g)) {
+        for (const e of m[1].split(",").map((s) => s.trim())) if (SAFE_NAME.test(e)) hints.extras.add(e);
+        hints.installsProject = true;
+      }
+      if (/(?:^|\s)(?:-e\s+|--editable(?:=|\s+))?['"]?(?:\.|\.\/)['"]?(?=\s|$)/.test(body)) hints.installsProject = true;
+      for (const m of body.matchAll(/(?:^|\s)(?:-r|--requirement)(?:=|\s+)['"]?([^\s'"]+)['"]?/g)) {
+        const f = m[1].replace(/^\.\//, "");
+        if (!f.includes("$") && !f.includes("{") && !DOCS_REQ.test(f) && exists(join(dir, f)) && !reqSeen.has(f)) {
+          reqSeen.add(f);
+          hints.reqFiles.push(f);
+        }
+      }
+      for (const m of body.matchAll(/(?:^|\s)--group(?:=|\s+)['"]?([\w.-]+)['"]?/g)) {
+        if (SAFE_NAME.test(m[1])) hints.groups.add(m[1]);
+      }
+    }
+    if (isUvSync || isUvRun) {
+      if (/(?:^|\s)--all-extras(?=\s|$)/.test(body)) hints.allExtras = true;
+      if (/(?:^|\s)--all-groups(?=\s|$)/.test(body)) hints.allGroups = true;
+      for (const m of body.matchAll(/(?:^|\s)--extra(?:=|\s+)['"]?([\w.-]+)['"]?/g)) {
+        if (SAFE_NAME.test(m[1])) hints.extras.add(m[1]);
+      }
+      for (const m of body.matchAll(/(?:^|\s)--(?:only-)?group(?:=|\s+)['"]?([\w.-]+)['"]?/g)) {
+        if (SAFE_NAME.test(m[1])) hints.groups.add(m[1]);
+      }
+      if (isUvRun && /\b(pytest|unittest|tox|nox|manage\.py\s+test|-m\s+[\w.]+\.tests?)\b/.test(body)) {
+        for (const m of body.matchAll(/(?:^|\s)--with(?:=|\s+)['"]?([^\s'"]+)['"]?/g)) {
+          for (const p of m[1].split(",").map((s) => s.trim())) if (SAFE_PKG.test(p) && TEST_RUNNER_PKG.test(p)) hints.withPackages.add(p);
+        }
+      }
+    }
+    if (isPoetry) {
+      if (/(?:^|\s)--all-extras(?=\s|$)/.test(body)) hints.allExtras = true;
+      if (/(?:^|\s)--all-groups(?=\s|$)/.test(body)) hints.allGroups = true;
+      for (const m of body.matchAll(/(?:^|\s)--with(?:=|\s+)['"]?([\w.,-]+)['"]?/g)) {
+        for (const g of m[1].split(",").map((s) => s.trim())) if (SAFE_NAME.test(g)) hints.groups.add(g);
+      }
+      for (const m of body.matchAll(/(?:^|\s)(?:-E|--extras)(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([\w.-]+))/g)) {
+        const raw = m[1] ?? m[2] ?? m[3] ?? "";
+        for (const e of raw.split(/[\s,]+/).map((s) => s.trim())) if (SAFE_NAME.test(e)) hints.extras.add(e);
+      }
+    }
+  }
+  return hints;
 }
 
 // tox runs the tests when the repo configures it and declares pytest nowhere else.
@@ -70,15 +193,33 @@ const pip: Ecosystem = {
   label: "pip",
   lockfiles: [],
   rule: "`pip install` into a fresh virtualenv from a `requirements.txt` that pins every package with `==`; a `pyproject.toml` alone installs but doesn't pin",
-  install: (tree, path) => {
+  install: (tree, path, { ci }) => {
     const dir = join(tree, path);
-    // The test runner is often only in requirements-dev.txt.
-    const dev = exists(join(dir, "requirements-dev.txt")) ? " -r requirements-dev.txt" : "";
-    const extras = testExtras(dir);
-    const project = extras.length ? ` -e '.[${extras.join(",")}]'` : " -e .";
-    const req = exists(join(dir, "requirements.txt")) ? ` -r requirements.txt${dev}` : exists(join(dir, "pyproject.toml")) ? `${project}${dev}` : dev;
+    const hints = ciPythonInstall(ci, tree, path);
+    const hasPyproject = exists(join(dir, "pyproject.toml"));
+    const knownExtras = hasPyproject ? declaredExtras(tree, [path]) : new Set<string>();
+    const knownGroups = hasPyproject ? declaredGroups(tree, [path]) : new Set<string>();
+    const extras = [...new Set([...testExtras(dir), ...[...hints.extras].filter((e) => !hasPyproject || knownExtras.size === 0 || knownExtras.has(e))])].sort();
+    const ciGroups = [...hints.groups].filter((g) => knownGroups.has(g)).sort();
+    const groups = ciGroups.length ? ciGroups : extras.length === 0 && !exists(join(dir, "requirements-dev.txt")) ? testGroups(tree, [path]) : [];
+    const reqList: string[] = [];
+    const addReq = (f: string) => {
+      if (exists(join(dir, f)) && !reqList.includes(f)) reqList.push(f);
+    };
+    addReq("requirements.txt");
+    addReq("requirements-dev.txt");
+    for (const f of hints.reqFiles) addReq(f);
+    const reqFlags = reqList.map((f) => ` -r ${/[^\w./-]/.test(f) ? shellQuote(f) : f}`).join("");
+    const needProject = hasPyproject && (!exists(join(dir, "requirements.txt")) || extras.length > 0 || hints.installsProject);
+    const project = needProject ? (extras.length ? ` -e '.[${extras.join(",")}]'` : " -e .") : "";
+    const groupFlags = groups.map((g) => ` --group ${g}`).join("");
+    const req = exists(join(dir, "requirements.txt")) ? `${reqFlags}${project}${groupFlags}` : `${project}${reqFlags}${groupFlags}`;
     const tox = toxRuns(dir) ? " tox" : "";
-    const why = [extras.length ? `with the ${extras.join(" and ")} ${extras.length > 1 ? "extras" : "extra"}, which declare pytest` : "", tox ? "with tox, which runs the tests" : ""].filter(Boolean).join(", ");
+    const why = [
+      extras.length ? `with the ${extras.join(" and ")} ${extras.length > 1 ? "extras" : "extra"}` : "",
+      groups.length ? `with the ${groups.join(" and ")} ${groups.length > 1 ? "groups" : "group"}` : "",
+      tox ? "with tox, which runs the tests" : "",
+    ].filter(Boolean).join(", ");
     return { command: `python3 -m venv ${VENV} && ${VENV}/bin/pip install -q --disable-pip-version-check${req}${tox}`, reason: `virtualenv install from requirements${why ? `, ${why}` : ""}`, frozen: true };
   },
   unpinned: (tree, path) => {
@@ -96,17 +237,35 @@ const uv: Ecosystem = {
   label: "uv",
   lockfiles: ["uv.lock"],
   rule: "`uv sync --frozen` from a committed `uv.lock`, every workspace member with the dev group and any test group",
-  install: (tree, path) => {
+  install: (tree, path, { ci }) => {
     const dir = join(tree, path);
     const members = uvWorkspaceMembers(dir);
-    const names = testGroups(dir, [".", ...members]);
-    const groups = names.map((g) => ` --group ${g}`).join("");
+    const dirs = [".", ...members];
+    const hints = ciPythonInstall(ci, tree, path);
+    const knownGroups = declaredGroups(dir, dirs);
+    const knownExtras = declaredExtras(dir, dirs);
+    const autoGroups = testGroups(dir, dirs);
+    const ciGroups = [...hints.groups].filter((g) => g !== "dev" && knownGroups.has(g));
+    const names = [...new Set([...autoGroups, ...ciGroups])].sort();
+    const autoExtras = [...new Set(dirs.flatMap((d) => testExtras(join(dir, d))))];
+    const ciExtras = [...hints.extras].filter((e) => knownExtras.has(e));
+    const extras = [...new Set([...autoExtras, ...ciExtras])].sort();
+    const useAllGroups = hints.allGroups && knownGroups.size > 0;
+    const useAllExtras = hints.allExtras && knownExtras.size > 0;
+    const groupFlags = useAllGroups ? " --all-groups" : names.map((g) => ` --group ${g}`).join("");
+    const extraFlags = useAllExtras ? " --all-extras" : extras.map((e) => ` --extra ${e}`).join("");
     const all = members.length ? " --all-packages" : "";
+    const withPkgs = [...hints.withPackages].sort();
+    const extraInstall = withPkgs.length && !useAllGroups && !useAllExtras && names.length === 0 && extras.length === 0 ? ` && uv pip install --python .venv/bin/python ${withPkgs.map((p) => shellQuote(p)).join(" ")}` : "";
     const what = members.length ? "every workspace member from the root uv.lock" : "uv.lock";
-    const withGroups = names.length ? `, with the dev group and the ${names.join(" and ")} ${names.length > 1 ? "groups" : "group"}` : "";
+    const parts = [
+      useAllGroups ? "with all dependency groups" : names.length ? `with the dev group and the ${names.join(" and ")} ${names.length > 1 ? "groups" : "group"}` : "",
+      useAllExtras ? "with all extras" : extras.length ? `with the ${extras.join(" and ")} ${extras.length > 1 ? "extras" : "extra"}` : "",
+    ].filter(Boolean);
+    const suffix = parts.length ? `, ${parts.join(", ")}` : "";
     return exists(join(dir, "uv.lock"))
-      ? { command: `uv sync --frozen${all}${groups}`, reason: `frozen install of ${what}${withGroups}`, frozen: true }
-      : { command: `uv sync${all}${groups}`, reason: "no uv.lock, so the install can't be frozen", frozen: false };
+      ? { command: `uv sync --frozen${all}${groupFlags}${extraFlags}${extraInstall}`, reason: `frozen install of ${what}${suffix}`, frozen: true }
+      : { command: `uv sync${all}${groupFlags}${extraFlags}${extraInstall}`, reason: "no uv.lock, so the install can't be frozen", frozen: false };
   },
   unpinned: (tree, path) => (exists(join(tree, path, "uv.lock")) ? null : NO_LOCKFILE),
 };
@@ -116,31 +275,107 @@ const poetry: Ecosystem = {
   label: "Poetry",
   lockfiles: ["poetry.lock"],
   rule: "`poetry sync` (`poetry install --sync` before Poetry 2) from a committed `poetry.lock`, with the Poetry that wrote it",
-  install: (tree, path) => {
+  install: (tree, path, { ci }) => {
     const dir = join(tree, path);
-    if (!exists(join(dir, "poetry.lock"))) return { command: `${POETRY_ENV} poetry install --no-interaction -v`, reason: "no poetry.lock, so the install can't be frozen", frozen: false };
+    const hints = ciPythonInstall(ci, tree, path);
+    const pg = poetryGroups(dir);
+    const knownExtras = declaredExtras(tree, [path]);
+    const withGroups = [...new Set([...pg.optionalTests, ...[...hints.groups].filter((g) => pg.all.has(g))])].sort();
+    const extras = [...hints.extras].filter((e) => knownExtras.has(e)).sort();
+    const groupFlag = hints.allGroups && pg.all.size > 0 ? " --all-groups" : withGroups.length ? ` --with ${withGroups.join(",")}` : "";
+    const extraFlag = hints.allExtras && knownExtras.size > 0 ? " --all-extras" : extras.map((e) => ` --extras ${e}`).join("");
+    if (!exists(join(dir, "poetry.lock"))) return { command: `${POETRY_ENV} poetry install${groupFlag}${extraFlag} --no-interaction -v`, reason: "no poetry.lock, so the install can't be frozen", frozen: false };
     // Both refuse a poetry.lock that no longer matches pyproject.toml; Poetry 2 renamed install --sync to sync.
     // -v prints the cause behind "All attempts to connect to pypi.org failed", such as a PermissionError.
     const major = Number(poetryVersion(dir)?.split(".")[0] ?? 2);
-    return { command: `${POETRY_ENV} poetry ${major >= 2 ? "sync" : "install --sync"} --no-interaction -v`, reason: "frozen install from poetry.lock, with every non-optional group", frozen: true };
+    return { command: `${POETRY_ENV} poetry ${major >= 2 ? "sync" : "install --sync"}${groupFlag}${extraFlag} --no-interaction -v`, reason: "frozen install from poetry.lock, with every non-optional group", frozen: true };
   },
   unpinned: (tree, path) => (exists(join(tree, path, "poetry.lock")) ? null : NO_LOCKFILE),
 };
 
+const UV_RUN_PREFIX = /^uv\s+run(?:\s+(?:--(?:frozen|locked|no-sync|all-extras|all-groups|all-packages|no-dev|isolated)|(?:--(?:extra|group|only-group|with|python|directory|package)|-p)\s+\S+|--(?:extra|group|only-group|with|python|directory|package)=\S+))*\s+/;
+const POETRY_RUN_PREFIX = /^poetry\s+run\s+/;
+const TOX_LINT_ONLY = /(?:^|\s)(?:-e|-s|--session)(?:=|\s+)['"]?(?:lint|flake8|mypy|ruff|black|isort|format|fmt|docs?|typecheck|typing|style|pre-commit)['"]?(?=\s|$)/i;
+const IGNORED_PY_DIRS = new Set(["tests", "test", "docs", "doc", "scripts", "examples", "benchmarks", "build", "dist", "node_modules", "venv", ".venv", ".readiness-venv"]);
+
+function matchCiPython(c: CiCommand, pythonBin: string): string | null {
+  if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) return null;
+  const { prefix, body } = splitLeadingEnv(c.command);
+  const withPrefix = (cmd: string) => (prefix ? `${prefix} ${cmd}` : cmd);
+  const unwrapped = body.replace(UV_RUN_PREFIX, "").replace(POETRY_RUN_PREFIX, "").trim();
+  // `python -m <package>.tests` / `python3 -m <package>.tests` / `python -m unittest ...` / `python -m pytest ...`
+  const pyMod = unwrapped.match(/^python(?:3(?:\.\d+)?)?\s+((?:-[A-Za-z0-9]+(?:\s+\S+)?\s+)*-m\s+(?:pytest|unittest|[\w.]+\.tests?)(?:\s+.*)?)$/);
+  if (pyMod) return withPrefix(`${pythonBin} ${pyMod[1]}`);
+  // Direct `pytest ...`
+  const pytest = unwrapped.match(/^pytest(?:\s+(.*))?$/);
+  if (pytest) return withPrefix(pytest[1] ? `${pythonBin} -m pytest ${pytest[1]}` : `${pythonBin} -m pytest`);
+  // Django `python manage.py test ...`
+  const django = unwrapped.match(/^python(?:3(?:\.\d+)?)?\s+((?:[\w./-]+\/)?manage\.py\s+test(?:\s+.*)?)$/);
+  if (django) return withPrefix(`${pythonBin} ${django[1]}`);
+  // `tox` / `nox` (non-lint)
+  const toxNox = unwrapped.match(/^(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?(tox|nox)(?:\s+(.*))?$/);
+  if (toxNox && !TOX_LINT_ONLY.test(toxNox[2] ?? "")) {
+    return withPrefix(toxNox[2] ? `${pythonBin} -m ${toxNox[1]} ${toxNox[2]}` : `${pythonBin} -m ${toxNox[1]}`);
+  }
+  return null;
+}
+
+function ciPythonTest(steps: CiCommand[], tree: string, path: string, pythonBin: string, venvBinDir: string): { command: string; source: string; env: Record<string, string> } | null {
+  for (const c of steps) {
+    const cmd = matchCiPython(c, pythonBin);
+    if (cmd) return { command: cmd, source: `${c.file}:${c.line}`, env: c.env };
+  }
+  const make = ciMakeTest(steps, tree, path, /\b(pytest|unittest|manage\.py\s+test|tox|nox|python3?\s+-m\s+[\w.]+\.tests?)\b/);
+  if (make) {
+    return { command: `PATH="$PWD/${venvBinDir}:$PATH" ${make.command}`, source: make.source, env: make.env };
+  }
+  return null;
+}
+
+// Package-scoped test module (`<pkg>/tests/__main__.py` or `<pkg>/tests.py` with `__main__`), in
+// root or `src/` layout, for repos invoked via `python -m <pkg>.tests`.
+function pythonModuleTest(dir: string): string | null {
+  const candidates: string[] = [];
+  for (const base of [dir, join(dir, "src")]) {
+    if (!exists(base)) continue;
+    let entries;
+    try {
+      entries = readdirSync(base, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith(".") || e.name.startsWith("_") || IGNORED_PY_DIRS.has(e.name)) continue;
+      if (!/^[A-Za-z_]\w*$/.test(e.name)) continue;
+      const pkgDir = join(base, e.name);
+      if (!exists(join(pkgDir, "__init__.py"))) continue;
+      if (exists(join(pkgDir, "tests", "__main__.py"))) candidates.push(`${e.name}.tests`);
+      else if (exists(join(pkgDir, "tests.py")) && /__main__|unittest\.main/.test(readText(join(pkgDir, "tests.py")))) candidates.push(`${e.name}.tests`);
+    }
+  }
+  const unique = [...new Set(candidates)];
+  return unique.length === 1 ? unique[0] : null;
+}
+
 // uv sync and Poetry install into .venv; a uv workspace has one, at its root.
-function pythonTest(tree: string, path: string, pm: Profile["packageManager"], workspaceMember: boolean): string | null {
+function pythonTest(tree: string, path: string, pm: Profile["packageManager"], workspaceMember: boolean, ctx?: ContractContext): { command: string; source?: string; reason?: string; tier: "ci" | "convention"; confidence: "declared" | "derived"; env?: Record<string, string> } | null {
   const dir = join(tree, path);
   const up = workspaceMember ? path.split("/").map(() => "..").join("/") + "/" : "";
-  const python = pm === "uv" || pm === "poetry" ? `${up}.venv/bin/python` : `${VENV}/bin/python`;
+  const venvBinDir = pm === "uv" || pm === "poetry" ? `${up}.venv/bin` : `${VENV}/bin`;
+  const python = `${venvBinDir}/python`;
+  const ci = ciPythonTest(ciForPath(ctx?.ci(), tree, path), tree, path, python, venvBinDir);
+  if (ci) return { command: ci.command, source: ci.source, reason: "the test command CI runs", tier: "ci", confidence: "declared", env: ci.env };
   // A workspace member runs the root's pytest when the root declares it.
   const dirs = workspaceMember ? [dir, tree] : [dir];
   const reqs = dirs.flatMap((d) => ["requirements.txt", "requirements-dev.txt", "pyproject.toml"].map((f) => (exists(join(d, f)) ? readText(join(d, f)) : ""))).join("\n");
-  if (PYTEST_DECLARED.test(reqs) || dirs.some((d) => exists(join(d, "pytest.ini")) || exists(join(d, "conftest.py")))) return `${python} -m pytest -q`;
+  if (PYTEST_DECLARED.test(reqs) || dirs.some((d) => exists(join(d, "pytest.ini")) || exists(join(d, "conftest.py")))) return { command: `${python} -m pytest -q`, tier: "convention", confidence: "derived" };
   const project = djangoProject(dir);
-  if (project === ".") return `${python} manage.py test`;
-  if (project) return `${python} ${project}/manage.py test ${project}/`;
-  if (pm === "pip" && toxRuns(dir)) return `${python} -m tox`;
-  if (exists(join(dir, "tests"))) return `${python} -m unittest discover -s tests -t .`;
+  if (project === ".") return { command: `${python} manage.py test`, tier: "convention", confidence: "derived" };
+  if (project) return { command: `${python} ${project}/manage.py test ${project}/`, tier: "convention", confidence: "derived" };
+  if (pm === "pip" && toxRuns(dir)) return { command: `${python} -m tox`, tier: "convention", confidence: "derived" };
+  const modTest = pythonModuleTest(dir);
+  if (modTest) return { command: `${python} -m ${modTest}`, tier: "convention", confidence: "derived" };
+  if (exists(join(dir, "tests"))) return { command: `${python} -m unittest discover -s tests -t .`, tier: "convention", confidence: "derived" };
   return null;
 }
 
@@ -186,8 +421,24 @@ function pythonImage(tree: string, dir: string, pm: Profile["packageManager"]): 
 const PY_MANAGERS = new Set<Profile["packageManager"]>(["pip", "uv", "poetry"]);
 
 function pythonCommands(tree: string, c: Component, ctx: ContractContext): ContractCommand[] {
-  const test = pythonTest(tree, c.path, c.packageManager ?? ctx.profile.packageManager, c.stack === "uv-workspace" && c.path !== "." && !c.packageManager);
-  return test ? [{ id: `cmd-${c.id}-test`, kind: "test", component: c.id, cwd: c.path, command: test, source: c.manifest ?? "readiness", reason: "discovered test runner", timeoutSec: ctx.timeoutSec, tier: "convention", confidence: "derived" }] : [];
+  const test = pythonTest(tree, c.path, c.packageManager ?? ctx.profile.packageManager, c.stack === "uv-workspace" && c.path !== "." && !c.packageManager, ctx);
+  return test
+    ? [
+        {
+          id: `cmd-${c.id}-test`,
+          kind: "test",
+          component: c.id,
+          cwd: c.path,
+          command: test.command,
+          source: test.source ?? c.manifest ?? "readiness",
+          reason: test.reason ?? "discovered test runner",
+          timeoutSec: ctx.timeoutSec,
+          tier: test.tier,
+          confidence: test.confidence,
+          ...(test.env && Object.keys(test.env).length ? { env: test.env } : {}),
+        },
+      ]
+    : [];
 }
 
 // pytest and unittest.
@@ -231,7 +482,14 @@ export const python: LanguageDef = {
     manifestScripts: null,
     tool: /^(python3?|pip3?|pytest|uv|uvx|poetry|tox|nox)$/,
     countedTests: isPyTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux).sort((a, b) => workflowRank(a.file) - workflowRank(b.file));
+      for (const c of steps) {
+        const cmd = matchCiPython(c, "python3");
+        if (cmd) return { command: cmd, source: `${c.file}:${c.line}` };
+      }
+      return null;
+    },
   },
   mutation: {
     isTest: isPyTest,
@@ -256,14 +514,21 @@ export const python: LanguageDef = {
       if (pms.has("poetry")) parts.push("poetry --version");
       return parts;
     },
-    // Poetry in the Python image, the version that wrote poetry.lock.
+    // Poetry in the Python image, the version that wrote poetry.lock; plus `make` when CI invokes a Makefile test target.
     setup: (tree, pms) => {
+      const out: { tool: string; spec: string; install: string }[] = [];
       const poetryDir = pms.get("poetry");
-      if (poetryDir === undefined) return [];
-      const version = poetryVersion(join(tree, poetryDir));
-      const spec = version ? `poetry==${version}` : "poetry";
-      const venv = "/opt/readiness-poetry";
-      return [{ tool: "poetry", spec, install: `python3 -m venv ${venv} && ${venv}/bin/pip install -q --disable-pip-version-check ${shellQuote(spec)} && ln -sf ${venv}/bin/poetry /usr/local/bin/poetry` }];
+      if (poetryDir !== undefined) {
+        const version = poetryVersion(join(tree, poetryDir));
+        const spec = version ? `poetry==${version}` : "poetry";
+        const venv = "/opt/readiness-poetry";
+        out.push({ tool: "poetry", spec, install: `python3 -m venv ${venv} && ${venv}/bin/pip install -q --disable-pip-version-check ${shellQuote(spec)} && ln -sf ${venv}/bin/poetry /usr/local/bin/poetry` });
+      }
+      const pyDirs = [...new Set([...pms.entries()].filter(([pm]) => PY_MANAGERS.has(pm as Profile["packageManager"])).map(([, d]) => d))];
+      if (pyDirs.some((d) => ciMakeTest(ciForPath(undefined, tree, d), tree, d, /\b(pytest|unittest|manage\.py\s+test|tox|nox|python3?\s+-m\s+[\w.]+\.tests?)\b/) !== null)) {
+        out.push({ tool: "make", spec: "make", install: "command -v make >/dev/null || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq make >/dev/null)" });
+      }
+      return out;
     },
     commands: pythonCommands,
     // Python components in the Node image, as with --image, need the venv module it lacks.

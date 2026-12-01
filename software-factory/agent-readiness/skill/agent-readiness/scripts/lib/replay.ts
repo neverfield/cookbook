@@ -733,7 +733,7 @@ export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor
         ? { ok: false, why: `the audit couldn't add ${unadded.map((t) => t.spec).join(", ")}` }
         : { ok: true, what: ex.imageSource === "repo" ? "the repo's declared image" : check?.status === "pass" ? `the toolchain check (\`${check.command}\`) passed` : "the audit's image, with no toolchain check" };
   const counts = r.cmd.kind === "test" && r.outcome ? countTests(audit.profile, r.cmd.component, r.outcome.output) : null;
-  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, counts };
+  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts };
 }
 
 // A credential only the failing output names has no place in the tree, so it sits at the repo root:
