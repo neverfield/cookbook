@@ -9,7 +9,7 @@ import type { Site } from "../mutate.ts";
 import type { CiCommand } from "../plan/ci.ts";
 import type { Rubric } from "../rubric.ts";
 import type { Stack } from "../support.ts";
-import type { CommandKind, Component, ContractCommand, Diagnosis, Language, PackageManager, Profile } from "../types.ts";
+import type { CommandKind, CommandTier, Component, ContractCommand, Diagnosis, Language, PackageManager, Profile } from "../types.ts";
 
 // A frozen install, or the closest the folder allows, and why.
 export interface InstallPlan {
@@ -32,7 +32,7 @@ export interface Ecosystem {
   lockfiles: string[];
   // The rule in one sentence, as references/levels.md states it.
   rule: string;
-  install(tree: string, path: string, opts: { ignoreScripts: boolean }): InstallPlan;
+  install(tree: string, path: string, opts: { ignoreScripts: boolean; ci?: CiCommand[] }): InstallPlan;
   // Why the committed files don't pin every dependency, or null when they do. Read before anything runs.
   unpinned(tree: string, path: string): string | null;
 }
@@ -82,6 +82,10 @@ export interface DraftCommand {
   reason: string;
   // Relative to the component; the component's folder when omitted.
   cwd?: string;
+  tier?: CommandTier;
+  confidence?: "declared" | "derived" | "guessed";
+  env?: Record<string, string>;
+  ciAlternative?: string;
 }
 
 // A tool a frozen install needs that the image doesn't ship, added as the image's user with the
@@ -157,7 +161,7 @@ export interface ReplayHooks {
   // The toolchain condition: files that pin the toolchain's version (`found`, tree-relative), and
   // what is missing, phrased to follow "missing ", such as "the Go version (the go line in go.mod)".
   pins(tree: string, dir: string): { found: string[]; missing: string[] };
-  commands(tree: string, comp: Component): DraftCommand[];
+  commands(tree: string, comp: Component, ctx?: ContractContext): DraftCommand[];
   // The test runner's own count, so a run that reports failures and exits 0 still fails, and the
   // report says how many passed. Omitted: the runners diagnose.ts knows.
   testCounts?(output: string): { passed: number; failed: number; total: number } | null;
@@ -235,6 +239,8 @@ export interface ManifestScripts {
 // The rules the language-neutral checks read for one language. Every key must be given; null says
 // this language has no rule for that check, and a report says "not checked for <label>" rather
 // than an all-clear (notCheckedFor in index.ts).
+export type CiTestMatch = { script: string; called: string; source: string } | { command: string; source: string };
+
 export interface LanguageChecks {
   // `readiness diff`: which paths are test files, and which added lines are skip markers or test
   // cases.
@@ -261,7 +267,7 @@ export interface LanguageChecks {
   countedTests: ((path: string) => boolean) | null;
   // From 2026-12-beta: the test command the repo's CI runs for a component, read from its GitHub
   // Actions run steps, which outranks the one the manifest names.
-  ciTest: ((comp: Component, ctx: ContractContext) => { script: string; called: string; source: string } | null) | null;
+  ciTest: ((comp: Component, ctx: ContractContext) => CiTestMatch | null) | null;
 }
 
 export interface LanguageDef {

@@ -146,6 +146,9 @@ export interface ContractCommand {
   confidence?: "declared" | "derived" | "guessed";
   // Literal variables the repo's CI workflow sets for the step that runs this command's script.
   env?: Record<string, string>;
+  // When a convention fallback ran while CI specifies a different task-runner entry point, names it
+  // so a failure under the fallback is left undetermined rather than sealing Level 0.
+  ciAlternative?: string;
 }
 
 export type CommandTier = "override" | "ci" | "environment" | "task_runner" | "manifest" | "convention";
