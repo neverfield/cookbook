@@ -301,7 +301,7 @@ export function workspaceDirs(tree: string, patterns: string[], accept: (dir: st
   let walked = false;
   for (const p of include) {
     if (!GLOB_CHARS.test(p)) {
-      if (existsSync(join(tree, p)) && statSync(join(tree, p)).isDirectory()) found.add(p);
+      if (statOrNull(join(tree, p))?.isDirectory()) found.add(p);
       continue;
     }
     if (!walked) {
