@@ -1,0 +1,6 @@
+{
+  "schema": "agent-readiness/holdout-record@1",
+  "kind": "commitment",
+  "date": "2026-12-01",
+  "commitment": "f86171703c6d2d3821abfb72222273e1529ce3be41fa79a1bff9c4932cebb469"
+}
