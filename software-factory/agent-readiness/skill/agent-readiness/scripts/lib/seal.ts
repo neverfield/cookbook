@@ -9,6 +9,8 @@ import type { NamedValue } from "./history.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { activeComponents, capAt, componentLevel, level3Run, outcomeLevel, partialCoverage, previousAtLevel3, recheckStates, repoLevel, scenariosFor, statesOf } from "./levels.ts";
 import { emptyStats } from "./outcomes.ts";
+import type { ContainerModeMarker } from "./preview.ts";
+import { containerModeMarker } from "./preview.ts";
 import { budgetFloors, checkExecutors, groundContext, makeExecutors, newBudget, phaseRow, reapOrphans, registryValuesOf, revealMutants, runContracts, workspacePackages } from "./replay.ts";
 import type { Executors, PhaseResult } from "./replay.ts";
 import type { ModelInput, NarrationChoices } from "./model.ts";
@@ -462,7 +464,7 @@ export interface RecheckOptions {
   log: (s: string) => void;
 }
 
-export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: HistoryLine; record: unknown }> {
+export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: HistoryLine; record: unknown; containerMode?: ContainerModeMarker }> {
   const { audit } = loadSealedAudit(p, "latest");
   const rubric = loadRubric(audit.rubric);
   const history = readHistory(p);
@@ -545,6 +547,12 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
   const repoLevelNow = (vals.length ? Math.min(...vals) : 0) as Level;
   const id = `rck-${today()}-${audit.seed.pinned ? sha256(`${audit.id}:${nowIso()}`).slice(0, 4) : randomHex(2)}`;
   const firstFail = failed[0];
+  const isContainer = Boolean(
+    work.environment.containerRuntime ||
+      work.environment.containerMode ||
+      exs.groups.some((g) => g.ex.where === "container" && !g.ex.unavailable),
+  );
+  const containerMode = isContainer ? (work.environment.containerMode ?? containerModeMarker()) : undefined;
   const line: HistoryLine = {
     id,
     kind: "recheck",
@@ -564,9 +572,10 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     outcomes: null,
     seedPinned: audit.seed.pinned,
     ...(audit.clockPinned ? { clockPinned: true } : {}),
+    ...(containerMode ? { containerPreview: true } : {}),
   };
-  const record = { schema: "agent-readiness/recheck@1", id, from: audit.id, at: nowIso(), commit, environment: work.environment, results: judged.map(({ r, row, j }) => ({ id: r.cmd.id, kind: r.cmd.kind, component: r.cmd.component, status: RECORD_WORD[j.verdict], exitCode: r.outcome?.exitCode ?? null, diagnosis: r.diagnosis, ...(j.verdict === "blocked" || j.verdict === "undetermined" ? { reason: j.reason } : {}), ...(r.blocked ? { blocked: r.blocked } : {}), ...(row.attribution ? { attribution: row.attribution } : {}), note: r.note })) };
+  const record = { schema: "agent-readiness/recheck@1", id, from: audit.id, at: nowIso(), commit, ...(containerMode ? { containerMode } : {}), environment: work.environment, results: judged.map(({ r, row, j }) => ({ id: r.cmd.id, kind: r.cmd.kind, component: r.cmd.component, status: RECORD_WORD[j.verdict], exitCode: r.outcome?.exitCode ?? null, diagnosis: r.diagnosis, ...(j.verdict === "blocked" || j.verdict === "undetermined" ? { reason: j.reason } : {}), ...(r.blocked ? { blocked: r.blocked } : {}), ...(row.attribution ? { attribution: row.attribution } : {}), note: r.note })) };
   storeRecheck(p, id, record, namedValues(audit));
   appendHistory(p, line, namedValues(audit));
-  return { line, record };
+  return { line, record, ...(containerMode ? { containerMode } : {}) };
 }

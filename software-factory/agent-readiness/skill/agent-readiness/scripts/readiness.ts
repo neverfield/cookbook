@@ -10,11 +10,11 @@ import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } 
 import { auditIds, loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
 import { foreignLockfiles } from "./lib/languages/index.ts";
 import { MAX_PRS, computeOutcomes, fetchPrs, loadPrsFile } from "./lib/outcomes.ts";
-import { PREVIEW } from "./lib/preview.ts";
+import { PREVIEW, containerModeMarker } from "./lib/preview.ts";
 import { buildProfile } from "./lib/profile.ts";
 import { redact } from "./lib/redact.ts";
 import { MEMORY_ENV, memoryOverride } from "./lib/container.ts";
-import { ALLOW_HOST_ENV, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFromPhase, hostAllowed, hostExecutor, newBudget, reapOrphans, recordHostConsent, registryValuesOf, replay, runContract } from "./lib/replay.ts";
+import { ALLOW_HOST_ENV, DEFAULT_RUNTIME, HOST_NOT_ALLOWED, assertPlatformSupported, evidenceFromPhase, hostAllowed, hostExecutor, newBudget, reapOrphans, recordHostConsent, registryValuesOf, replay, runContract } from "./lib/replay.ts";
 import { latestRubricVersion, loadRubric } from "./lib/rubric.ts";
 import { SCAN_BOUND_MINUTES, capCutFolders, sampledScope } from "./lib/scope.ts";
 import { validateAgainst } from "./lib/schema.ts";
@@ -28,7 +28,7 @@ import { composeServices, renderEnvFiles, renderVerifySkill, serviceKey, writeFi
 import { staticSignals } from "./lib/signals.ts";
 import { instructionItems, safetyScan } from "./lib/static.ts";
 import type { NarrationChoices } from "./lib/model.ts";
-import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
+import { WORKS_LEAD, isContainerModeAudit, slotErrors } from "./lib/model.ts";
 import type { Audit, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
 import { exists, fail, git, nowIso, randomHex, readJson, readText, sha256, today, windowStart, writeJson } from "./lib/util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
@@ -125,7 +125,7 @@ function cmdInit(a: Args): void {
   for (const k of registryEnv) if (k.startsWith("SA_")) fail(`--registry-env can't pass ${k}: the audit's own settings, such as the seal key, never reach the repo's code.`);
   const { audit, local, abandoned } = initAudit({ repo: repoOf(a), scenarios, tier, registryEnv, inheritEnv: Boolean(a.flags["inherit-env"]), force: Boolean(a.flags.force) });
   if (abandoned) log(`Abandoned ${abandoned}: its draft and audit tree are removed.`);
-  for (const gone of reapOrphans(process.env.SA_READINESS_RUNTIME || "auto")) log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
+  for (const gone of reapOrphans(process.env.SA_READINESS_RUNTIME || DEFAULT_RUNTIME)) log(`Removed ${gone}, left by an audit that was stopped before it could clean up.`);
   log(`Opened ${audit.id} (${tier}) at ${audit.repo.commit.slice(0, 7)}${scenarios.length ? `, with the ${scenarios.map((s) => s.id).join(" and ")} ${scenarios.length > 1 ? "scenarios" : "scenario"} for every component` : ""}${audit.repo.dirtyTree ? "; uncommitted changes are not audited" : ""}.`);
   log(`Audit tree: ${local.tree}`);
   if (audit.repo.shallow) log("This clone is shallow, so change shares and the active-component rule come only from the commits it has. Run `git fetch --unshallow` (or `--shallow-since`) before the audit for shares over the full window.");
@@ -322,7 +322,7 @@ async function cmdReplay(a: Args): Promise<void> {
       mutants: !a.flags["no-mutants"],
       heldOut: Boolean(a.flags["held-out"]),
       instructions: !a.flags["no-instructions"],
-      runtime: str(a, "runtime", process.env.SA_READINESS_RUNTIME || "auto"),
+      runtime: str(a, "runtime", process.env.SA_READINESS_RUNTIME || DEFAULT_RUNTIME),
       image: opt(a, "image") ?? (process.env.SA_READINESS_IMAGE || undefined),
       budgetComponentMinutes: Number(str(a, "budget-component", String(rubric.budgets.componentMinutes))),
       budgetTotalMinutes: Number(str(a, "budget-total", String(rubric.budgets.totalMinutes))),
@@ -444,10 +444,12 @@ function cmdStatus(a: Args): void {
   const preview = audit.profile ? buildSealedReport(JSON.parse(JSON.stringify(audit)) as Audit, rubric, readHistory(p), readRoadmap(p), repo, "") : null;
   const part1 = preview ? { heading: preview.report.executive.heading, headline: preview.report.executive.headline, ask: preview.report.executive.ask, gaps: preview.report.executive.gaps.map((g) => ({ itemId: g.itemId, text: g.text })), roadmapItems: preview.roadmap.items.map((i) => i.id) } : null;
   const levels = preview?.report.components.included ?? [];
+  const containerMode = isContainerModeAudit(audit) ? (audit.environment.containerMode ?? containerModeMarker()) : undefined;
   const summary = {
     id: audit.id,
     tier: audit.tier,
     commit: audit.repo.commit.slice(0, 7),
+    ...(containerMode ? { containerMode } : {}),
     environment: audit.environment,
     repoLevel: preview ? (preview.report.maturity.outcome === "not_assessed" ? "not assessed" : levelText(preview.report.maturity)) : null,
     scenarios: audit.scenarios ?? [],
@@ -473,6 +475,7 @@ function cmdStatus(a: Args): void {
   if (a.flags.json) log(JSON.stringify(summary, null, 2));
   else {
     log(`${summary.id} (${summary.tier}) at ${summary.commit}. Repo level: ${summary.repoLevel ?? "not computed"}`);
+    if (containerMode) log(`Container mode (experimental preview, non-blocking): ${containerMode.note}`);
     for (const c of summary.components) log(`  ${c.id}: ${c.level}${Object.keys(c.scenarios).length ? `; scenarios ${Object.entries(c.scenarios).map(([k, v]) => `${k} ${v}`).join(", ")}` : ""}\n    ${Object.entries(c.conditions).map(([k, v]) => `${k} ${v}`).join("\n    ")}`);
     if (summary.instructionsWrong.length) log(`Wrong instructions:\n  ${summary.instructionsWrong.join("\n  ")}`);
     if (summary.safety.length) log(`Safety:\n  ${summary.safety.join("\n  ")}`);
@@ -501,6 +504,7 @@ function cmdSeal(a: Args): void {
   log(`Report: ${join(p.latest, "report.md")}`);
   log(`Stored: ${r.dir}`);
   log(`Headline: ${r.report.executive.headline}`);
+  if (r.report.containerMode) log(`Container mode (experimental preview, non-blocking): ${r.report.containerMode.note}`);
   if (PREVIEW) log(PREVIEW);
 }
 
@@ -528,9 +532,10 @@ function cmdVerify(a: Args): void {
 
 async function cmdRecheck(a: Args): Promise<void> {
   const p = paths(repoOf(a));
-  const r = await recheck(p, { runtime: str(a, "runtime", process.env.SA_READINESS_RUNTIME || "auto"), image: opt(a, "image") ?? (process.env.SA_READINESS_IMAGE || undefined), log });
+  const r = await recheck(p, { runtime: str(a, "runtime", process.env.SA_READINESS_RUNTIME || DEFAULT_RUNTIME), image: opt(a, "image") ?? (process.env.SA_READINESS_IMAGE || undefined), log });
   log(`Recheck ${r.line.id}: ${r.line.result}${r.line.note ? ` (${r.line.note})` : ""}. ${r.line.noLevel ? "Repo level: not assessed on this machine." : `Repo level: ${r.line.repoLevel}; components: ${JSON.stringify(r.line.levels)}.`}`);
-  if (r.line.result === "failed") process.exitCode = 1;
+  if (r.containerMode) log(`Container mode (experimental preview, non-blocking): ${r.containerMode.note}`);
+  if (r.line.result === "failed" && !r.containerMode) process.exitCode = 1;
 }
 
 function cmdDiff(a: Args): void {
@@ -798,25 +803,28 @@ Audit
   scan [--strict] [--budget-scan M]   profile, agent assets, static checks and the verification contract; --strict exits 1 on wrong instructions, blocking safety findings or values held for review; past M minutes (default ${SCAN_BOUND_MINUTES}) the secret scan and asset history are sampled
   contract [list|add --kind K --component C --cmd "..." --reason "..." [--cwd D] [--source file:line]]
   scenario [list|add <id> [--components a,b]|remove <id>]   optional breakdowns reported under the components they name
-  replay [--component C] [--no-mutants] [--held-out] [--runtime auto|docker|none] [--image ref] [--memory MB] [--budget-component M] [--budget-total M]
+  replay [--component C] [--no-mutants] [--held-out] [--runtime none|auto|docker] [--image ref] [--memory MB] [--budget-component M] [--budget-total M]
   run [--component C] [--id cmd-id] [--instructions] [--cmd "..." --kind K --component C --reason "..."]
   record --check ID --result pass|fail|not_run --summary "..." [--component C] [--strength static|asserted]
   outcomes [--input prs.json] [--window-days 30] [--branch-prefix a,b] [--label L] [--author A] [--co-author T]
   narrate [--file narration.json] [--lead C] [--cause condition=ev-id] [--works ev-id,ev-id] [--ask item-id|settle]   picks the ids part 1's templates use; status lists them
   status [--json]
   seal
-  audit --tier T [--scenario S] [--registry-env A,B] [--inherit-env] [--runtime auto|docker|none] [--image ref] [--no-mutants] [--held-out] [--outcomes-input f] [--narration f] [--budget-scan M] [--budget-total M] [--memory MB] [--force]   init, scan, replay, outcomes and seal in one go; --force abandons an open draft
+  audit --tier T [--scenario S] [--registry-env A,B] [--inherit-env] [--runtime none|auto|docker] [--image ref] [--no-mutants] [--held-out] [--outcomes-input f] [--narration f] [--budget-scan M] [--budget-total M] [--memory MB] [--force]   init, scan, replay, outcomes and seal in one go; --force abandons an open draft
 
+--runtime defaults to none (host mode, the supported default in 0.2.x; requires --allow-host or
+readiness allow-host --note "..." after user approval). Container mode (--runtime docker or auto) is
+experimental (preview): container results carry a preview marker and never block.
 --held-out (replay, audit) adds the held-out check on recent merged changes, on its own budget of up to
 45 minutes: part 5 reports it, and it decides no level.
---allow-host (replay, recheck, run, audit) lets repo commands run on the host when no container can,
+--allow-host (replay, recheck, run, audit) lets repo commands run in host mode (the default runtime),
 in a scrubbed copy that can still read local files. It is not a sandbox: use it only with the user's approval.
 --inherit-env (init, audit) passes this shell's variables to those host commands, except account credentials
 such as cloud, GitHub and SSH ones; a container never inherits them.
 
 After an audit
   verify-seal [audit-id|latest] [--release-repo owner/repo --release-ref tag --tier external-systems] [--allow-eval] [--allow-unkeyed]   with SA_READINESS_SEAL_KEY set, only keyed seals pass unless --allow-unkeyed
-  recheck [--runtime auto|docker|none] [--image ref] [--memory MB]
+  recheck [--runtime none|auto|docker] [--image ref] [--memory MB]   exits 1 on failure in host mode; container mode (experimental preview) never blocks
   diff [from] [to] [--json]
   history [--json] | history push [--push] [--remote origin]
   roadmap [show|owner "<team>"|targets --merge-rate R --first-pass R --max-changes-requested R [--min-prs N]]   --min-prs defaults to 20 and never goes below 10

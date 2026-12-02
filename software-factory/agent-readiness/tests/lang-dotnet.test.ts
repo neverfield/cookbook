@@ -245,7 +245,7 @@ describe(".NET: the solution decides what the repo builds", () => {
 
   test("in the .NET SDK image the solution builds and its tests pass, with the benchmark that no longer compiles left out", { skip: detectRuntime("auto") ? false : "no container runtime: this needs docker or podman", timeout: 15 * 60 * 1000 }, () => {
     const dir = materialize("dotnet-solution-scope");
-    const r = readiness(dir, ["audit", "--tier", "local-exec"], { SA_READINESS_EVAL_SEED: "fixture-seed" });
+    const r = readiness(dir, ["audit", "--tier", "local-exec", "--runtime", "docker"], { SA_READINESS_EVAL_SEED: "fixture-seed" });
     assert.equal(r.code, 0, r.out.slice(-3000));
     const report = JSON.parse(readFileSync(join(dir, ".agent-readiness", "latest", "report.json"), "utf8"));
     const audit = JSON.parse(readFileSync(join(dir, report.audit.storedAt, "audit.json"), "utf8"));

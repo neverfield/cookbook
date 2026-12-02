@@ -37,9 +37,14 @@ describe("CLI", { concurrency: 4 }, () => {
 
   test("empty SA_READINESS_IMAGE and SA_READINESS_RUNTIME mean the defaults", { skip: detectRuntime("auto") ? false : "no container runtime" }, () => {
     const repo = materialize("healthy-node");
-    const r = readiness(repo, ["audit", "--tier", "local-exec", "--no-mutants"], { SA_READINESS_IMAGE: "", SA_READINESS_RUNTIME: "" });
+    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "docker", "--no-mutants"], { SA_READINESS_IMAGE: "" });
     assert.equal(r.code, 0, r.out);
     assert.doesNotMatch(r.out, /Could not start a container|No container runtime/);
+    const host = materialize("healthy-node");
+    const h = readiness(host, ["audit", "--tier", "local-exec", "--no-mutants"], { ...HOST, SA_READINESS_IMAGE: "", SA_READINESS_RUNTIME: "" });
+    assert.equal(h.code, 0, h.out);
+    const report = JSON.parse(readFileSync(join(host, ".agent-readiness/latest/report.json"), "utf8"));
+    assert.equal(report.containerMode, undefined, "empty SA_READINESS_RUNTIME defaults to host mode");
   });
 
   test("contract add and run refuse components the scan didn't find or can't assess", () => {

@@ -1,3 +1,4 @@
+import type { ContainerModeMarker } from "./preview.ts";
 import type { ProofEnv } from "./proofenv.ts";
 export type Strength = "asserted" | "static" | "executed" | "clean_replay" | "outcome_validated";
 export type Tier = "read-only" | "local-exec" | "external-systems";
@@ -495,6 +496,8 @@ export interface Audit {
     // Images where the ordinary user has no /etc/passwd line and the audit couldn't add one, with
     // the uid, so a tool that looks up its user and fails there is explained.
     userEntryMissing?: { uid: string; images: string[] };
+    // Present when container mode ran; container mode is experimental preview and non-blocking in 0.2.x.
+    containerMode?: ContainerModeMarker;
   };
   profile: Profile | null;
   assets: Asset[];
@@ -626,6 +629,8 @@ export interface HistoryLine {
   seedPinned: boolean;
   // SA_READINESS_NOW set the audit's clock: an eval run, like a pinned seed.
   clockPinned?: boolean;
+  // True when a recheck ran in experimental preview container mode (non-blocking).
+  containerPreview?: boolean;
 }
 
 export interface RateValue {
@@ -640,6 +645,8 @@ export interface ReportJson {
   repo: string;
   // The skill's Preview label (lib/preview.ts), shown at the top of every view; absent from 1.0.
   preview?: string;
+  // Present when container mode ran; container mode is experimental preview and non-blocking in 0.2.x.
+  containerMode?: ContainerModeMarker;
   audit: {
     id: string;
     date: string;

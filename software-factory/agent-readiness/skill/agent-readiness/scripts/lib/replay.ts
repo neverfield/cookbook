@@ -21,6 +21,7 @@ import { ciCommands } from "./plan/ci.ts";
 import { TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, scopedCommand, testsReaching, typeCanarySite, withCanary, withControlComment } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
 import { Progress, budgetSummary } from "./progress.ts";
+import { CONTAINER_MODE_NOTE, containerModeMarker } from "./preview.ts";
 import { redact, tail } from "./redact.ts";
 import type { Rubric } from "./rubric.ts";
 import { SUDO_SHIM_MARK, disposeHome, endGroups, runCommand, scrubbedEnv } from "./run.ts";
@@ -115,6 +116,9 @@ export function recordHostConsent(audit: Audit, repo: string): void {
 }
 
 export const HOST_NOT_ALLOWED = `host mode wasn't allowed (--allow-host), so no repo command ran outside a container`;
+// Host mode is the supported default in 0.2.x; container mode (--runtime docker or auto) is opt-in
+// experimental preview and non-blocking.
+export const DEFAULT_RUNTIME = "none";
 
 // Why no runtime was found. With --runtime none (or SA_READINESS_RUNTIME=none) a runtime may well be
 // installed, so the reason says the audit turned it off: an agent that sees `docker info` succeed
@@ -1686,8 +1690,10 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
     const built = buildImage(runtime, context, dockerfile, tag);
     if (!built.ok) {
       const found = declaredBuildFailure(built.output, declared.dockerfile);
+      log(`Container mode (experimental preview, non-blocking): ${CONTAINER_MODE_NOTE}`);
       log(`The repo's declared environment image didn't build: ${found.summary}. Nothing else runs in it; the audit goes on to the seal.`);
       audit.environment.containerRuntime = runtime.bin;
+      audit.environment.containerMode = containerModeMarker();
       audit.environment.image = tag;
       audit.environment.notRun = found.reason;
       delete audit.environment.limits;
@@ -1707,6 +1713,7 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
   const allIds = assessed.map((c) => c.id);
   let notStarted: string | null = null;
   if (runtime && wanted.length) {
+    log(`Container mode (experimental preview, non-blocking): ${CONTAINER_MODE_NOTE}`);
     const limits = probeLimits(runtime);
     const started: (ExecutorGroup | { why: string; components: string[]; repoWide: boolean; dir: string })[] = [];
     const runs: ImageRun[] = [];
@@ -1742,6 +1749,7 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
         return { ex: unavailableExecutor(g.dir, `${g.why}, and ${HOST_NOT_ALLOWED}`), components: g.components, repoWide: g.repoWide };
       });
       audit.environment.containerRuntime = runtime.bin;
+      audit.environment.containerMode = containerModeMarker();
       audit.environment.image = wanted[0].image;
       audit.environment.limits = limits;
       const digest = digestOf(wanted[0].image);
@@ -1766,16 +1774,19 @@ function pickExecutors(audit: Audit, copyDir: string, runtimePref: string, log: 
   } else delete audit.environment.machineNote;
   if (hostAllowed(allowHost)) {
     audit.environment.containerRuntime = null;
+    delete audit.environment.containerMode;
     audit.environment.image = null;
     delete audit.environment.notRun;
     const ex = hostModeExecutor(audit, copyDir, vm);
-    if (!vm) log(`${notStarted ? "No container" : "No container runtime"}: host mode is allowed, so the repo's commands run in a fresh copy on this machine. They can read this user's local files, and Level 1 can't be proved here.`);
-    else log(`${notStarted ? "No container" : "No container runtime"}: host mode is allowed on ${vm.label} (detected by ${vm.signals.join(" and ")}), so the repo's commands run in a fresh copy on it${ex.strength === "clean_replay" ? ", which proves Level 1 under this rubric" : "; this audit's rubric proves Level 1 only in a container"}.`);
+    if (!vm) log(`${notStarted ? "No container" : "Host mode"}: host mode is allowed, so the repo's commands run in a fresh copy on this machine. They can read this user's local files, and Level 1 can't be proved here.`);
+    else log(`${notStarted ? "No container" : "Host mode"}: host mode is allowed on ${vm.label} (detected by ${vm.signals.join(" and ")}), so the repo's commands run in a fresh copy on it${ex.strength === "clean_replay" ? ", which proves Level 1 under this rubric" : "; this audit's rubric proves Level 1 only in a container"}.`);
     return executorSet([{ ex, components: allIds, repoWide: true }], profile);
   }
   // A runtime that couldn't start the container stays recorded, so the report names the container
   // and its error rather than a missing runtime.
   audit.environment.containerRuntime = notStarted && runtime ? runtime.bin : null;
+  if (audit.environment.containerRuntime) audit.environment.containerMode = containerModeMarker();
+  else delete audit.environment.containerMode;
   audit.environment.image = notStarted ? image : null;
   const reason = `${notStarted ?? noRuntimeReason(runtimePref)}, and ${HOST_NOT_ALLOWED}`;
   audit.environment.notRun = reason;

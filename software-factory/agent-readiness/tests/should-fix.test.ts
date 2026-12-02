@@ -405,7 +405,7 @@ describe("S13: a declared image that doesn't build is a finding, and the audit s
     writeFileSync(join(repo, ".cursor", "Dockerfile"), "FROM node:22-bookworm@sha256:e13726ca604184d7a91fcacab1fc09eefd642dc28e79ac34e85540dd93b78cfb\nRUN echo 'setup script missing' >&2 && false\n");
     writeFileSync(join(repo, ".cursor", "environment.json"), JSON.stringify({ build: { dockerfile: "Dockerfile", context: ".." } }));
     commitAll(repo, "declared image that can't build");
-    const r = readiness(repo, ["audit", "--tier", "local-exec", "--no-mutants"]);
+    const r = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "docker", "--no-mutants"]);
     assert.equal(r.code, 0, r.out);
     const { audit, md } = sealedAudit(repo);
     const ev = audit.evidence.find((e) => e.condition === "clean.install" && e.result === "fail")!;

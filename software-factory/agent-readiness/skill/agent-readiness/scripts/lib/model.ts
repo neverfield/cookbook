@@ -8,7 +8,7 @@ import { pinnedRef } from "./images.ts";
 import { LANGUAGE_LABELS, notCheckedFor } from "./languages/index.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { describeRate, rate, windowLabel } from "./outcomes.ts";
-import { PREVIEW } from "./preview.ts";
+import { PREVIEW, containerModeMarker } from "./preview.ts";
 import { watchFor } from "./roadmap.ts";
 import type { Rubric } from "./rubric.ts";
 import { evidenceLabel, provingPlace } from "./rubric.ts";
@@ -27,6 +27,14 @@ import { CONFIG_FILE } from "./config.ts";
 
 // The report model, built once from the audit: every state, count, level and sentence the report
 // shows. report.json is this model; render.ts and render-html.ts only lay it out.
+
+export function isContainerModeAudit(audit: Pick<Audit, "environment" | "evidence">): boolean {
+  return Boolean(
+    audit.environment.containerRuntime ||
+      audit.environment.containerMode ||
+      audit.evidence.some((e) => e.where === "container" && e.result !== "not_run"),
+  );
+}
 
 export interface ModelInput {
   audit: Audit;
@@ -1058,10 +1066,12 @@ export function buildReport(raw: ModelInput): ReportJson {
           rubricChanges: allLines.slice(1).filter((h, i) => h.rubric !== allLines[i].rubric).map((h, i) => ({ date: h.date, from: allLines[i].rubric, to: h.rubric })),
         }
       : null;
+  const containerMode = isContainerModeAudit(audit) ? (audit.environment.containerMode ?? containerModeMarker()) : undefined;
   const report: ReportJson = {
     schema: "agent-readiness/report@1",
     repo: audit.repo.name,
     ...(PREVIEW ? { preview: PREVIEW } : {}),
+    ...(containerMode ? { containerMode } : {}),
     audit: {
       id: audit.id,
       date: audit.createdAt.slice(0, 10),
@@ -1203,6 +1213,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         ...(audit.commandConfig ? [{ label: "Command config", value: commandConfigNote(audit.commandConfig) }] : []),
         ...(audit.environment.hostConsent !== undefined ? [{ label: "Host mode", value: hostConsentNote(audit.environment.hostConsent) }] : []),
         { label: "Stored in", value: input.storedAt },
+        ...(containerMode ? [{ label: "Container mode", value: "experimental (preview); results are informational and never block" }] : []),
       ],
       ...(audit.heldOut ? { heldOut: heldOutReport(audit.heldOut, rubric) } : {}),
     },

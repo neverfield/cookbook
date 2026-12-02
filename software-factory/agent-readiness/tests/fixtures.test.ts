@@ -14,7 +14,7 @@ const runs = (onVm: boolean) => fixtureNames().flatMap((name) => expected(name).
 describe("fixtures match expected.json", { concurrency: 3, skip: runtime ? false : "no container runtime: fixture audits need docker or podman" }, () => {
   for (const { name, run } of runs(false)) {
     test(`${name}: ${run.name}`, { timeout: 15 * 60 * 1000 }, async () => {
-      matchesExpected(run, await auditFixtureAsync(name, run));
+      matchesExpected(run, await auditFixtureAsync(name, run.runtime ? run : ({ ...run, runtime: "docker" } as unknown as ExpectedRun)));
     });
   }
 });
