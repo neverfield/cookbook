@@ -1,4 +1,5 @@
 import { PYTHON_MISSING_MODULE, compilerError, diagnose, failingTests, missingModuleName, testCounts } from "./diagnose.ts";
+import { isPythonCommand } from "./languages/python.ts";
 import type { Rubric } from "./rubric.ts";
 import type { Attribution, CommandKind, CommandTier, Diagnosis, Evidence, Ground, GroundRun, Where } from "./types.ts";
 
@@ -44,6 +45,7 @@ export interface AttributionInput {
   result: Evidence["result"];
   kind?: CommandKind;
   where: Where;
+  command?: string;
   blocked?: string;
   diagnosis?: Diagnosis;
   timedOut?: boolean;
@@ -150,18 +152,32 @@ function recorded(ev: AttributionInput, d: Diagnosis, auditsImage: boolean): Att
   if (d.cause === "resource") return undetermined(`${d.detail}, a limit of this machine or the audit's container rather than of the repo`);
   const runner = ev.kind === "test" ? runnerOf(d) : null;
   if (runner) return undetermined(`the test runner ${runner} wasn't there to run the tests, so the audit's install may have left it out`);
+  const containerPy = containerMissingPythonModule(ev, d);
+  if (containerPy) return containerPy;
   if (d.cause === "missing_library") return auditsImage ? undetermined(`${d.detail} from the image the audit picked`) : { verdict: "repo", basis: "known_cause", detail: `${d.detail} from the repo's declared image` };
   if (ev.kind === "install" && d.cause === "unknown" && !d.fromTool && auditsImage) return undetermined(`the install failed in an image the audit picked, and its output doesn't say why (${d.detail})`);
   if (ev.kind === "test" && d.cause === "network") return undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
   return { verdict: "repo", basis: ev.where === "container" || ev.where === "disposable_vm" ? "canary" : "known_cause", detail: d.detail };
 }
 
+function isPythonModuleFailure(ev: AttributionInput): boolean {
+  return isPythonCommand(ev.command) || PYTHON_MISSING_MODULE.test(`${ev.summary}\n${ev.outputTail ?? ""}`);
+}
+
 function hostMissingPythonModule(ev: AttributionInput, d: Diagnosis): Attribution | null {
   if (ev.where === "container" || ev.where === "static") return null;
   const mod = missingModuleName(d);
   if (!mod || OWN_MODULE.test(d.detail) || ev.context?.ownModule) return null;
-  if (!PYTHON_MISSING_MODULE.test(`${ev.summary}\n${ev.outputTail ?? ""}`)) return null;
+  if (!isPythonModuleFailure(ev)) return null;
   return { verdict: "environment", basis: "known_cause", detail: `Python module ${mod} is not installed on this machine` };
+}
+
+function containerMissingPythonModule(ev: AttributionInput, d: Diagnosis): Attribution | null {
+  if (ev.where !== "container" || ev.kind !== "test") return null;
+  const mod = missingModuleName(d);
+  if (!mod || OWN_MODULE.test(d.detail) || ev.context?.ownModule) return null;
+  if (!isPythonModuleFailure(ev)) return null;
+  return undetermined(`Python module ${mod} wasn't installed in the container, so the audit's install may have left it out`);
 }
 
 // The verdict for a failure no experiment has decided. null for a step that didn't fail.
@@ -181,6 +197,8 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   if (!ev.context && ev.outputTail === undefined) return recorded(ev, d, auditsImage);
   const runner = ev.kind === "test" ? runnerOf(d) : null;
   if (runner) return undetermined(`the test runner ${runner} wasn't there to run the tests, so the audit's install may have left it out`);
+  const containerPy = containerMissingPythonModule(ev, d);
+  if (containerPy) return containerPy;
   // F5: a known machine cause, or access the audit wasn't given.
   const policy = policyOf(d, ev.kind, auditsImage);
   if (policy === "machine") return d.cause === "resource" ? undetermined(`${d.detail}, a limit of this machine or the audit's container rather than of the repo`) : { verdict: "environment", basis: "known_cause", detail: d.detail };
