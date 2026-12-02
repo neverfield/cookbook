@@ -193,12 +193,13 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   const hookNote = ignoreScripts ? "; install hooks skipped because one pipes the network into a shell" : "";
   const own = assessed.filter((c) => hooked(c));
   const standalone = assessed.filter((c) => !hooked(c) && c.packageManager && c.path !== ".");
+  const shared = assessed.filter((c) => !own.includes(c) && !standalone.includes(c));
   const declared = profile.environmentJson?.install;
   if (declared) cmds.push({ id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: declared, source: ".cursor/environment.json install", reason: "the repo's declared install", timeoutSec: timeout });
   // Behind a declared install, the frozen installs run only if this machine blocks it, so one
   // component's missing toolchain doesn't keep the others from being checked.
   const fallbackFor = declared ? "cmd-repo-install" : undefined;
-  if (pm || (!declared && standalone.length === 0 && own.length === 0)) {
+  if ((pm && (shared.length > 0 || declared)) || (!declared && standalone.length === 0 && own.length === 0)) {
     const install = frozenInstall(pm, tree, ".", ignoreScripts, ci());
     cmds.push({ id: declared ? "cmd-repo-frozen-install" : "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: install.command, source: "readiness", reason: install.reason + hookNote, timeoutSec: timeout, ...(fallbackFor ? { fallbackFor } : {}) });
   }

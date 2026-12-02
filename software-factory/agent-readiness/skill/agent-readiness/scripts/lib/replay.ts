@@ -494,9 +494,11 @@ export async function runContract(
   const blockedIds = new Set<string>();
   // Components whose own frozen install passed after the shared install was blocked.
   const rescued = new Set<string>();
+  const hasOwnInstall = new Set(online.filter((c) => c.kind === "install" && c.component !== "*" && !c.fallbackFor).map((c) => c.component));
   const gated = (cmd: ContractCommand) => {
     if (cmd.kind === "doctor" || cmd.fallbackFor) return false;
     if (failedInstalls.has(cmd.component) && !rescued.has(cmd.component)) return true;
+    if (hasOwnInstall.has(cmd.component)) return false;
     return failedInstalls.has("*") && !rescued.has(cmd.component) && !rescued.has("*");
   };
   // Outside a container the repo's commands run on this machine's toolchains. One older than the
@@ -1807,6 +1809,11 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     onResult: (r) => opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.blocked ? "blocked" : r.status}${r.outcome ? ` in ${fmtDuration(r.outcome.durationMs)}` : ""}${r.blocked ? ` (${r.blocked})` : r.diagnosis ? ` (${r.diagnosis.detail})` : r.note ? ` (${r.note})` : ""}`),
   });
   recordNetwork(audit, exs);
+  // Components whose own install ran and passed must not be contaminated by an unrelated failing
+  // or blocked repo-wide install (`component: "*"`): scope the repo-wide install failure to the
+  // components that actually depend on it.
+  const passedOwnInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status === "pass").map((r) => r.cmd.component));
+  const ownRanInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status !== "not_run").map((r) => r.cmd.component));
   for (const r of orderPhaseResults(results)) {
     const rex = r.executor ?? ex;
     if (r.blocked && r.diagnosis?.cause === "missing_tool" && rex.where !== "container") {
@@ -1819,7 +1826,12 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
       const failed = audit.environment.tools?.find((t) => !t.added && (t.spec.split(/[@=]/)[0] === tool || t.spec === tool || LANGUAGES.some((l) => l.replay?.specFor?.(tool) === t.spec)));
       if (failed) r.blocked += `: the audit couldn't add ${failed.spec} to it on this machine`;
     }
-    evidenceFromPhase(audit, rex, r, registryValues);
+    if (r.cmd.kind === "install" && r.cmd.component === "*" && r.status !== "pass" && !r.blocked && passedOwnInstalls.size > 0) {
+      const affected = [...components].filter((id) => !ownRanInstalls.has(id));
+      for (const comp of affected) evidenceFromPhase(audit, rex, { ...r, cmd: { ...r.cmd, component: comp } }, registryValues);
+    } else {
+      evidenceFromPhase(audit, rex, r, registryValues);
+    }
     credentialFromOutput(audit, r.diagnosis);
   }
   // After every run they follow, so the log reads offline, online, offline again.

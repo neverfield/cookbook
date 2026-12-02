@@ -216,13 +216,18 @@ export function goImage(tree: string, dir: string): string {
 }
 
 // `go test -v` prints one `--- PASS` or `--- FAIL` line per top-level test at column 0; subtests
-// are indented under their parent. Package-level `FAIL\t` lines catch panics, TestMain exits and
-// build/setup failures that print no `--- FAIL:` line.
+// are indented under their parent. When every package summary is `ok` with no column-0 `FAIL`
+// package line, any `--- FAIL:` came from a test's own stdout rather than a failing test.
+// Otherwise package-level `FAIL\t` lines catch panics, TestMain exits and build/setup failures
+// that print no `--- FAIL:` line.
 export function goTestCounts(output: string): { passed: number; failed: number; total: number } | null {
   const text = output.replace(/\x1b\[[0-9;]*m/g, "");
   const passed = text.match(/^--- PASS: /gm)?.length ?? 0;
-  let failed = text.match(/^--- FAIL: /gm)?.length ?? 0;
-  if (failed === 0) failed = text.match(/^FAIL\t/gm)?.length ?? 0;
+  const rawFailed = text.match(/^--- FAIL: /gm)?.length ?? 0;
+  const pkgFailTabs = text.match(/^FAIL\t/gm)?.length ?? 0;
+  const allPackagesOk = /^ok\s+\S+/m.test(text) && pkgFailTabs === 0 && !/^FAIL\s*$/m.test(text);
+  let failed = allPackagesOk ? 0 : rawFailed;
+  if (failed === 0) failed = pkgFailTabs;
   if (passed + failed > 0) return { passed, failed, total: passed + failed };
   if (!/^ok\s+\S+\s+[\d.]+s\b/m.test(text) && /\[no test files\]|\[no tests to run\]|testing: warning: no tests to run/.test(text)) {
     return { passed: 0, failed: 0, total: 0 };
