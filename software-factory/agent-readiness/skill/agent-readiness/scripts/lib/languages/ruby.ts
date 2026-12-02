@@ -100,10 +100,11 @@ function rakeTask(rakefile: string, cls: "Rake::TestTask" | "RSpec::Core::RakeTa
 const TEST_TASK = /task\s*\(?\s*[:"']test\b|default:\s*:test|default\s*=>\s*:test/;
 
 const RAKE_LINT_ONLY = /^(rubocop|standard|standardrb|lint|style|format|fmt|reek|brakeman|yard|rdoc|docs?)(?::[\w:-]+)?(?:\[.*\])?$/i;
-const RAKE_NON_TEST = /^(rubocop|standard|standardrb|lint|style|format|fmt|reek|brakeman|yard|rdoc|docs?|release|build|install|clobber|clean|db:[\w:]+|assets:[\w:]+|tailwindcss:[\w:]+|importmap:[\w:]+)(?:\[.*\])?$/i;
+const RAKE_TEST_TASK = /^(?:test|tests|spec|specs|rspec|default|minitest|cucumber|features|unit|integration|all|ci|check|verify|parallel(?:_?(?:test|tests|spec|specs|shard|rspec))?)(?::[\w:-]+)?(?:\[.*\])?$/i;
+const RAKE_TASK_NON_TEST_SUB = /:(?:lint|style|rubocop|format|fmt|setup|prepare|app|clean|clobber|docs?)$/i;
 const BARE_RAKE = /^(?:(?:bundle\s+exec\s+)?rake|bin\/rake)(?:\s+(?:-[a-zA-Z]+|--[\w-]+(?:=\S+)?))*$/;
 const RAKE_WITH_ARGS = /^((?:bundle\s+exec\s+)?rake|bin\/rake)\s+(.+)$/;
-const RSPEC_CMD = /^(?:(?:bundle\s+exec\s+)?rspec|bin\/rspec)(?:\s|$)/;
+const RSPEC_CMD = /^(?:(?:bundle\s+exec\s+)?(?:(?:flatware\s+)?rspec|parallel_rspec)|bin\/(?:(?:flatware\s+)?rspec|parallel_rspec))(?:\s|$)/;
 const RAILS_TEST_CMD = /^(?:(?:bundle\s+exec\s+)?rails|bin\/rails)\s+test(?::[\w:]+)?(?:\s|$)/;
 const OTHER_RUBY_TEST = /^(?:bundle\s+exec\s+)?(?:mtest|minitest|cucumber)(?:\s|$)|^(?:bundle\s+exec\s+)?ruby\s+[^\n]*(?:test|spec)/;
 
@@ -118,7 +119,7 @@ function matchCiRubyCommand(c: CiCommand, hasGemfile: boolean): string | null {
   if (rakeArgs) {
     const tokens = rakeArgs[2].trim().split(/\s+/).filter((t) => t && !t.startsWith("-") && !/^[A-Za-z_]\w*=/.test(t));
     if (tokens.length === 0) return withPrefix(bundleWrap(body));
-    if (tokens.every((t) => RAKE_NON_TEST.test(t))) return null;
+    if (!tokens.some((t) => RAKE_TEST_TASK.test(t) && !RAKE_TASK_NON_TEST_SUB.test(t))) return null;
     return withPrefix(bundleWrap(body));
   }
   if (RSPEC_CMD.test(body) || RAILS_TEST_CMD.test(body) || OTHER_RUBY_TEST.test(body)) return withPrefix(bundleWrap(body));

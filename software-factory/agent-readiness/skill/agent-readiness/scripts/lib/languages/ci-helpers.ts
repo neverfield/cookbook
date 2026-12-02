@@ -4,7 +4,7 @@ import { exists, listFiles, readText } from "../util.ts";
 
 // Workflow filename ranking so primary CI/test workflows beat release, docs, lint or benchmark ones.
 const PRIMARY_WORKFLOW = /(^|[-_.])(ci|test|tests|unit|check|verify|spec|rspec|phpunit|pytest)([-_.]|\.ya?ml$)/i;
-const SECONDARY_WORKFLOW = /(^|[-_.])(coverage|lint|style|format|e2e|integration|compat)([-_.]|\.ya?ml$)/i;
+const SECONDARY_WORKFLOW = /(^|[-_.])(coverage|lint|style|format|e2e|integration|compat|i18n|locales?|audit|security|migrations?)([-_.]|\.ya?ml$)/i;
 const NON_TEST_WORKFLOW = /(^|[-_.])(release|publish|deploy|bench|benchmark|docs|nightly|codeql|fuzz|docker|stale|label|triage|dependabot)([-_.]|\.ya?ml$)/i;
 
 export function workflowRank(file: string): number {
@@ -25,12 +25,33 @@ export function splitLeadingEnv(cmd: string): { prefix: string; body: string } {
   return { prefix: m[1].trim(), body: trimmed.slice(m[1].length).trim() };
 }
 
+function hasUnbalancedOrSubshellSyntax(s: string): boolean {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === "\\") {
+      i++;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "(" || ch === ")") {
+      return true;
+    }
+  }
+  return quote !== null;
+}
+
 // A CI step command that can run safely as-is in a clean container (no workflow expressions,
 // unexpanded shell variables, shell control flow or subshells).
 export function isRunnableCiCommand(cmd: string): boolean {
   const trimmed = cmd.trim();
   if (!trimmed) return false;
   if (trimmed.includes("${{") || /(?<!\\)\$(?:\{?[A-Za-z_]|\()/.test(trimmed) || trimmed.includes("`")) return false;
+  if (hasUnbalancedOrSubshellSyntax(trimmed)) return false;
   const { body } = splitLeadingEnv(trimmed);
   if (!body || SHELL_CONTROL.test(body)) return false;
   return true;
@@ -158,7 +179,7 @@ export function readWorkflowCommands(tree: string): CiCommand[] {
       for (const c of stepCommands(lines, i, keyCol, m[3])) {
         let cwd = dir;
         for (const part of c.text.split(/\s*(?:&&|;)\s*/).filter(Boolean)) {
-          const cd = part.match(/^cd\s+(\S+)$/);
+          const cd = part.match(/^\(?\s*cd\s+(\S+)$/);
           if (cd) {
             const next = cleanDir(join(cwd, unquote(cd[1])));
             if (next === null) break;

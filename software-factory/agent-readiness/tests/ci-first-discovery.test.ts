@@ -6,6 +6,8 @@ import { describe, test } from "node:test";
 import { attribute } from "../skill/agent-readiness/scripts/lib/attribute.ts";
 import { discoverContract, toolSetup } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
+import { instructionKey } from "../skill/agent-readiness/scripts/lib/instructions.ts";
+import { isRunnableCiCommand } from "../skill/agent-readiness/scripts/lib/languages/ci-helpers.ts";
 import { phpImage } from "../skill/agent-readiness/scripts/lib/languages/php.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -492,5 +494,95 @@ describe("Class 2: Python module test discovery and CI test extras / dependency 
     });
     assert.equal(byKind(contract, "install")!.command, "POETRY_VIRTUALENVS_IN_PROJECT=true poetry sync --with test --extras speedups --no-interaction -v");
     assert.equal(byKind(contract, "test")!.command, ".venv/bin/python -m pytest -v");
+  });
+});
+
+describe("Ruby CI-first regression guards (mastodon, packwerk, spree)", () => {
+  test("ignores non-test rake tasks in check-i18n.yml and picks bin/flatware rspec from test-ruby.yml", () => {
+    const { contract } = contractOf({
+      Gemfile: 'source "https://rubygems.org"\ngem "rspec-rails"\ngem "flatware-rspec"\n',
+      "Gemfile.lock": "GEM\n  specs:\n    rspec-rails (7.0.0)\n    rake (13.2.1)\n",
+      "spec/models/account_spec.rb": "RSpec.describe 'Account' do; end\n",
+      ".github/workflows/check-i18n.yml": [
+        "name: Check I18n",
+        "jobs:",
+        "  check:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: bin/rake repo:check_locales_files",
+        "      - run: bin/rake yaml:lint",
+      ].join("\n"),
+      ".github/workflows/test-migrations.yml": [
+        "name: Migrations",
+        "jobs:",
+        "  migrations:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: |",
+        "          bin/rails db:create",
+        "          bin/rails tests:migrations:prepare_database",
+      ].join("\n"),
+      ".github/workflows/test-ruby.yml": [
+        "name: Ruby Testing",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: |",
+        "          bin/rails db:setup",
+        "          bin/flatware fan bin/rails db:test:prepare",
+        "      - run: bin/flatware rspec",
+        "  e2e:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: bin/rspec spec/system --tag streaming",
+      ].join("\n"),
+    });
+    const t = byKind(contract, "test")!;
+    assert.equal(t.command, "bin/flatware rspec");
+    assert.equal(t.source, ".github/workflows/test-ruby.yml:9");
+  });
+
+  test("bin/rake test, bundle exec rake test, and rake test share an instructionKey (packwerk README.md:70)", () => {
+    const dir = repo({
+      Gemfile: 'source "https://rubygems.org"\ngem "rake"\n',
+      "test/sample_test.rb": "",
+      ".github/workflows/ci.yml": "name: CI\njobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bin/rake test\n",
+    });
+    const profile = buildProfile(dir, dir, rubric);
+    const contract = discoverContract(profile, dir, rubric, []);
+    assert.equal(byKind(contract, "test")!.command, "bin/rake test");
+    assert.equal(instructionKey("bin/rake test", dir, "."), instructionKey("rake test", dir, "."));
+    assert.equal(instructionKey("bin/rake test", dir, "."), instructionKey("bundle exec rake test", dir, "."));
+    assert.equal(instructionKey("bin/rake", dir, "."), instructionKey("bundle exec rake", dir, "."));
+    assert.equal(instructionKey("bin/rails test", dir, "."), instructionKey("rails test", dir, "."));
+    assert.notEqual(instructionKey("bin/rake", dir, "."), instructionKey("rake test", dir, "."));
+  });
+
+  test("rejects subshell-split fragments and non-test rake tasks like test_app (spree)", () => {
+    assert.equal(isRunnableCiCommand("bundle exec rake test_app)"), false);
+    assert.equal(isRunnableCiCommand('(cd "$suite_dir"'), false);
+    assert.equal(isRunnableCiCommand('pytest -k "not (slow or flaky)"'), true);
+
+    const { contract } = contractOf({
+      "spree/Gemfile": "eval_gemfile('common_spree_dependencies.rb')\ngemspec\n",
+      "spree/spree.gemspec": 'Gem::Specification.new { |s| s.name = "spree" }\n',
+      "spree/lib/spree.rb": "module Spree; end\n",
+      ".github/workflows/tests.yml": [
+        "name: Tests",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - name: Generate test app",
+        "        working-directory: spree",
+        "        run: |",
+        '          (cd "$suite_dir" && bundle exec rake test_app)',
+        '          (cd "$suite_dir" && bundle exec rake parallel_setup[4])',
+        '          (cd "$suite_dir" && bundle exec rspec && echo done)',
+      ].join("\n"),
+    });
+    const spreeTest = contract.find((k) => k.cwd === "spree" && k.kind === "test");
+    assert.equal(spreeTest, undefined);
   });
 });

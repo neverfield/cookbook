@@ -146,7 +146,7 @@ export function ciCommands(tree: string, ciFiles: string[]): CiCommand[] {
       for (const c of stepCommands(lines, i, keyCol, m[3])) {
         let cwd = dir;
         for (const part of c.text.split(/\s*(?:&&|;)\s*/).filter(Boolean)) {
-          const cd = part.match(/^cd\s+(\S+)$/);
+          const cd = part.match(/^\(?\s*cd\s+(\S+)$/);
           if (cd) {
             const next = cleanDir(join(cwd, unquote(cd[1])));
             if (next === null) break;
