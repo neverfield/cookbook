@@ -249,9 +249,10 @@ const KIND_CHECK: Record<CommandKind, { check: string; condition?: CondId }> = {
 
 // A test run's counts, by the component's language file when it reads its own runner.
 export function countTests(profile: Profile | null | undefined, component: string, output: string): ReturnType<typeof testCounts> {
+  const text = output.replace(/\x1b\[[0-9;]*m/g, "");
   const comp = profile?.components.find((c) => c.id === component);
   const own = comp ? hooked(comp)?.testCounts : undefined;
-  return own ? own(output) : testCounts(output);
+  return (own ? own(text) : null) ?? testCounts(text);
 }
 
 // Whether output says the code doesn't compile, by the component's language file when it has a rule.
@@ -777,7 +778,9 @@ export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, re
   else if (r.networkOn) summary = r.status === "pass" ? `${summary}, with the network on, after failing with it cut` : `${summary}; it failed again with the network on`;
   else if (/once the audit added /.test(r.note)) summary += `, ${r.note.replace(/^(passed|ran) /, "")}`;
   const attribution = r.attribution ?? attribute(phaseAttributionInput(ex, r, groundContext(audit, ex, r)), ex.imageSource) ?? undefined;
-  const failedIn = r.status === "fail" && r.cmd.component === "*" && ATTRIBUTED.has(r.cmd.kind) && r.outcome && !r.blocked ? failingComponents(r.outcome.output, r.cmd.cwd, audit.profile?.components.filter((c) => c.assessed) ?? [], ex.root) : null;
+  const zeroPassed = r.cmd.kind === "test" && counts !== null && counts.passed === 0;
+  const pinnable = attribution?.verdict !== "environment" && attribution?.verdict !== "undetermined" && !zeroPassed;
+  const failedIn = r.status === "fail" && r.cmd.component === "*" && ATTRIBUTED.has(r.cmd.kind) && r.outcome && !r.blocked && pinnable ? failingComponents(r.outcome.output, r.cmd.cwd, audit.profile?.components.filter((c) => c.assessed) ?? [], ex.root) : null;
   if (failedIn) summary += `; every failure is in ${failedIn.join(", ")}`;
   return addEvidence(audit, {
     checkId: map.check,
@@ -852,21 +855,28 @@ export function confirmationEvidence(audit: Audit, ex: Executor, r: PhaseResult,
 const ATTRIBUTED = new Set<CommandKind>(["build", "lint", "typecheck", "test"]);
 
 // Files a failing run names as failing: a test runner's FAIL line (vitest, jest, node --test with
-// a file), pytest's FAILED, a TypeScript error, or an ESLint file header followed by an error.
+// a file), pytest's FAILED/ERROR, a TypeScript error, or an ESLint file header followed by an error.
 const FAILING_FILE = [
   /^\s*(?:FAIL|×|✗|❯)\s+(\S+?\.[cm]?[jt]sx?)\b/gm,
-  /^FAILED\s+(\S+?\.py)::/gm,
+  /^(?:FAILED|ERROR)\s+(?:collecting\s+)?(\S+?\.py)(?:::|\s|$)/gm,
   /^(\S+?\.(?:[cm]?tsx?|vue|svelte))[(:]\d+[,:]\d+\)?:?\s+(?:-\s+)?error\b/gm,
   /^(\/?\S+?\.[cm]?[jt]sx?)\n(?:\s+\d+:\d+\s+(?:warning|error)\b.*\n)*?\s+\d+:\d+\s+error\b/gm,
 ];
+// Any other FAIL/FAILED/ERROR-collecting line naming a path-like target means failures exist
+// outside the patterns above, so we refuse to pin failures to a subset of components.
+const UNRECOGNIZED_FAIL_LINE = /^\s*(?:FAIL|FAILED|ERROR\s+collecting)\s+([^\s:]+\/[^\s:]+|[^\s:]+\.\w+)(?:::|\s|$)/gm;
 
 // The components a repo-wide command's failures land in, by the paths of the files that failed.
 // Null when the output names none, or names one outside every assessed component: then the failure
 // can't be pinned and counts against every component, as before.
 export function failingComponents(output: string, cwd: string, components: { id: string; path: string }[], root = "/work"): string[] | null {
+  const clean = output.replace(/\x1b\[[0-9;]*m/g, "");
   const files = new Set<string>();
-  for (const re of FAILING_FILE) for (const m of output.matchAll(re)) files.add(m[1]);
+  for (const re of FAILING_FILE) for (const m of clean.matchAll(re)) files.add(m[1]);
   if (files.size === 0) return null;
+  for (const m of clean.matchAll(UNRECOGNIZED_FAIL_LINE)) {
+    if (!files.has(m[1])) return null;
+  }
   const owners = new Set<string>();
   const byDepth = components.filter((c) => c.path !== ".").sort((a, b) => b.path.length - a.path.length);
   for (const f of files) {
@@ -1761,6 +1771,22 @@ export function reapOrphans(runtimePref = "auto"): string[] {
   return [...(runtimePref === "none" ? [] : removeOrphanedContainers()), ...removeOrphanedTempDirs(), ...removeOrphanedTempDirs(cacheBase())];
 }
 
+// Keep doctor rows first so groundContext sees them; emit fallback and passing installs before
+// failing/blocked/not-run primary installs so a passing fallback or sibling install never masks
+// a failed/blocked primary install when clean.install reads the latest install row.
+export function orderPhaseResults(results: PhaseResult[]): PhaseResult[] {
+  const priority = (r: PhaseResult) => {
+    if (r.cmd.kind === "doctor") return 0;
+    if (r.cmd.kind !== "install") return 4;
+    if (r.cmd.fallbackFor) return 1;
+    return r.status === "pass" && !r.blocked ? 2 : 3;
+  };
+  return results
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => priority(a.r) - priority(b.r) || a.i - b.i)
+    .map((x) => x.r);
+}
+
 async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric, opts: ReplayOptions, exs: Executors, copyDir: string, before: Map<string, string>, components: Set<string>): Promise<void> {
   const profile = audit.profile!;
   const ex = exs.repo;
@@ -1781,7 +1807,7 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     onResult: (r) => opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.blocked ? "blocked" : r.status}${r.outcome ? ` in ${fmtDuration(r.outcome.durationMs)}` : ""}${r.blocked ? ` (${r.blocked})` : r.diagnosis ? ` (${r.diagnosis.detail})` : r.note ? ` (${r.note})` : ""}`),
   });
   recordNetwork(audit, exs);
-  for (const r of results) {
+  for (const r of orderPhaseResults(results)) {
     const rex = r.executor ?? ex;
     if (r.blocked && r.diagnosis?.cause === "missing_tool" && rex.where !== "container") {
       const tool = r.diagnosis.detail.replace(/ is not installed$/, "");

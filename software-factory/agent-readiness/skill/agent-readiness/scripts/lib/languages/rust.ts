@@ -100,10 +100,11 @@ export function rustImage(tree: string, dir: string): string {
 
 // One `test result:` line per test binary, unit tests, integration tests and doc tests alike.
 export function rustTestCounts(output: string): { passed: number; failed: number; total: number } | null {
+  const text = output.replace(/\x1b\[[0-9;]*m/g, "");
   let passed = 0;
   let failed = 0;
   let seen = false;
-  for (const m of output.matchAll(/^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed;/gm)) {
+  for (const m of text.matchAll(/^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed;/gm)) {
     seen = true;
     passed += Number(m[1]);
     failed += Number(m[2]);

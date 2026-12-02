@@ -182,7 +182,7 @@ const bun: Ecosystem = {
 export const NODE_MAJORS = [16, 18, 20, 22, 24, 26];
 export const DEFAULT_NODE = 22;
 
-const PLACEHOLDER_TEST = /no test specified/;
+const PLACEHOLDER_TEST = /no test specified|^\s*(true|:|\/bin\/true|exit(\s+0)?|echo\b.*|printf\b.*)\s*$/;
 
 const SCRIPT_ALIASES: Record<"build" | "lint" | "typecheck" | "test", string[]> = {
   build: ["build"],
@@ -330,23 +330,45 @@ function nodeSetup(tree: string, pms: Map<PackageManager, string>, homeDir: stri
 function nodeTestCounts(text: string): { passed: number; failed: number; total: number } | null {
   const num = (re: RegExp) => lastNumber(text, re);
   const nodePass = num(/^\s*[#\u2139] pass (\d+)\s*$/m);
-  if (nodePass !== null) {
-    const failed = num(/^\s*[#\u2139] fail (\d+)\s*$/m) ?? 0;
-    return { passed: nodePass, failed, total: num(/^\s*[#\u2139] tests (\d+)\s*$/m) ?? nodePass + failed };
+  const nodeFail = num(/^\s*[#\u2139] fail (\d+)\s*$/m);
+  const nodeTests = num(/^\s*[#\u2139] tests (\d+)\s*$/m);
+  if (nodePass !== null || nodeFail !== null || nodeTests !== null) {
+    const passed = nodePass ?? 0;
+    const cancelled = num(/^\s*[#\u2139] cancelled (\d+)\s*$/m) ?? 0;
+    const failed = (nodeFail ?? 0) + cancelled;
+    return { passed, failed, total: nodeTests ?? passed + failed };
   }
   const bunRan = num(/^Ran (\d+) tests? across \d+ files?\./m);
   if (bunRan !== null) {
     const failed = num(/^\s*(\d+) fail\s*$/m) ?? 0;
     return { passed: num(/^\s*(\d+) pass\s*$/m) ?? bunRan - failed, failed, total: bunRan };
   }
-  const vitest = [...text.matchAll(/Tests\s+(?:(\d+) failed \|\s*)?(\d+) passed[^(\n]*\((\d+)\)/g)].pop();
-  if (vitest) return { passed: Number(vitest[2]), failed: Number(vitest[1] ?? 0), total: Number(vitest[3]) };
-  const jest = [...text.matchAll(/Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:\d+ todo, )?(\d+) passed, (\d+) total/g)].pop();
-  if (jest) return { passed: Number(jest[2]), failed: Number(jest[1] ?? 0), total: Number(jest[3]) };
+  const bunFail = num(/^\s*(\d+) fail\s*$/m);
+  const bunPass = num(/^\s*(\d+) pass\s*$/m);
+  if (bunFail !== null || bunPass !== null) {
+    const passed = bunPass ?? 0;
+    const failed = bunFail ?? 0;
+    return { passed, failed, total: passed + failed };
+  }
+  if (/^\s*No tests found!\s*$/m.test(text)) return { passed: 0, failed: 0, total: 0 };
+  const vitest = [...text.matchAll(/\bTests\s+([^\n(:]*\d+\s+(?:passed|failed|skipped|todo)[^\n(]*)\((\d+)\)/g)].pop();
+  if (vitest) {
+    const part = (k: string) => Number(vitest[1].match(new RegExp(`(\\d+)\\s+${k}\\b`))?.[1] ?? 0);
+    return { passed: part("passed"), failed: part("failed"), total: Number(vitest[2]) };
+  }
+  if (/No test files found,\s*exiting with code 0/i.test(text)) return { passed: 0, failed: 0, total: 0 };
+  const jest = [...text.matchAll(/^\s*Tests:\s+([^\n]*\b(\d+)\s+total)\b/gm)].pop();
+  if (jest) {
+    const part = (k: string) => Number(jest[1].match(new RegExp(`(\\d+)\\s+${k}\\b`))?.[1] ?? 0);
+    return { passed: part("passed"), failed: part("failed"), total: Number(jest[2]) };
+  }
+  if (/No tests found,\s*exiting with code 0/i.test(text)) return { passed: 0, failed: 0, total: 0 };
   const mochaPass = num(/^\s*(\d+) passing\b/m);
-  if (mochaPass !== null) {
-    const failed = num(/^\s*(\d+) failing\b/m) ?? 0;
-    return { passed: mochaPass, failed, total: mochaPass + failed };
+  const mochaFail = num(/^\s*(\d+) failing\b/m);
+  if (mochaPass !== null || mochaFail !== null) {
+    const passed = mochaPass ?? 0;
+    const failed = mochaFail ?? 0;
+    return { passed, failed, total: passed + failed };
   }
   return null;
 }

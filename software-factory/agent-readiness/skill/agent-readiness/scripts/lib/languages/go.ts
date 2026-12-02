@@ -216,11 +216,18 @@ export function goImage(tree: string, dir: string): string {
 }
 
 // `go test -v` prints one `--- PASS` or `--- FAIL` line per top-level test at column 0; subtests
-// are indented under their parent.
+// are indented under their parent. Package-level `FAIL\t` lines catch panics, TestMain exits and
+// build/setup failures that print no `--- FAIL:` line.
 export function goTestCounts(output: string): { passed: number; failed: number; total: number } | null {
-  const passed = output.match(/^--- PASS: /gm)?.length ?? 0;
-  const failed = output.match(/^--- FAIL: /gm)?.length ?? 0;
-  return passed + failed ? { passed, failed, total: passed + failed } : null;
+  const text = output.replace(/\x1b\[[0-9;]*m/g, "");
+  const passed = text.match(/^--- PASS: /gm)?.length ?? 0;
+  let failed = text.match(/^--- FAIL: /gm)?.length ?? 0;
+  if (failed === 0) failed = text.match(/^FAIL\t/gm)?.length ?? 0;
+  if (passed + failed > 0) return { passed, failed, total: passed + failed };
+  if (!/^ok\s+\S+\s+[\d.]+s\b/m.test(text) && /\[no test files\]|\[no tests to run\]|testing: warning: no tests to run/.test(text)) {
+    return { passed: 0, failed: 0, total: 0 };
+  }
+  return null;
 }
 
 const GENERATED = /(\.pb\.go|_gen\.go|_generated\.go|zz_generated[^/]*\.go|_string\.go)$/;

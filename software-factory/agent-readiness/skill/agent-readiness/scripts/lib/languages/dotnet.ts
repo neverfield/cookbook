@@ -220,6 +220,15 @@ export function dotnetTestCounts(output: string): { passed: number; failed: numb
     }
     return { passed, failed, total: passed + failed };
   }
+  const legacyTotal = [...text.matchAll(/^\s*Total tests:\s+(\d+)\s*$/gm)];
+  if (legacyTotal.length) {
+    const sum = (re: RegExp) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
+    const passed = sum(/^\s*Passed:\s+(\d+)\s*$/gm);
+    const failed = sum(/^\s*Failed:\s+(\d+)\s*$/gm);
+    return { passed, failed, total: passed + failed };
+  }
+  if (/^Test Run (?:Failed|Aborted)\./m.test(text)) return { passed: 0, failed: 1, total: 1 };
+  if (/No test is available in /i.test(text)) return { passed: 0, failed: 0, total: 0 };
   return null;
 }
 

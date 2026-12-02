@@ -343,6 +343,10 @@ export function jvmTestCounts(output: string): { passed: number; failed: number;
     }
     return { passed: total - failed, failed, total };
   }
+  if (/^\[INFO\] No tests to run\.\s*$/m.test(text)) return { passed: 0, failed: 0, total: 0 };
+  if (/^> Task :(?:[\w-]+:)*(?:test|jvmTest) NO-SOURCE\s*$/m.test(text) && !/^> Task :(?:[\w-]+:)*(?:test|jvmTest)\s*$/m.test(text)) {
+    return { passed: 0, failed: 0, total: 0 };
+  }
   return null;
 }
 
