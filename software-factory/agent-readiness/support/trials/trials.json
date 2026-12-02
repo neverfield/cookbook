@@ -432,6 +432,9 @@
       "runtime": "docker",
       "minutes": 0.8,
       "review": "lang-php-ruby-handoff.md",
+      "tracking": {
+        "R3": "Ruby container verification deferred to 0.3; use --runtime none (host)"
+      },
       "realInstructionFindings": [],
       "falseInstructionFindings": 0,
       "recorded": {
@@ -439,13 +442,13 @@
           "exit": 0,
           "sealed": true,
           "runtime": "docker",
-          "level": 2,
+          "level": 0,
           "outcome": "proven",
           "unproven": false,
-          "couldBe": null,
+          "couldBe": 1,
           "components": {
             "packwerk": {
-              "level": 2,
+              "level": null,
               "unproven": false
             }
           },

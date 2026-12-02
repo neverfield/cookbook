@@ -10,6 +10,8 @@ import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./la
 
 // Owned by the PHP and Ruby group.
 
+export const RUBY_CONTAINER_DEFERRED = "Ruby container verification deferred to 0.3; use --runtime none (host)";
+
 const bundler: Ecosystem = {
   id: "bundler",
   label: "Bundler",

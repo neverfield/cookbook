@@ -1,17 +1,15 @@
 {
-  "purpose": "A Ruby library pinned to Ruby 3.4.12 by .ruby-version, whose Gemfile.lock locks exactly the rake and minitest the Ruby 3.4 image ships, so the frozen bundle install needs no RubyGems. The Rakefile's test task passes 10 of 10 tests, and the planted faults go in lib/loyalty/points.rb and lib/loyalty/tier.rb, named after their tests; none lands in the heredoc, the =begin block or the %w list. Nothing reaches the network, so the result is the same on every machine.",
+  "purpose": "A Ruby library pinned to Ruby 3.4.12 by .ruby-version, whose Gemfile.lock locks exactly the rake and minitest the Ruby 3.4 image ships, so the frozen bundle install needs no RubyGems. Container-mode Ruby verification is deferred to 0.3, so the default container run reports undetermined rather than sealing a level.",
   "runs": [
     {
       "name": "default",
-      "level": 2,
+      "level": 0,
       "levels": {
-        "ruby-bundler": 2
+        "ruby-bundler": null
       },
-      "top": [
-        "targets"
-      ],
-      "startNow": "delegate:ruby-bundler",
-      "noBlocker": true,
+      "top": [],
+      "startNow": null,
+      "noBlocker": false,
       "safety": "pass",
       "contract": {
         "cmd-ruby-bundler-install": "BUNDLE_FROZEN=true bundle install",

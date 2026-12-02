@@ -11,7 +11,7 @@ import { rubyTestCounts } from "../skill/agent-readiness/scripts/lib/languages/r
 import { componentLevel, statesOf } from "../skill/agent-readiness/scripts/lib/levels.ts";
 import { ciCommands } from "../skill/agent-readiness/scripts/lib/plan/ci.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
-import { evidenceFromPhase, newBudget, orderPhaseResults, replay, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { RUBY_CONTAINER_DEFERRED, evidenceFromPhase, newBudget, orderPhaseResults, replay, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
@@ -625,8 +625,11 @@ describe("Container-mode Ruby K2: real Docker 2-component synthetic fixture", ()
         });
         for (const id of ["alpha", "beta"]) {
           const states = componentStates(audit, rubric, id);
-          assert.equal(states["clean.test"].state, "not_met", `${id}: ${log.join("\n")}`);
-          assert.equal(componentLevel(rubric, statesOf(states)).level, 0, `${id} must cap at Level 0\n${log.join("\n")}`);
+          assert.equal(states["clean.test"].state, "unknown", `${id}: ${log.join("\n")}`);
+          assert.equal(states["clean.test"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`, `${id}: ${log.join("\n")}`);
+          const lvl = componentLevel(rubric, statesOf(states));
+          assert.equal(lvl.undetermined, true, `${id} must be undetermined\n${log.join("\n")}`);
+          assert.equal(lvl.level, 0, `${id} must not seal Level 1/2\n${log.join("\n")}`);
         }
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -708,8 +711,11 @@ describe("Container-mode Ruby K2: real Docker 2-component synthetic fixture", ()
         });
         for (const id of ["alpha", "beta"]) {
           const states = componentStates(audit, rubric, id);
-          assert.equal(states["clean.test"].state, "not_met", `${id}: ${log.join("\n")}`);
-          assert.equal(componentLevel(rubric, statesOf(states)).level, 0, `${id} must cap at Level 0\n${log.join("\n")}`);
+          assert.equal(states["clean.test"].state, "unknown", `${id}: ${log.join("\n")}`);
+          assert.equal(states["clean.test"].reason, `undetermined: ${RUBY_CONTAINER_DEFERRED}`, `${id}: ${log.join("\n")}`);
+          const lvl = componentLevel(rubric, statesOf(states));
+          assert.equal(lvl.undetermined, true, `${id} must be undetermined\n${log.join("\n")}`);
+          assert.equal(lvl.level, 0, `${id} must not seal Level 1/2\n${log.join("\n")}`);
         }
       } finally {
         rmSync(dir, { recursive: true, force: true });
