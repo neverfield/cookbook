@@ -2,6 +2,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import { LANGUAGES, ecosystemOf, languageOf } from "./languages/index.ts";
 import type { ContractContext, SharedRootHooks, ToolchainCopy, ToolSetup } from "./languages/language.ts";
 import { POETRY_ENV, VENV, poetryVersion, testGroups } from "./languages/python.ts";
+import { bundleGemfileOfCommand, rubyLockfileFor } from "./languages/ruby.ts";
 import type { Rubric } from "./rubric.ts";
 import type { CommandKind, Component, ContractCommand, PackageManager, Profile, SafetyFinding } from "./types.ts";
 import { fail } from "./util.ts";
@@ -266,10 +267,31 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
       const env = testEnv ? testEnv(c, test, ctx) : test.tier === "ci" ? { ...ctx.ciEnvFor(test.cwd, null, test.source), ...test.env } : {};
       if (!Object.keys(env).length) continue;
       const names = Object.keys(env).sort().join(", ");
-      for (const k of cmds.filter((x) => x.component === c.id || (c.path === "." && x.component === "*" && x.kind !== "doctor"))) {
+      for (const k of cmds.filter((x) => (x.component === c.id && (x.kind !== "test" || x.id === test.id || x.tier !== "ci")) || (c.path === "." && x.component === "*" && x.kind !== "doctor"))) {
         k.env = { ...env, ...k.env };
         if (!k.reason.includes("CI sets")) k.reason += `, with the variables CI sets for it (${names})`;
       }
+    }
+  }
+  // Propagate inline or step-level BUNDLE_GEMFILE from a Ruby component's primary CI test command
+  // to its install command so `bundle install` targets the exact Gemfile/lockfile the tests use.
+  for (const c of assessed.filter((x) => x.language === "ruby")) {
+    const test = cmds.find((k) => k.component === c.id && k.kind === "test" && k.tier === "ci");
+    if (!test) continue;
+    const gemfile = bundleGemfileOfCommand(test.command, test.env);
+    if (!gemfile) continue;
+    const install = cmds.find((k) => k.component === c.id && k.kind === "install" && k.source === "readiness");
+    if (!install) continue;
+    const gemfileVar = "BUNDLE_GEMFILE";
+    install.env = { [gemfileVar]: gemfile, ...install.env };
+    const lock = rubyLockfileFor(tree, install.cwd, gemfile);
+    const where = install.cwd === "." ? "" : ` in ${install.cwd}`;
+    if (lock) {
+      install.command = "BUNDLE_FROZEN=true bundle install";
+      install.reason = `frozen install from ${lock}${where}`;
+    } else {
+      install.command = "bundle install";
+      install.reason = `no ${gemfile}.lock, so the install can't be frozen${where}`;
     }
   }
   // A component below the root with no test command may be tested by the root's run, scoped to it.
