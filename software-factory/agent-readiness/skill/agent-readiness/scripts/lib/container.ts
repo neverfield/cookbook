@@ -144,13 +144,14 @@ export function pullTimeoutMs(env: Record<string, string | undefined> = process.
 // couldn't stop still goes away on its own.
 export const DEFAULT_LIFETIME_SEC = 4 * 3600;
 
-export function startArgs(name: string, image: string, hostDir: string, limits: Limits | null = null, env: Record<string, string | undefined> = process.env, pathExists: (p: string) => boolean = existsSync, lifetimeSec = DEFAULT_LIFETIME_SEC): string[] {
+export function startArgs(name: string, image: string, hostDir: string, limits: Limits | null = null, env: Record<string, string | undefined> = process.env, pathExists: (p: string) => boolean = existsSync, lifetimeSec = DEFAULT_LIFETIME_SEC, extraEnv: Record<string, string> = {}): string[] {
   const args = ["run", "-d", "--rm", "--name", name, "--label", `${OWNER_PID_LABEL}=${process.pid}`, "--label", `${OWNER_HOST_LABEL}=${hostname()}`, "-v", `${hostDir}:/work`, "-w", "/work", "-e", "CI=1", "-e", `HOME=${HOME_DIR}`, "-e", `npm_config_store_dir=${PNPM_STORE}`, "-e", `pnpm_config_store_dir=${PNPM_STORE}`];
   args.push("--cap-drop=ALL", ...CAPS_ADDED.map((c) => `--cap-add=${c}`), "--security-opt", "no-new-privileges");
   // An init as PID 1 reaps orphaned processes. Without it a killed child stays a zombie, and a test
   // that checks its process tree was stopped (kill -0) sees it as still running.
   args.push("--init");
   for (const [k, v] of Object.entries(normalizedEnv(GIT_CONFIG))) args.push("-e", `${k}=${v}`);
+  for (const [k, v] of Object.entries(extraEnv)) args.push("-e", `${k}=${v}`);
   if (limits) {
     if (limits.cpus) args.push("--cpus", String(limits.cpus));
     args.push("--memory", `${limits.memoryMb}m`, "--memory-swap", `${limits.memoryMb}m`, "--pids-limit", String(limits.pids));
@@ -224,8 +225,10 @@ export function reclaimCommand(user: string, dirs: string[]): string {
   return `find ${dirs.join(" ")} -xdev -uid 0 -exec chown -h ${user} {} + 2>/dev/null; true`;
 }
 
-export function homeCommand(user: string | null): string {
-  return `mkdir -p ${HOME_DIR} && chmod 1777 ${HOME_DIR}${user ? ` && ${reclaimCommand(user, [HOME_DIR])}` : ""}`;
+export function homeCommand(user: string | null, extraDirs: string[] = []): string {
+  const dirs = [HOME_DIR, ...extraDirs];
+  const joined = dirs.join(" ");
+  return `mkdir -p ${joined} && chmod 1777 ${joined}${user ? ` && ${reclaimCommand(user, dirs)}` : ""}`;
 }
 
 // The ordinary user is the host's uid, which the image usually has no /etc/passwd line for (1001 on
@@ -281,9 +284,11 @@ export class ContainerSession {
   // Processes the kernel stopped at the memory limit so far, from the container's cgroup.
   oomKills = 0;
   pullTimeoutMs = pullTimeoutMs();
+  extraEnv: Record<string, string>;
+  extraDirs: string[];
   private dropTeardown: (() => void) | null = null;
 
-  constructor(runtime: Runtime, name: string, image: string, hostDir: string, registryEnv: string[], user: string | null = hostUser(), limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC) {
+  constructor(runtime: Runtime, name: string, image: string, hostDir: string, registryEnv: string[], user: string | null = hostUser(), limits: Limits | null = null, lifetimeSec = DEFAULT_LIFETIME_SEC, extraEnv: Record<string, string> = {}, extraDirs: string[] = []) {
     this.runtime = runtime;
     this.name = name;
     this.image = image;
@@ -292,6 +297,8 @@ export class ContainerSession {
     this.user = user;
     this.limits = limits;
     this.lifetimeSec = lifetimeSec;
+    this.extraEnv = extraEnv;
+    this.extraDirs = extraDirs;
   }
 
   // Pulls the image when this machine doesn't have it yet, with its own limit and the runtime's
@@ -314,7 +321,7 @@ export class ContainerSession {
     this.dropTeardown = onTeardown(() => this.stop(60000));
     const pulled = this.pullImage(log);
     if (!pulled.ok) return pulled;
-    const r = spawnSync(this.runtime.bin, startArgs(this.name, this.image, this.hostDir, this.limits, process.env, existsSync, this.lifetimeSec), { encoding: "utf8", env, timeout: 300000 });
+    const r = spawnSync(this.runtime.bin, startArgs(this.name, this.image, this.hostDir, this.limits, process.env, existsSync, this.lifetimeSec, this.extraEnv), { encoding: "utf8", env, timeout: 300000 });
     if (r.status === 0) {
       if (this.user) {
         const entry = this.asImageUser(userEntryCommand(this.user), 30000);
@@ -377,7 +384,7 @@ export class ContainerSession {
 
   // Gives the shared home, and the caches a setup step left in it, back to the ordinary user.
   reclaimHome(): void {
-    this.asImageUser(homeCommand(this.user));
+    this.asImageUser(homeCommand(this.user, this.extraDirs));
   }
 
   enableCorepack(): void {

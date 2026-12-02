@@ -16,7 +16,21 @@ import { digestOf } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
 import { isPythonCommand, isRepoLocalPythonModule, isUnsupportedGroupOption, rewriteUnsupportedGroupInstall, withVenvPath } from "./languages/python.ts";
-import { bundleGemfileOfCommand, ciRubyDiscoveryGap, parseRubyVersion, rubyLockfileFor, rubyTestCoverageGap, rubyVersionDrift } from "./languages/ruby.ts";
+import {
+  RUBY_PROBE_COMMAND,
+  bundleGemfileOfCommand,
+  ciRubyDiscoveryGap,
+  parseRubyProbe,
+  parseRubyVersion,
+  rubyContainerEnv,
+  rubyContainerEquivalenceGap,
+  rubyIsolationDirs,
+  rubyLockfileFor,
+  rubyTestCounts,
+  rubyTestCoverageGap,
+  rubyVersionDrift,
+} from "./languages/ruby.ts";
+import type { RubyRuntimeProbe } from "./languages/ruby.ts";
 import { ciCommands } from "./plan/ci.ts";
 import { TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, scopedCommand, testsReaching, typeCanarySite, withCanary, withControlComment } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
@@ -570,10 +584,12 @@ export async function runContract(
       }
       return { cmd, status: "not_run", outcome: null, diagnosis: null, note: SUDO_REFUSED, blocked: `the ${cmd.kind} command uses sudo, which the audit never runs on the host` };
     }
-    const isRubyComp = opts.profile?.components.find((c) => c.id === cmd.component)?.language === "ruby";
-    const rubyInvolved = isRubyComp || (cmd.component === "*" && Boolean(opts.profile?.components.some((c) => c.assessed && c.language === "ruby")));
+    const compObj = opts.profile?.components.find((c) => c.id === cmd.component);
+    const isRubyComp = isRealRubyComponent(compObj);
+    const rubyInvolved = isRubyComp || (cmd.component === "*" && Boolean(opts.profile?.components.some((c) => c.assessed && isRealRubyComponent(c))));
     const watched = cmd.kind === "lint" || cmd.kind === "typecheck" ? snapshot(ex.root, opts.tree ?? ex.root, cmd.cwd) : null;
     const installWatched = cmd.kind === "install" && opts.tree && rubyInvolved ? snapshot(ex.root, opts.tree, cmd.cwd) : null;
+    const rubyAbsentBeforeInstall: string[] = [];
     if (installWatched && opts.tree) {
       const gemfile = bundleGemfileOfCommand(cmd.command, cmd.env);
       const lock = rubyLockfileFor(opts.tree, cmd.cwd, gemfile || undefined);
@@ -585,6 +601,14 @@ export async function runContract(
       if (cmd.cwd !== "." && exists(join(opts.tree, "Gemfile.lock"))) {
         const bytes = readBytesOrNull(join(ex.root, "Gemfile.lock"));
         if (bytes !== null) installWatched.set("Gemfile.lock", sha256(bytes));
+      }
+      const candidates = [
+        gemfile ? `${gemfile}.lock` : "Gemfile.lock",
+        ".bundle/config",
+        "vendor/bundle",
+      ].map((f) => (cmd.cwd === "." ? f : join(cmd.cwd, f)));
+      for (const rel of candidates) {
+        if (!exists(join(ex.root, rel))) rubyAbsentBeforeInstall.push(rel);
       }
     }
     const dirtyBeforeTest = cmd.kind === "test" && opts.tree && isRubyComp ? rewritten(ex.root, snapshot(opts.tree, opts.tree, cmd.cwd)) : [];
@@ -617,6 +641,7 @@ export async function runContract(
     const changed = watched ? rewritten(ex.root, watched) : [];
     if (changed.length && opts.tree) restoreCommittedFiles(ex.root, opts.tree, changed);
     const installChanged = installWatched ? rewritten(ex.root, installWatched) : [];
+    const installCreated = rubyAbsentBeforeInstall.filter((rel) => exists(join(ex.root, rel)));
     const testChanged = testWatched ? rewritten(ex.root, testWatched) : [];
     if (testChanged.length && opts.tree) restoreCommittedFiles(ex.root, opts.tree, testChanged);
     // A runner that prints failures and still exits 0 hasn't passed.
@@ -629,12 +654,22 @@ export async function runContract(
     if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts)) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
     const sudoRefused = !ok && ex.where !== "container" && out.output.includes(SUDO_SHIM_MARK);
     const blocked = sudoRefused ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host` : ok ? undefined : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts);
+    const rubyHasTests =
+      cmd.component === "*"
+        ? Boolean(opts.profile?.components.some((c) => c.assessed && isRealRubyComponent(c) && commandsFor(contract, c.id, "test").length > 0))
+        : commandsFor(contract, cmd.component, "test").length > 0;
     let attribution: Attribution | undefined;
     if (ok && installChanged.length > 0) {
       attribution = {
         verdict: "undetermined",
         basis: "static",
         detail: `the install modified committed ${installChanged.length === 1 ? "file" : "files"} (${installChanged.slice(0, 3).join(", ")}${installChanged.length > 3 ? ", …" : ""}), so the run did not reproduce a clean checkout`,
+      };
+    } else if (ok && installCreated.length > 0 && rubyHasTests) {
+      attribution = {
+        verdict: "undetermined",
+        basis: "static",
+        detail: `the install created untracked Ruby bundle ${installCreated.length === 1 ? "artifact" : "artifacts"} (${installCreated.join(", ")}), so resolution was not frozen and isolated`,
       };
     } else if (ok && dirtyBeforeTest.length > 0) {
       attribution = {
@@ -1501,9 +1536,25 @@ export function containerLifetimeSec(budgetTotalMinutes: number): number {
   return (budgetTotalMinutes + SETUP_ALLOWANCE_MIN) * 60;
 }
 
+function isRealRubyComponent(c: Component | undefined): boolean {
+  return Boolean(c && c.language === "ruby" && hooked(c)?.testCounts === rubyTestCounts);
+}
+
 // Starts one clean container and adds what the audit's own image lacks for these components.
 function startContainer(audit: Audit, runtime: NonNullable<ReturnType<typeof detectRuntime>>, image: string, imageSource: Executor["imageSource"], copyDir: string, limits: ReturnType<typeof probeLimits>, comps: Component[], forWhom: string, log: (s: string) => void, lifetimeSec: number): Executor | { error: string } {
-  const session = new ContainerSession(runtime, `readiness-${audit.id}-${randomHex(3)}`, image, copyDir, audit.environment.registryEnv, hostUser(), limits, lifetimeSec);
+  const hasRuby = comps.some((c) => isRealRubyComponent(c));
+  const session = new ContainerSession(
+    runtime,
+    `readiness-${audit.id}-${randomHex(3)}`,
+    image,
+    copyDir,
+    audit.environment.registryEnv,
+    hostUser(),
+    limits,
+    lifetimeSec,
+    hasRuby ? rubyContainerEnv() : {},
+    hasRuby ? rubyIsolationDirs() : [],
+  );
   const started = session.start(log);
   if (!started.ok) {
     session.remove();
@@ -1907,8 +1958,43 @@ export function orderPhaseResults(results: PhaseResult[]): PhaseResult[] {
 }
 
 // Checks structural integrity invariants for passing Ruby components before sealing evidence or
-// planting faults: Ruby minor version fidelity against pins/lockfile/CI, completeness of runnable
-// CI test discovery, and plausible test-count coverage of the component's hermetic Ruby test files.
+// Probes each passing container-mode Ruby component's live Bundler runtime so auditRubyIntegrity
+// verifies exact post-install Ruby/Bundler versions, platform, and shared-gem isolation.
+async function probeRubyContainers(
+  audit: Audit,
+  profile: Profile,
+  results: PhaseResult[],
+  exs: Pick<Executors, "forComponent">,
+  components: Set<string>,
+): Promise<Map<string, RubyRuntimeProbe | null>> {
+  const probes = new Map<string, RubyRuntimeProbe | null>();
+  const rubyComps = profile.components.filter((c) => c.assessed && isRealRubyComponent(c) && components.has(c.id));
+  for (const comp of rubyComps) {
+    const mine = new Set(commandsFor(audit.contract, comp.id, "test").map((c) => c.id));
+    if (mine.size === 0) continue;
+    const testRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
+    if (testRuns.length < mine.size) continue;
+    if (testRuns.some((r) => r.status !== "pass" || r.blocked || r.attribution)) continue;
+    const cex = exs.forComponent(comp.id);
+    if (cex.where !== "container" || cex.unavailable) continue;
+    const primary = testRuns[0];
+    const gemfile = bundleGemfileOfCommand(primary.cmd.command, primary.cmd.env);
+    const gemfileVar = "BUNDLE_GEMFILE";
+    const env = gemfile ? { ...primary.cmd.env, [gemfileVar]: gemfile } : primary.cmd.env;
+    try {
+      const out = await cex.exec(RUBY_PROBE_COMMAND, comp.path, 30, env ? { env } : undefined);
+      probes.set(comp.id, out.exitCode === 0 && !out.timedOut ? parseRubyProbe(out.output) : null);
+    } catch {
+      probes.set(comp.id, null);
+    }
+  }
+  return probes;
+}
+
+// Structural equivalence and integrity checks applied to passing Ruby test runs before scoring or
+// planting faults: container-to-CI equivalence (Ruby pin, frozen lockfile, PLATFORMS, BUNDLED WITH,
+// shared-gem isolation, CI services/setup/env fidelity), completeness of runnable CI test discovery,
+// and plausible test-count coverage of the component's hermetic Ruby test files.
 export function auditRubyIntegrity(
   audit: Audit,
   profile: Profile,
@@ -1916,8 +2002,9 @@ export function auditRubyIntegrity(
   results: PhaseResult[],
   exs: Pick<Executors, "forComponent">,
   components: Set<string>,
+  probes?: Map<string, RubyRuntimeProbe | null>,
 ): void {
-  const rubyComps = profile.components.filter((c) => c.assessed && c.language === "ruby" && components.has(c.id));
+  const rubyComps = profile.components.filter((c) => c.assessed && isRealRubyComponent(c) && components.has(c.id));
   if (rubyComps.length === 0) return;
   const ci = ciCommands(tree, profile.ciFiles ?? []);
   const allPaths = profile.components.map((c) => c.path);
@@ -1930,10 +2017,51 @@ export function auditRubyIntegrity(
     const cex = exs.forComponent(comp.id);
     const doctor = results.find((r) => r.cmd.kind === "doctor" && (r.executor === cex || r.cmd.component === comp.id || r.cmd.component === "*") && r.outcome?.output);
     const actualRuby = parseRubyVersion(doctor?.outcome?.output) ? doctor!.outcome!.output : cex.image;
-    const drift = rubyVersionDrift(tree, comp.path, actualRuby, profile.ciFiles);
-    if (drift) {
-      testRuns[0].attribution = { verdict: "undetermined", basis: "static", detail: drift };
-      continue;
+    if (cex.where === "container") {
+      const installIds = new Set(commandsFor(audit.contract, comp.id, "install").map((c) => c.id));
+      const installRuns = results.filter((r) => installIds.has(r.cmd.id));
+      const installRes = installRuns.find((r) => r.cmd.component === comp.id) ?? installRuns[0];
+      const probe = probes?.get(comp.id);
+      const eqGap = rubyContainerEquivalenceGap({
+        tree,
+        dir: comp.path,
+        ciFiles: profile.ciFiles,
+        actualRuby,
+        doctorOutput: doctor?.outcome?.output,
+        probe: probe ?? undefined,
+        inheritEnv: audit.environment.inheritEnv,
+        installRun: installRes
+          ? {
+              command: installRes.cmd.command,
+              env: installRes.cmd.env,
+              passed: installRes.status === "pass" && !installRes.blocked && installRes.attribution?.verdict !== "undetermined",
+            }
+          : null,
+        testRuns: testRuns.map((r) => ({
+          command: r.cmd.command,
+          source: r.cmd.source,
+          tier: r.cmd.tier,
+          env: r.cmd.env,
+        })),
+      });
+      if (eqGap) {
+        testRuns[0].attribution = { verdict: "undetermined", basis: "static", detail: eqGap };
+        continue;
+      }
+      if (probes?.has(comp.id) && probe === null) {
+        testRuns[0].attribution = {
+          verdict: "undetermined",
+          basis: "static",
+          detail: "container Bundler runtime probe failed, so Ruby/Bundler equivalence to CI could not be verified",
+        };
+        continue;
+      }
+    } else {
+      const drift = rubyVersionDrift(tree, comp.path, actualRuby, profile.ciFiles, { strictPatch: false });
+      if (drift) {
+        testRuns[0].attribution = { verdict: "undetermined", basis: "static", detail: drift };
+        continue;
+      }
     }
     const gap = ciRubyDiscoveryGap(
       tree,
@@ -1987,7 +2115,8 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     onResult: (r) => opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.blocked ? "blocked" : r.status}${r.outcome ? ` in ${fmtDuration(r.outcome.durationMs)}` : ""}${r.blocked ? ` (${r.blocked})` : r.diagnosis ? ` (${r.diagnosis.detail})` : r.note ? ` (${r.note})` : ""}`),
   });
   recordNetwork(audit, exs);
-  auditRubyIntegrity(audit, profile, tree, results, exs, components);
+  const rubyProbes = await probeRubyContainers(audit, profile, results, exs, components);
+  auditRubyIntegrity(audit, profile, tree, results, exs, components, rubyProbes);
   // Components whose own install ran and passed must not be contaminated by an unrelated failing
   // or blocked repo-wide install (`component: "*"`): scope the repo-wide install failure to the
   // components that actually depend on it.

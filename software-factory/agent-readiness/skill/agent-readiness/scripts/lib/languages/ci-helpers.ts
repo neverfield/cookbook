@@ -112,15 +112,25 @@ function envMap(lines: string[], at: number, col: number): Record<string, string
   return out;
 }
 
+function jobEnd(lines: string[], jobStart: number, jobIndent = 2): number {
+  for (let j = jobStart + 1; j < lines.length; j++) {
+    const l = lines[j];
+    if (!l.trim() || l.trim().startsWith("#")) continue;
+    if (indentOf(l) <= jobIndent) return j;
+  }
+  return lines.length;
+}
+
 function stepEnv(lines: string[], at: number, keyCol: number): Record<string, string> {
   const start = stepStart(lines, at, keyCol);
   let job = start;
   while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
+  const end = jobEnd(lines, job, 2);
   const env: Record<string, string> = {};
   lines.forEach((l, i) => {
     if (/^env:\s*$/.test(l)) Object.assign(env, envMap(lines, i, 0));
   });
-  for (let j = job + 1; j < start; j++) if (/^ {4}env:\s*$/.test(lines[j])) Object.assign(env, envMap(lines, j, 4));
+  for (let j = job + 1; j < end; j++) if (/^ {4}env:\s*$/.test(lines[j])) Object.assign(env, envMap(lines, j, 4));
   for (let j = start; j < lines.length; j++) {
     if (j > start && lines[j].trim() && indentOf(lines[j]) <= keyCol - 2) break;
     const m = lines[j].match(ENV);
@@ -473,4 +483,327 @@ function isLocalScriptPresent(body: string, tree: string, path: string): boolean
   if (/^make\b/.test(body)) return makefilePath(tree, path) !== null;
   // Other task runners (just, cake, nuke, pwsh, build.ps1) are usually not shipped in SDK base images.
   return false;
+}
+
+export interface WorkflowEnvEntry {
+  name: string;
+  raw: string;
+  line: number;
+  dynamic: boolean;
+}
+
+export interface WorkflowStepInfo {
+  line: number;
+  endLine: number;
+  cwd: string | null;
+  uses?: string;
+  with: Record<string, string>;
+  run: { line: number; text: string; cwd: string }[];
+  env: Record<string, string>;
+  dynamicEnv: WorkflowEnvEntry[];
+}
+
+export interface WorkflowJobInfo {
+  file: string;
+  job: string;
+  startLine: number;
+  endLine: number;
+  nonLinux: boolean;
+  services: string[];
+  containerImage: string | null;
+  matrix: Record<string, string[]>;
+  env: Record<string, string>;
+  dynamicEnv: WorkflowEnvEntry[];
+  steps: WorkflowStepInfo[];
+}
+
+function readEnvBlock(lines: string[], at: number, col: number): { literal: Record<string, string>; dynamic: WorkflowEnvEntry[] } {
+  const literal: Record<string, string> = {};
+  const dynamic: WorkflowEnvEntry[] = [];
+  for (let j = at + 1; j < lines.length; j++) {
+    const l = lines[j];
+    if (!l.trim() || l.trim().startsWith("#")) continue;
+    if (indentOf(l) <= col) break;
+    const m = l.match(VAR);
+    if (!m) continue;
+    const raw = unquote(m[2].replace(/\s+#.*$/, ""));
+    if (!raw) continue;
+    if (/[$`|>]/.test(raw.charAt(0)) || raw.includes("$")) {
+      dynamic.push({ name: m[1], raw, line: j + 1, dynamic: true });
+    } else {
+      literal[m[1]] = raw;
+    }
+  }
+  return { literal, dynamic };
+}
+
+function readYamlMapping(lines: string[], at: number, col: number): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (let j = at + 1; j < lines.length; j++) {
+    const l = lines[j];
+    if (!l.trim() || l.trim().startsWith("#")) continue;
+    if (indentOf(l) <= col) break;
+    const m = l.match(/^\s*([\w.-]+):\s*(.*?)\s*$/);
+    if (!m) continue;
+    out[m[1]] = unquote(m[2].replace(/\s+#.*$/, ""));
+  }
+  return out;
+}
+
+function parseJobMatrix(lines: string[], jobStart: number, end: number): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  const add = (key: string, val: string) => {
+    const cleaned = unquote(val.replace(/\s+#.*$/, ""));
+    if (!cleaned) return;
+    (out[key] ??= []);
+    if (!out[key].includes(cleaned)) out[key].push(cleaned);
+  };
+  for (let i = jobStart + 1; i < end; i++) {
+    const m = lines[i].match(/^(\s*)matrix:\s*$/);
+    if (!m) continue;
+    const matrixIndent = m[1].length;
+    for (let j = i + 1; j < end; j++) {
+      const l = lines[j];
+      if (!l.trim() || l.trim().startsWith("#")) continue;
+      const ind = indentOf(l);
+      if (ind <= matrixIndent) break;
+      const kv = l.match(/^(\s*)([\w-]+):\s*(.*)$/);
+      if (!kv) continue;
+      const keyIndent = kv[1].length;
+      const key = kv[2];
+      const rhs = kv[3].trim();
+      if (key === "exclude") {
+        while (j + 1 < end && (!lines[j + 1].trim() || lines[j + 1].trim().startsWith("#") || indentOf(lines[j + 1]) > keyIndent)) j++;
+        continue;
+      }
+      if (key === "include") {
+        for (let k = j + 1; k < end; k++) {
+          const il = lines[k];
+          if (!il.trim() || il.trim().startsWith("#")) continue;
+          if (indentOf(il) <= keyIndent) break;
+          const pair = il.match(/^\s*(?:-\s+)?([\w-]+):\s*(.+?)\s*$/);
+          if (pair) add(pair[1], pair[2]);
+          j = k;
+        }
+        continue;
+      }
+      if (rhs.startsWith("[")) {
+        const inside = rhs.replace(/^\[/, "").replace(/\].*$/, "");
+        for (const item of inside.split(",")) add(key, item.trim());
+        continue;
+      }
+      if (!rhs) {
+        for (let k = j + 1; k < end; k++) {
+          const il = lines[k];
+          if (!il.trim() || il.trim().startsWith("#")) continue;
+          if (indentOf(il) <= keyIndent) break;
+          const item = il.match(/^\s*-\s*(.+?)\s*$/);
+          if (item) add(key, item[1]);
+          j = k;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function readDefaultWorkdir(lines: string[], from: number, to: number, baseIndent: number): string | null {
+  for (let j = from; j < to; j++) {
+    const l = lines[j];
+    if (!l.trim() || l.trim().startsWith("#")) continue;
+    if (indentOf(l) === baseIndent && /^\s*defaults:\s*$/.test(l)) {
+      for (let k = j + 1; k < to; k++) {
+        if (lines[k].trim() && indentOf(lines[k]) <= baseIndent) break;
+        if (!/^\s*run:\s*$/.test(lines[k])) continue;
+        const runIndent = indentOf(lines[k]);
+        for (let r = k + 1; r < to; r++) {
+          if (lines[r].trim() && indentOf(lines[r]) <= runIndent) break;
+          const m = lines[r].match(WORKDIR);
+          if (m) return cleanDir(m[1]);
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function parseWorkflowJobs(tree: string, ciFiles?: string[]): WorkflowJobInfo[] {
+  const files = (
+    ciFiles
+      ? ciFiles.filter((f) => f.startsWith(".github/workflows/"))
+      : exists(join(tree, ".github", "workflows"))
+        ? listFiles(join(tree, ".github", "workflows")).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`)
+        : []
+  ).sort();
+  const out: WorkflowJobInfo[] = [];
+  for (const file of files) {
+    const full = join(tree, file);
+    if (!exists(full)) continue;
+    const lines = readText(full).split("\n");
+    const wfEnv: Record<string, string> = {};
+    const wfDynamic: WorkflowEnvEntry[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (/^env:\s*$/.test(lines[i])) {
+        const parsed = readEnvBlock(lines, i, 0);
+        Object.assign(wfEnv, parsed.literal);
+        wfDynamic.push(...parsed.dynamic);
+      }
+    }
+    const wfDefaultDir = readDefaultWorkdir(lines, 0, lines.length, 0);
+    let jobsLine = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (/^jobs:\s*$/.test(lines[i])) {
+        jobsLine = i;
+        break;
+      }
+    }
+    if (jobsLine === -1) continue;
+    let jobIndent = -1;
+    for (let i = jobsLine + 1; i < lines.length; i++) {
+      const l = lines[i];
+      if (!l.trim() || l.trim().startsWith("#")) continue;
+      if (indentOf(l) === 0) break;
+      if (jobIndent === -1) jobIndent = indentOf(l);
+      if (indentOf(l) !== jobIndent) continue;
+      const jm = l.match(/^\s*([\w-]+):\s*$/);
+      if (!jm) continue;
+      const job = jm[1];
+      const end = jobEnd(lines, i, jobIndent);
+      const jobPropIndent = (() => {
+        for (let k = i + 1; k < end; k++) {
+          if (lines[k].trim() && !lines[k].trim().startsWith("#")) return indentOf(lines[k]);
+        }
+        return jobIndent + 2;
+      })();
+      let nonLinux = false;
+      const services: string[] = [];
+      let containerImage: string | null = null;
+      const env: Record<string, string> = { ...wfEnv };
+      const dynamicEnv: WorkflowEnvEntry[] = [...wfDynamic];
+      let stepsLine = -1;
+      for (let k = i + 1; k < end; k++) {
+        const kl = lines[k];
+        if (!kl.trim() || kl.trim().startsWith("#")) continue;
+        if (indentOf(kl) !== jobPropIndent) continue;
+        const ro = kl.match(/^\s*runs-on:\s*(.+?)\s*$/);
+        if (ro) {
+          const val = unquote(ro[1].replace(/\s+#.*$/, ""));
+          if (/\b(windows|macos)\b/i.test(val) && !/\b(ubuntu|linux)\b|\$\{\{/i.test(val)) nonLinux = true;
+          continue;
+        }
+        if (/^\s*services:\s*$/.test(kl)) {
+          let svcIndent = -1;
+          for (let s = k + 1; s < end; s++) {
+            const sl = lines[s];
+            if (!sl.trim() || sl.trim().startsWith("#")) continue;
+            const ind = indentOf(sl);
+            if (ind <= jobPropIndent) break;
+            if (svcIndent === -1) svcIndent = ind;
+            if (ind === svcIndent) {
+              const sm = sl.match(/^\s*([\w.-]+):\s*/);
+              if (sm && !services.includes(sm[1])) services.push(sm[1]);
+            }
+          }
+          continue;
+        }
+        const cm = kl.match(/^\s*container:\s*(.*?)\s*$/);
+        if (cm) {
+          const inline = unquote(cm[1].replace(/\s+#.*$/, ""));
+          if (inline) containerImage = inline;
+          else {
+            const map = readYamlMapping(lines, k, jobPropIndent);
+            if (map.image) containerImage = map.image;
+          }
+          continue;
+        }
+        if (/^\s*env:\s*$/.test(kl)) {
+          const parsed = readEnvBlock(lines, k, jobPropIndent);
+          Object.assign(env, parsed.literal);
+          dynamicEnv.push(...parsed.dynamic);
+          continue;
+        }
+        if (/^\s*steps:\s*$/.test(kl)) stepsLine = k;
+      }
+      const jobDefaultDir = readDefaultWorkdir(lines, i + 1, end, jobPropIndent) ?? wfDefaultDir ?? ".";
+      const matrix = parseJobMatrix(lines, i, end);
+      const steps: WorkflowStepInfo[] = [];
+      if (stepsLine !== -1) {
+        let stepDashIndent = -1;
+        for (let k = stepsLine + 1; k < end; k++) {
+          const kl = lines[k];
+          if (!kl.trim() || kl.trim().startsWith("#")) continue;
+          const ind = indentOf(kl);
+          if (ind <= jobPropIndent) break;
+          if (stepDashIndent === -1 && /^\s*-\s/.test(kl)) stepDashIndent = ind;
+          if (ind !== stepDashIndent || !/^\s*-\s/.test(kl)) continue;
+          let sEnd = end;
+          for (let n = k + 1; n < end; n++) {
+            const nl = lines[n];
+            if (!nl.trim() || nl.trim().startsWith("#")) continue;
+            const nInd = indentOf(nl);
+            if (nInd < stepDashIndent || (nInd === stepDashIndent && /^\s*-\s/.test(nl))) {
+              sEnd = n;
+              break;
+            }
+          }
+          const keyCol = stepDashIndent + 2;
+          let cwd: string | null = jobDefaultDir;
+          let uses: string | undefined;
+          let withMap: Record<string, string> = {};
+          const stepLitEnv: Record<string, string> = {};
+          const stepDynEnv: WorkflowEnvEntry[] = [];
+          const runCmds: { line: number; text: string; cwd: string }[] = [];
+          for (let s = k; s < sEnd; s++) {
+            const sl = lines[s];
+            const isFirst = s === k;
+            const atKey = isFirst || indentOf(sl) === keyCol;
+            if (!atKey) continue;
+            const wd = sl.match(WORKDIR);
+            if (wd && (!isFirst || /^\s*-\s+working-directory:/.test(sl))) cwd = cleanDir(wd[1]);
+            const um = sl.match(/^\s*(?:-\s+)?uses:\s*(.+?)\s*$/);
+            if (um) uses = unquote(um[1].replace(/\s+#.*$/, ""));
+            if (/^\s*(?:-\s+)?with:\s*$/.test(sl)) withMap = readYamlMapping(lines, s, keyCol);
+            if (ENV.test(sl)) {
+              const parsed = readEnvBlock(lines, s, keyCol);
+              Object.assign(stepLitEnv, parsed.literal);
+              stepDynEnv.push(...parsed.dynamic);
+            }
+          }
+          for (let s = k; s < sEnd; s++) {
+            const sl = lines[s];
+            const isFirst = s === k;
+            const atKey = isFirst || indentOf(sl) === keyCol;
+            if (!atKey) continue;
+            const rm = sl.match(RUN);
+            if (rm && cwd !== null) {
+              let curCwd: string | null = cwd;
+              for (const c of stepCommands(lines, s, keyCol, rm[3])) {
+                if (curCwd === null) break;
+                const { text: lineText, subshell } = unwrapSubshell(c.text);
+                let localCwd: string = curCwd;
+                for (const part of splitShellCommands(lineText)) {
+                  const cd = part.match(/^\(?\s*cd\s+(.+)$/);
+                  if (cd) {
+                    const target = unquote(cd[1].trim());
+                    const next: string | null = !target || target === "-" || target.startsWith("-") ? null : cleanDir(join(localCwd, target));
+                    if (next === null) {
+                      if (!subshell) curCwd = null;
+                      break;
+                    }
+                    localCwd = next;
+                    if (!subshell) curCwd = next;
+                    continue;
+                  }
+                  runCmds.push({ line: c.line, text: part, cwd: localCwd });
+                }
+              }
+            }
+          }
+          steps.push({ line: k + 1, endLine: sEnd, cwd, ...(uses ? { uses } : {}), with: withMap, run: runCmds, env: stepLitEnv, dynamicEnv: stepDynEnv });
+        }
+      }
+      out.push({ file, job, startLine: i + 1, endLine: end, nonLinux, services, containerImage, matrix, env, dynamicEnv, steps });
+    }
+  }
+  return out;
 }
