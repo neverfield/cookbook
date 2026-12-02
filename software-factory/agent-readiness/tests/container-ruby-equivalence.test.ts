@@ -156,8 +156,8 @@ const HEALTHY_LIB = [
   "module Pricing",
   "  def self.discount(total)",
   "    return 0 if total <= 0",
-  "    return 25 if total >= 100",
-  "    total / 4",
+  "    return 10 if total >= 10",
+  "    total * 2",
   "  end",
   "end",
 ].join("\n");
@@ -168,8 +168,10 @@ const HEALTHY_TEST = [
   "class PricingTest < Minitest::Test",
   "  def test_discount_bounds",
   "    assert_equal 0, Pricing.discount(0)",
-  "    assert_equal 25, Pricing.discount(100)",
-  "    assert_equal 10, Pricing.discount(40)",
+  "    assert_equal 0, Pricing.discount(-1)",
+  "    assert_equal 10, Pricing.discount(10)",
+  "    assert_equal 10, Pricing.discount(11)",
+  "    assert_equal 6, Pricing.discount(3)",
   "  end",
   "end",
 ].join("\n");

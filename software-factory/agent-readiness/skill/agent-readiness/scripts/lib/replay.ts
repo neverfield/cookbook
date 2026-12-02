@@ -654,6 +654,10 @@ export async function runContract(
     if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts)) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
     const sudoRefused = !ok && ex.where !== "container" && out.output.includes(SUDO_SHIM_MARK);
     const blocked = sudoRefused ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host` : ok ? undefined : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts);
+    const rubyHasTests =
+      cmd.component === "*"
+        ? Boolean(opts.profile?.components.some((c) => c.assessed && isRealRubyComponent(c) && commandsFor(contract, c.id, "test").length > 0))
+        : commandsFor(contract, cmd.component, "test").length > 0;
     let attribution: Attribution | undefined;
     if (ok && installChanged.length > 0) {
       attribution = {
@@ -661,7 +665,7 @@ export async function runContract(
         basis: "static",
         detail: `the install modified committed ${installChanged.length === 1 ? "file" : "files"} (${installChanged.slice(0, 3).join(", ")}${installChanged.length > 3 ? ", …" : ""}), so the run did not reproduce a clean checkout`,
       };
-    } else if (ok && installCreated.length > 0) {
+    } else if (ok && installCreated.length > 0 && rubyHasTests) {
       attribution = {
         verdict: "undetermined",
         basis: "static",
