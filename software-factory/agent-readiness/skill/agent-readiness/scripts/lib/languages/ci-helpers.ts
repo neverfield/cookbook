@@ -53,6 +53,12 @@ function hasUnsupportedShellSyntax(s: string): boolean {
     } else if (ch === "|" && s[i + 1] === "|") {
       // Unquoted `||` (e.g. `pytest || true`) can hide a failing test exit code.
       return true;
+    } else if (ch === "&") {
+      // Allow `&&`, `>&` (e.g. `2>&1`), and `&>` redirections; reject backgrounding `&` which exits 0 immediately.
+      const prev = s[i - 1];
+      const next = s[i + 1];
+      if (prev === "&" || next === "&" || prev === ">" || next === ">") continue;
+      return true;
     }
   }
   return quote !== null;
@@ -134,8 +140,18 @@ function stepDir(lines: string[], at: number, keyCol: number): string | null {
   let job = start;
   while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
   for (let j = job; j < start; j++) {
-    const m = lines[j].match(WORKDIR);
-    if (m && /^\s*run:\s*$/.test(lines[j - 1] ?? "") && /^\s*defaults:\s*$/.test(lines[j - 2] ?? "")) return cleanDir(m[1]);
+    if (!/^\s*defaults:\s*$/.test(lines[j])) continue;
+    const defIndent = indentOf(lines[j]);
+    for (let k = j + 1; k < start; k++) {
+      if (lines[k].trim() && indentOf(lines[k]) <= defIndent) break;
+      if (!/^\s*run:\s*$/.test(lines[k])) continue;
+      const runIndent = indentOf(lines[k]);
+      for (let r = k + 1; r < start; r++) {
+        if (lines[r].trim() && indentOf(lines[r]) <= runIndent) break;
+        const m = lines[r].match(WORKDIR);
+        if (m) return cleanDir(m[1]);
+      }
+    }
   }
   return ".";
 }
@@ -173,14 +189,69 @@ function stepCommands(lines: string[], at: number, keyCol: number, value: string
   return out;
 }
 
-// Fallback reader for direct language-hook unit calls where ContractContext isn't passed.
-export function readWorkflowCommands(tree: string): CiCommand[] {
-  const wfDir = join(tree, ".github", "workflows");
-  if (!exists(wfDir)) return [];
-  const files = listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f)).sort().map((f) => `.github/workflows/${f}`);
+function splitShellCommands(text: string): string[] {
+  const parts: string[] = [];
+  let quote: "'" | '"' | null = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === "\\") {
+      i++;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === ";") {
+      const seg = text.slice(start, i).trim();
+      if (seg) parts.push(seg);
+      start = i + 1;
+    } else if (ch === "&" && text[i + 1] === "&") {
+      const seg = text.slice(start, i).trim();
+      if (seg) parts.push(seg);
+      i++;
+      start = i + 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function unwrapSubshell(raw: string): { text: string; subshell: boolean } {
+  const s = raw.trim();
+  if (!s.startsWith("(") || !s.endsWith(")")) return { text: s, subshell: false };
+  let quote: "'" | '"' | null = null;
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === "\\") {
+      i++;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth === 0 && i < s.length - 1) return { text: s, subshell: false };
+    }
+  }
+  return depth === 0 ? { text: s.slice(1, -1).trim(), subshell: true } : { text: s, subshell: false };
+}
+
+export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[] {
   const out: CiCommand[] = [];
   for (const file of files) {
-    const lines = readText(join(tree, file)).split("\n");
+    const path = join(tree, file);
+    if (!exists(path)) continue;
+    const lines = readText(path).split("\n");
     lines.forEach((l, i) => {
       const m = l.match(RUN);
       if (!m) return;
@@ -189,22 +260,39 @@ export function readWorkflowCommands(tree: string): CiCommand[] {
       if (dir === null) return;
       const env = stepEnv(lines, i, keyCol);
       const nonLinux = jobNonLinux(lines, i, keyCol);
+      const stepLine = i + 1;
+      let stepCwd: string | null = dir;
       for (const c of stepCommands(lines, i, keyCol, m[3])) {
-        let cwd = dir;
-        for (const part of c.text.split(/\s*(?:&&|;)\s*/).filter(Boolean)) {
-          const cd = part.match(/^\(?\s*cd\s+(\S+)$/);
+        if (stepCwd === null) break;
+        const { text: lineText, subshell } = unwrapSubshell(c.text);
+        let cwd: string = stepCwd;
+        for (const part of splitShellCommands(lineText)) {
+          const cd = part.match(/^\(?\s*cd\s+(.+)$/);
           if (cd) {
-            const next = cleanDir(join(cwd, unquote(cd[1])));
-            if (next === null) break;
+            const target = unquote(cd[1].trim());
+            const next: string | null = !target || target === "-" || target.startsWith("-") ? null : cleanDir(join(cwd, target));
+            if (next === null) {
+              if (!subshell) stepCwd = null;
+              break;
+            }
             cwd = next;
+            if (!subshell) stepCwd = next;
             continue;
           }
-          out.push({ file, line: c.line, cwd, command: part, env, ...(nonLinux ? { nonLinux: true } : {}) });
+          out.push({ file, line: c.line, stepLine, cwd, command: part, env, ...(nonLinux ? { nonLinux: true } : {}) });
         }
       }
     });
   }
   return out;
+}
+
+// Fallback reader for direct language-hook unit calls where ContractContext isn't passed.
+export function readWorkflowCommands(tree: string): CiCommand[] {
+  const wfDir = join(tree, ".github", "workflows");
+  if (!exists(wfDir)) return [];
+  const files = listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f)).sort().map((f) => `.github/workflows/${f}`);
+  return parseWorkflowCommands(tree, files);
 }
 
 // Linux-eligible CI commands for a component folder, ordered by workflow priority (primary CI/test

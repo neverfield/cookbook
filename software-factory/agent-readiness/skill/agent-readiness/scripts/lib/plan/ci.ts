@@ -1,6 +1,4 @@
-import { join, normalize } from "node:path";
-import { isNonHermeticScript, workflowRank } from "../languages/ci-helpers.ts";
-import { exists, readText } from "../util.ts";
+import { isNonHermeticScript, parseWorkflowCommands, workflowRank } from "../languages/ci-helpers.ts";
 
 // The commands a repo's CI runs, read from the run steps of its GitHub workflows line by line. The
 // skill has no YAML parser, so only `run:` steps are read, each with its working directory and the
@@ -9,6 +7,8 @@ import { exists, readText } from "../util.ts";
 export interface CiCommand {
   file: string;
   line: number;
+  // Line number of the enclosing `run:` key, so commands from the same run step can be grouped.
+  stepLine?: number;
   cwd: string;
   command: string;
   // The literal variables the workflow, its job and the step set; values that read secrets,
@@ -18,148 +18,10 @@ export interface CiCommand {
   nonLinux?: boolean;
 }
 
-const RUN = /^(\s*)(-\s+)?run:\s*(.*)$/;
-const WORKDIR = /^\s*(?:-\s+)?working-directory:\s*(.+?)\s*$/;
-
-const indentOf = (l: string) => l.length - l.trimStart().length;
-const unquote = (s: string) => s.replace(/^(['"])(.*)\1$/, "$2").trim();
-
-function cleanDir(dir: string): string | null {
-  const d = unquote(dir.replace(/\s+#.*$/, ""));
-  if (!d || d.includes("${{") || d.includes("$")) return null;
-  const n = normalize(d).replace(/\/+$/, "");
-  return n === "" || n === "." || n === "./" ? "." : n.replace(/^\.\//, "");
-}
-
-const ENV = /^(\s*)(?:-\s+)?env:\s*$/;
-const VAR = /^\s*([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\s*$/;
-
-// The literal entries of the `env:` map that starts on line `at`.
-function envMap(lines: string[], at: number, col: number): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (let j = at + 1; j < lines.length; j++) {
-    const l = lines[j];
-    if (!l.trim() || l.trim().startsWith("#")) continue;
-    if (indentOf(l) <= col) break;
-    const m = l.match(VAR);
-    if (!m) continue;
-    const value = unquote(m[2].replace(/\s+#.*$/, ""));
-    if (value && !/[$`|>]/.test(value.charAt(0)) && !value.includes("$")) out[m[1]] = value;
-  }
-  return out;
-}
-
-// The variables a run step gets: the workflow's, then its job's, then its own.
-function stepEnv(lines: string[], at: number, keyCol: number): Record<string, string> {
-  const start = stepStart(lines, at, keyCol);
-  let job = start;
-  while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
-  const env: Record<string, string> = {};
-  lines.forEach((l, i) => {
-    if (/^env:\s*$/.test(l)) Object.assign(env, envMap(lines, i, 0));
-  });
-  for (let j = job + 1; j < start; j++) if (/^ {4}env:\s*$/.test(lines[j])) Object.assign(env, envMap(lines, j, 4));
-  for (let j = start; j < lines.length; j++) {
-    if (j > start && lines[j].trim() && indentOf(lines[j]) <= keyCol - 2) break;
-    const m = lines[j].match(ENV);
-    if (m && (indentOf(lines[j]) === keyCol || j === start)) Object.assign(env, envMap(lines, j, keyCol));
-  }
-  return env;
-}
-
-function stepStart(lines: string[], at: number, keyCol: number): number {
-  let start = at;
-  const dashCol = keyCol - 2;
-  while (start > 0 && !(indentOf(lines[start]) === dashCol && /^\s*-\s/.test(lines[start]))) start--;
-  return start;
-}
-
-const RUNS_ON = /^ {4}runs-on:\s*(.+?)\s*$/;
-
-// True when the enclosing job declares a non-Linux runner (Windows or macOS) without Linux or a matrix expression.
-function jobNonLinux(lines: string[], at: number, keyCol: number): boolean {
-  const start = stepStart(lines, at, keyCol);
-  let job = start;
-  while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
-  for (let j = job + 1; j < start; j++) {
-    const m = lines[j].match(RUNS_ON);
-    if (!m) continue;
-    const val = unquote(m[1].replace(/\s+#.*$/, ""));
-    return /\b(windows|macos)\b/i.test(val) && !/\b(ubuntu|linux)\b|\$\{\{/i.test(val);
-  }
-  return false;
-}
-
-// The run step's working directory: its own, or its job's `defaults.run.working-directory`.
-function stepDir(lines: string[], at: number, keyCol: number): string | null {
-  const start = stepStart(lines, at, keyCol);
-  const dashCol = keyCol - 2;
-  for (let j = start; j < lines.length; j++) {
-    if (j > start && lines[j].trim() && indentOf(lines[j]) <= dashCol) break;
-    const m = lines[j].match(WORKDIR);
-    if (m && (indentOf(lines[j]) === keyCol || (j === start && /^\s*-\s+working-directory:/.test(lines[j])))) return cleanDir(m[1]);
-  }
-  let job = start;
-  while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
-  for (let j = job; j < start; j++) {
-    const m = lines[j].match(WORKDIR);
-    if (m && /^\s*run:\s*$/.test(lines[j - 1] ?? "") && /^\s*defaults:\s*$/.test(lines[j - 2] ?? "")) return cleanDir(m[1]);
-  }
-  return ".";
-}
-
-// The commands of one run step: a one-line value, or a block's lines with continuations joined.
-function stepCommands(lines: string[], at: number, keyCol: number, value: string): { line: number; text: string }[] {
-  if (!/^[|>][-+]?\s*$/.test(value)) return value.trim() ? [{ line: at + 1, text: unquote(value) }] : [];
-  const out: { line: number; text: string }[] = [];
-  let pending: { line: number; text: string } | null = null;
-  for (let j = at + 1; j < lines.length; j++) {
-    const l = lines[j];
-    if (l.trim() && indentOf(l) <= keyCol) break;
-    const t = l.trim();
-    if (!t || t.startsWith("#")) continue;
-    if (pending) pending.text += ` ${t.replace(/\\$/, "").trim()}`;
-    else pending = { line: j + 1, text: t.replace(/\\$/, "").trim() };
-    if (!t.endsWith("\\")) {
-      out.push(pending);
-      pending = null;
-    }
-  }
-  if (pending) out.push(pending);
-  return out;
-}
-
-// Every command the workflows' run steps run, split at `&&` and `;`, with a leading `cd dir` applied.
+// Every command the workflows' run steps run, split at `&&` and `;`, with `cd dir` applied.
 export function ciCommands(tree: string, ciFiles: string[]): CiCommand[] {
-  const out: CiCommand[] = [];
-  for (const file of [...ciFiles].filter((f) => f.startsWith(".github/workflows/")).sort()) {
-    const path = join(tree, file);
-    if (!exists(path)) continue;
-    const lines = readText(path).split("\n");
-    lines.forEach((l, i) => {
-      const m = l.match(RUN);
-      if (!m) return;
-      const keyCol = m[1].length + (m[2]?.length ?? 0);
-      const dir = stepDir(lines, i, keyCol);
-      if (dir === null) return;
-      const env = stepEnv(lines, i, keyCol);
-      const nonLinux = jobNonLinux(lines, i, keyCol);
-      for (const c of stepCommands(lines, i, keyCol, m[3])) {
-        let cwd = dir;
-        for (const part of c.text.split(/\s*(?:&&|;)\s*/).filter(Boolean)) {
-          const cd = part.match(/^\(?\s*cd\s+(\S+)$/);
-          if (cd) {
-            const next = cleanDir(join(cwd, unquote(cd[1])));
-            if (next === null) break;
-            cwd = next;
-            continue;
-          }
-          out.push({ file, line: c.line, cwd, command: part, env, ...(nonLinux ? { nonLinux: true } : {}) });
-        }
-      }
-    });
-  }
-  return out;
+  const files = [...ciFiles].filter((f) => f.startsWith(".github/workflows/")).sort();
+  return parseWorkflowCommands(tree, files);
 }
 
 // A test runner run directly, rather than through a package script.

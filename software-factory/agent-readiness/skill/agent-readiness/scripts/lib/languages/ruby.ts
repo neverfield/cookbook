@@ -101,38 +101,170 @@ const TEST_TASK = /task\s*\(?\s*[:"']test\b|default:\s*:test|default\s*=>\s*:tes
 
 const RAKE_LINT_ONLY = /^(rubocop|standard|standardrb|lint|style|format|fmt|reek|brakeman|yard|rdoc|docs?)(?::[\w:-]+)?(?:\[.*\])?$/i;
 const RAKE_TEST_TASK = /^(?:test|tests|spec|specs|rspec|default|minitest|cucumber|features|unit|integration|all|ci|check|verify|parallel(?:_?(?:test|tests|spec|specs|shard|rspec))?)(?::[\w:-]+)?(?:\[.*\])?$/i;
-const RAKE_TASK_NON_TEST_SUB = /:(?:lint|style|rubocop|format|fmt|setup|prepare|app|clean|clobber|docs?)$/i;
-const BARE_RAKE = /^(?:(?:bundle\s+exec\s+)?rake|bin\/rake)(?:\s+(?:-[a-zA-Z]+|--[\w-]+(?:=\S+)?))*$/;
-const RAKE_WITH_ARGS = /^((?:bundle\s+exec\s+)?rake|bin\/rake)\s+(.+)$/;
-const RSPEC_CMD = /^(?:(?:bundle\s+exec\s+)?(?:(?:flatware\s+)?rspec|parallel_rspec)|bin\/(?:(?:flatware\s+)?rspec|parallel_rspec))(?:\s|$)/;
-const RAILS_TEST_CMD = /^(?:(?:bundle\s+exec\s+)?rails|bin\/rails)\s+test(?::[\w:]+)?(?:\s|$)/;
+const RAKE_TASK_NON_TEST_SUB = /:(?:lint|style|rubocop|format|fmt|setup|prepare|app|clean|clobber|docs?|reset|migrate|seed|create|drop|load|install|dummy|env|init|db)(?::[\w:-]+)?$/i;
+const BARE_RAKE = /^(?:(?:bundle\s+exec\s+)?(?:(?:\.\/)?bin\/)?rake)(?:\s+(?:-[a-zA-Z]+|--[\w-]+(?:=\S+)?))*$/;
+const RAKE_WITH_ARGS = /^((?:bundle\s+exec\s+)?(?:(?:\.\/)?bin\/)?rake)\s+(.+)$/;
+const RSPEC_CMD = /^(?:(?:bundle\s+exec\s+)?(?:(?:\.\/)?bin\/)?(?:(?:flatware\s+)?rspec|parallel_rspec))(?:\s|$)/;
+const RAILS_TEST_CMD = /^(?:(?:bundle\s+exec\s+)?(?:(?:\.\/)?bin\/)?rails)\s+test(?::[\w:]+)?(?:\s|$)/;
 const OTHER_RUBY_TEST = /^(?:bundle\s+exec\s+)?(?:mtest|minitest|cucumber)(?:\s|$)|^(?:bundle\s+exec\s+)?ruby\s+[^\n]*(?:test|spec)/;
+const RAKE_NOOP_FLAG = /(?:^|\s)(?:-[TPDVhnW]|--(?:tasks|prereqs|describe|version|help|dry-run|where))(?:\s|=|$)/;
+const RSPEC_NOOP_FLAG = /(?:^|\s)(?:-[vh]|--(?:dry-run|version|help|init))(?:\s|=|$)/;
+const RAILS_NOOP_FLAG = /(?:^|\s)(?:-[vh]|--(?:version|help))(?:\s|=|$)/;
+const CUCUMBER_NOOP_FLAG = /(?:^|\s)(?:-[dvh]|--(?:dry-run|version|help))(?:\s|=|$)/;
+const RUBY_NOOP_FLAG = /(?:^|\s)(?:-[cvh]|--(?:version|help))(?:\s|=|$)/;
+const NON_HERMETIC_RUBY = /(?:^|[\s/:._=-])(e2e|integration|system|browser|playwright|selenium|cypress|capybara|acceptance|docker|compose|live|benchmark|bench|perf|load)(?:$|[\s/:._=-])/i;
 
 function matchCiRubyCommand(c: CiCommand, hasGemfile: boolean): string | null {
   if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) return null;
   const { prefix, body } = splitLeadingEnv(c.command);
   const withPrefix = (cmd: string) => (prefix ? `${prefix} ${cmd}` : cmd);
-  const bundleWrap = (cmd: string) => (hasGemfile && !/^(?:bundle\s+exec\s+|bin\/)/.test(cmd) ? `bundle exec ${cmd}` : cmd);
+  const bundleWrap = (cmd: string) => (hasGemfile && !/^(?:bundle\s+exec\s+|(?:\.\/)?bin\/)/.test(cmd) ? `bundle exec ${cmd}` : cmd);
   // Bare `rake` / `bundle exec rake` / `bin/rake`: keep verbatim without appending `test`.
-  if (BARE_RAKE.test(body)) return withPrefix(bundleWrap(body));
+  if (BARE_RAKE.test(body)) {
+    if (RAKE_NOOP_FLAG.test(body)) return null;
+    return withPrefix(bundleWrap(body));
+  }
   const rakeArgs = body.match(RAKE_WITH_ARGS);
   if (rakeArgs) {
+    if (RAKE_NOOP_FLAG.test(body)) return null;
     const tokens = rakeArgs[2].trim().split(/\s+/).filter((t) => t && !t.startsWith("-") && !/^[A-Za-z_]\w*=/.test(t));
     if (tokens.length === 0) return withPrefix(bundleWrap(body));
     if (!tokens.some((t) => RAKE_TEST_TASK.test(t) && !RAKE_TASK_NON_TEST_SUB.test(t))) return null;
     return withPrefix(bundleWrap(body));
   }
-  if (RSPEC_CMD.test(body) || RAILS_TEST_CMD.test(body) || OTHER_RUBY_TEST.test(body)) return withPrefix(bundleWrap(body));
+  if (RSPEC_CMD.test(body)) {
+    if (RSPEC_NOOP_FLAG.test(body)) return null;
+    return withPrefix(bundleWrap(body));
+  }
+  if (RAILS_TEST_CMD.test(body)) {
+    if (RAILS_NOOP_FLAG.test(body)) return null;
+    return withPrefix(bundleWrap(body));
+  }
+  if (OTHER_RUBY_TEST.test(body)) {
+    if (/^(?:bundle\s+exec\s+)?cucumber(?:\s|$)/.test(body) && CUCUMBER_NOOP_FLAG.test(body)) return null;
+    if (/^(?:bundle\s+exec\s+)?ruby\s/.test(body) && RUBY_NOOP_FLAG.test(body)) return null;
+    return withPrefix(bundleWrap(body));
+  }
   return null;
 }
 
-function ciRubyTest(steps: CiCommand[], hasGemfile: boolean, tree: string, dir: string): { command: string; source: string; env: Record<string, string> } | null {
-  for (const c of steps) {
-    const cmd = matchCiRubyCommand(c, hasGemfile);
-    if (cmd) return { command: cmd, source: `${c.file}:${c.line}`, env: c.env };
+function isNonHermeticRuby(cmd: string): boolean {
+  const { body } = splitLeadingEnv(cmd);
+  // Strip negated RSpec tag exclusions (`--tag ~integration`, `-t ~e2e`) and `--exclude-pattern`.
+  const positive = body
+    .replace(/(?:^|\s)(?:--tag|-t)(?:\s+|=)['"]?~[^\s'"]+['"]?/g, " ")
+    .replace(/(?:^|\s)--exclude-pattern(?:\s+|=)\S+/g, " ");
+  return NON_HERMETIC_RUBY.test(positive);
+}
+
+function rubyRunnerInfo(cmd: string): { runner: string; narrow: boolean; rakeTasks: string[] } {
+  const { body } = splitLeadingEnv(cmd);
+  const core = body.replace(/^bundle\s+exec\s+/, "").replace(/^(?:\.\/)?bin\//, "").trim();
+  if (/^(?:(?:flatware\s+)?rspec|parallel_rspec)(?:\s|$)/.test(core)) {
+    const args = core
+      .replace(/^(?:(?:flatware\s+)?rspec|parallel_rspec)\s*/, "")
+      .replace(/(?:^|\s)(?:--tag|-t)(?:\s+|=)['"]?~[^\s'"]+['"]?/g, " ")
+      .replace(/(?:^|\s)(?:-f|--format|-o|--out|-r|--require|-I|--order|--seed|--profile|--deprecation-out|--failure-exit-code|--error-exit-code|--exclude-pattern)(?:\s+\S+|=\S+)/g, " ")
+      .trim();
+    if (/(?:^|\s)(?:--tag|-t|-e|--example|-P|--pattern)(?:\s|=|$)/.test(args)) {
+      return { runner: "rspec", narrow: true, rakeTasks: [] };
+    }
+    const positional = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && t !== "spec" && t !== "spec/" && t !== "./spec" && t !== "./spec/");
+    return { runner: "rspec", narrow: positional.length > 0, rakeTasks: [] };
   }
-  const make = ciMakeTest(steps, tree, dir, /\b(rake|rspec|rails\s+test|minitest)\b/);
-  return make ? { command: make.command, source: make.source, env: make.env } : null;
+  if (/^rails\s+test(?::[\w:]+)?(?:\s|$)/.test(core)) {
+    if (/^rails\s+test:/.test(core)) return { runner: "rails", narrow: true, rakeTasks: [] };
+    const args = core.replace(/^rails\s+test\s*/, "").trim();
+    const positional = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && t !== "test" && t !== "test/");
+    return { runner: "rails", narrow: positional.length > 0, rakeTasks: [] };
+  }
+  if (/^rake(?:\s|$)/.test(core)) {
+    const args = core.replace(/^rake\s*/, "").trim();
+    const envScoped = /(?:^|\s)(?:TEST|TESTOPTS|SPEC|FILES)=/.test(args);
+    const tokens = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && !/^[A-Za-z_]\w*=/.test(t));
+    const fullTask = /^(?:test|tests|spec|specs|rspec|default|all|ci|check|verify)$/i;
+    const narrow = envScoped || (tokens.length > 0 && !tokens.every((t) => fullTask.test(t)));
+    return { runner: "rake", narrow, rakeTasks: tokens.map((t) => t.toLowerCase()) };
+  }
+  if (/^cucumber(?:\s|$)/.test(core)) {
+    const args = core.replace(/^cucumber\s*/, "").trim();
+    const positional = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && t !== "features" && t !== "features/");
+    return { runner: "cucumber", narrow: positional.length > 0, rakeTasks: [] };
+  }
+  if (/^ruby\s/.test(core)) return { runner: "ruby", narrow: true, rakeTasks: [] };
+  return { runner: "other", narrow: false, rakeTasks: [] };
+}
+
+function bundleGemfileOf(c: CiCommand, cmd: string): string {
+  const inline = cmd.match(/(?:^|\s)BUNDLE_GEMFILE=(?:'([^']*)'|"([^"]*)"|(\S+))/);
+  if (inline) return inline[1] ?? inline[2] ?? inline[3] ?? "";
+  return c.env.BUNDLE_GEMFILE ?? "";
+}
+
+function canonicalRubyCmd(cmd: string): string {
+  const { prefix, body } = splitLeadingEnv(cmd);
+  const core = body.replace(/^bundle\s+exec\s+/, "").replace(/^(?:\.\/)?bin\//, "").replace(/\s+/g, " ").trim();
+  return prefix ? `${prefix.replace(/\s+/g, " ")} ${core}` : core;
+}
+
+function subsumesRuby(primary: ReturnType<typeof rubyRunnerInfo>, other: ReturnType<typeof rubyRunnerInfo>): boolean {
+  if (primary.narrow || primary.runner !== other.runner) return false;
+  if (primary.runner === "rspec" || primary.runner === "rails" || primary.runner === "cucumber") return true;
+  if (primary.runner === "rake") {
+    if (primary.rakeTasks.length === 0) return other.rakeTasks.length === 0 || other.rakeTasks.every((t) => t === "default");
+    return other.rakeTasks.length > 0 && other.rakeTasks.every((t) => primary.rakeTasks.some((p) => t === p || t.startsWith(`${p}:`)));
+  }
+  return false;
+}
+
+function ciRubyTests(steps: CiCommand[], hasGemfile: boolean, tree: string, dir: string): { command: string; source: string; env: Record<string, string> }[] {
+  const matched = steps
+    .map((c, index) => {
+      const command = matchCiRubyCommand(c, hasGemfile);
+      if (!command) return null;
+      return {
+        c,
+        index,
+        command,
+        rank: workflowRank(c.file),
+        nonHermetic: isNonHermeticRuby(command),
+        info: rubyRunnerInfo(command),
+        gemfile: bundleGemfileOf(c, command),
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+  if (matched.length === 0) {
+    const make = tree ? ciMakeTest(steps, tree, dir, /\b(rake|rspec|rails\s+test|minitest)\b/) : null;
+    return make ? [{ command: make.command, source: make.source, env: make.env }] : [];
+  }
+  const bestRank = Math.min(...matched.map((x) => x.rank));
+  const inBestRank = matched.filter((x) => x.rank === bestRank);
+  const sorted = [...inBestRank].sort(
+    (a, b) =>
+      Number(a.nonHermetic) - Number(b.nonHermetic) ||
+      Number(Boolean(a.gemfile)) - Number(Boolean(b.gemfile)) ||
+      Number(a.info.narrow) - Number(b.info.narrow) ||
+      a.index - b.index,
+  );
+  const primary = sorted[0];
+  const selected = inBestRank.filter((x) => {
+    if (x === primary) return true;
+    if (x.c.file !== primary.c.file) return false;
+    if (x.gemfile !== primary.gemfile) return false;
+    const sameStep = primary.c.stepLine !== undefined && x.c.stepLine === primary.c.stepLine;
+    if (!sameStep && !primary.nonHermetic && x.nonHermetic) return false;
+    if (subsumesRuby(primary.info, x.info)) return false;
+    return true;
+  });
+  const seen = new Set<string>();
+  const out: { command: string; source: string; env: Record<string, string> }[] = [];
+  for (const x of selected) {
+    const key = canonicalRubyCmd(x.command);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ command: x.command, source: `${x.c.file}:${x.c.line}`, env: x.c.env });
+  }
+  return out;
 }
 
 function parseRakeDefault(rakefile: string): { deps: string[]; hasBlock: boolean } | null {
@@ -140,17 +272,27 @@ function parseRakeDefault(rakefile: string): { deps: string[]; hasBlock: boolean
   const blockOnly = !m ? rakefile.match(/^\s*task\s*\(?\s*[:'"]default['"]?\s*\)?\s*(?:\bdo\b|\{)/m) : null;
   if (!m && !blockOnly) return null;
   if (blockOnly) return { deps: [], hasBlock: true };
-  const rhs = m![1].trim();
-  const hasBlock = /\bdo\b|\{/.test(rhs);
-  const clean = rhs.replace(/\s*(?:\bdo\b|\{).*$/, "").replace(/\)\s*$/, "").trim();
-  const pct = clean.match(/^%[iIwW]\[([^\]]+)\]/);
+  let rhs = m![1].trim();
+  // Capture multi-line array or %i/%w literals when the opening delimiter isn't closed on the same line.
+  const openBracket = rhs.match(/^((?:%[iIwW])?[\[\(\{<])[^\]\)\}>]*$/);
+  if (openBracket && m!.index !== undefined) {
+    const closeFor: Record<string, string> = { "[": "]", "(": ")", "{": "}", "<": ">" };
+    const closer = closeFor[openBracket[1].slice(-1)];
+    const start = m!.index + m![0].indexOf(openBracket[1]);
+    const end = rakefile.indexOf(closer, start + openBracket[1].length);
+    if (end !== -1) rhs = rakefile.slice(start, end + 1);
+  }
+  const hasBlock = /\bdo\b|\{/.test(rhs.replace(/^%[iIwW]\{[^}]*\}/, ""));
+  const clean = rhs.replace(/\s*\bdo\b.*$/, "").trim();
+  const pct = clean.match(/^%[iIwW][\[\(\{<]([\s\S]*?)[\]\)\}>]/);
   if (pct) return { deps: pct[1].trim().split(/\s+/).filter(Boolean), hasBlock };
-  const arr = clean.match(/^\[([^\]]+)\]/);
+  const trimmed = clean.replace(/\s*\{.*$/, "").replace(/\)\s*$/, "").trim();
+  const arr = trimmed.match(/^\[([\s\S]*?)\]/);
   if (arr) {
     const deps = [...arr[1].matchAll(/[:'"]?([\w:-]+)['"]?/g)].map((x) => x[1]).filter(Boolean);
     return { deps, hasBlock };
   }
-  const single = clean.match(/^[:'"]?([\w:-]+)['"]?$/);
+  const single = trimmed.match(/^[:'"]?([\w:-]+)['"]?$/);
   return { deps: single ? [single[1]] : [], hasBlock };
 }
 
@@ -187,10 +329,13 @@ function rubyCommands(tree: string, comp: Component, ctx?: ContractContext): Dra
   const rspecTask = rakeTask(rakefile, "RSpec::Core::RakeTask");
   const rspecHasBlock = /RSpec::Core::RakeTask\.new[^\n]*(?:\bdo\b|\{)/.test(rakefile);
   const testTask = rakeTask(rakefile, "Rake::TestTask") ?? (TEST_TASK.test(rakefile) ? "test" : null);
-  const ci = ciRubyTest(ciForPath(ctx?.ci(), tree, dir), hasGemfile, tree, dir);
+  const ci = ciRubyTests(ciForPath(ctx?.ci(), tree, dir), hasGemfile, tree, dir);
   const out: DraftCommand[] = [];
-  if (ci) out.push({ kind: "test", command: ci.command, source: ci.source, reason: "the test command CI runs", tier: "ci", confidence: "declared", env: ci.env });
-  else if (g.has("rake") && rakefile && rakeDefaultPrefersBareRake(rakefile, rspec, has("spec"), rspecTask)) {
+  if (ci.length > 0) {
+    for (const c of ci) {
+      out.push({ kind: "test", command: c.command, source: c.source, reason: "the test command CI runs", tier: "ci", confidence: "declared", env: c.env });
+    }
+  } else if (g.has("rake") && rakefile && rakeDefaultPrefersBareRake(rakefile, rspec, has("spec"), rspecTask)) {
     out.push({ kind: "test", command: "bundle exec rake", source: "Rakefile", reason: "the Rakefile's default task", tier: "task_runner", confidence: "declared" });
   } else if (rspec && rspecTask && rspecHasBlock && g.has("rake")) {
     out.push({ kind: "test", command: `bundle exec rake ${rspecTask}`, source: "Rakefile", reason: "the Rakefile's RSpec task", tier: "task_runner", confidence: "declared" });
@@ -208,30 +353,53 @@ function rubyCommands(tree: string, comp: Component, ctx?: ContractContext): Dra
   return out;
 }
 
+const ANSI_ESCAPE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
 // Minitest's `239 runs, 615 assertions, 0 failures, 0 errors, 0 skips`, RSpec's `12 examples,
-// 1 failure, 2 pending` and test-unit's `5 tests, 9 assertions, 0 failures, 0 errors, 0 pendings`.
-// Several runs (a Rakefile with more than one test task) are summed.
+// 1 failure, 2 pending`, test-unit's `5 tests, 9 assertions, 0 failures, 0 errors, 0 pendings,
+// 0 omissions`, and Cucumber's `3 scenarios (1 failed, 2 passed)`. Several runs (a Rakefile or
+// parallel runner with more than one summary) are summed.
 export function rubyTestCounts(output: string): { passed: number; failed: number; total: number } | null {
-  const text = output.replace(/\x1b\[[0-9;]*m/g, "");
+  const text = output.replace(ANSI_ESCAPE, "").replace(/\r\n?/g, "\n");
   let passed = 0;
   let failed = 0;
   let total = 0;
   let seen = false;
-  for (const m of text.matchAll(/^(\d+) (?:runs|tests), \d+ assertions, (\d+) failures, (\d+) errors, (\d+) (?:skips|pendings)/gm)) {
+  for (const m of text.matchAll(/^[ \t]*(\d+) (?:runs?|tests?), \d+ assertions?, (\d+) failures?, (\d+) errors?(?:, (\d+) (?:skips?|pendings?))?(?:, (\d+) omissions?)?(?:, \d+ notifications?)?/gm)) {
     seen = true;
-    const [n, f, e, s] = [m[1], m[2], m[3], m[4]].map(Number);
-    passed += n - f - e - s;
+    const [n, f, e, s, o] = [m[1], m[2], m[3], m[4] ?? "0", m[5] ?? "0"].map(Number);
+    passed += Math.max(0, n - f - e - s - o);
     failed += f + e;
-    total += n;
+    total += Math.max(n, f + e);
   }
-  for (const m of text.matchAll(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?(?:, (\d+) errors? occurred outside of examples)?/gm)) {
+  for (const m of text.matchAll(/^[ \t]*(\d+) examples?, (\d+) failures?([^\n]*)/gm)) {
     seen = true;
-    const [n, f, p, e] = [m[1], m[2], m[3] ?? "0", m[4] ?? "0"].map(Number);
+    const n = Number(m[1]);
+    const f = Number(m[2]);
+    const rest = m[3] ?? "";
+    const p = Number(rest.match(/,\s*(\d+)\s+pending\b/)?.[1] ?? "0");
+    const e = Number(rest.match(/,\s*(\d+)\s+errors?\s+occurred\s+outside\s+of\s+examples\b/)?.[1] ?? "0");
     passed += Math.max(0, n - f - p);
     failed += f + e;
     total += n + e;
   }
-  return seen ? { passed, failed, total } : null;
+  for (const m of text.matchAll(/^[ \t]*(\d+) scenarios?(?:\s*\(([^)]+)\))?[ \t]*$/gm)) {
+    seen = true;
+    const n = Number(m[1]);
+    const details = m[2] ?? "";
+    const part = (name: string) => Number(details.match(new RegExp(`\\b(\\d+)\\s+${name}\\b`))?.[1] ?? "0");
+    const p = part("passed");
+    const f = part("failed") + part("ambiguous") + part("undefined");
+    passed += p;
+    failed += f;
+    total += Math.max(n, p + f);
+  }
+  if (seen) return { passed, failed, total };
+  if (/^[ \t]*No examples found\.[ \t]*$/m.test(text)) return { passed: 0, failed: 0, total: 0 };
+  if (/^[ \t]*An error occurred while loading \S+/m.test(text) || /^[ \t]*rake aborted![ \t]*$/m.test(text)) {
+    return { passed: 0, failed: 1, total: 1 };
+  }
+  return null;
 }
 
 const RUBY_TEST = /(^|\/)(test|spec)\/(.*\/)?([^/]*_(test|spec)|test_[^/]*)\.rb$/;
@@ -410,11 +578,8 @@ export const ruby: LanguageDef = {
     countedTests: isTest,
     ciTest: (comp, ctx) => {
       const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux).sort((a, b) => workflowRank(a.file) - workflowRank(b.file));
-      for (const c of steps) {
-        const cmd = matchCiRubyCommand(c, true);
-        if (cmd) return { command: cmd, source: `${c.file}:${c.line}` };
-      }
-      return null;
+      const hit = ciRubyTests(steps, true, "", comp.path)[0];
+      return hit ? { command: hit.command, source: hit.source } : null;
     },
   },
   mutation: {
