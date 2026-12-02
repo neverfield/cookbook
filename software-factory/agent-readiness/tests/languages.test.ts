@@ -13,7 +13,6 @@ import { ECOSYSTEMS, LANGUAGES, ecosystemOf, languageOf, notCheckedFor } from ".
 import type { CheckName } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
 import type { ManifestScripts, MutationHooks, ReplayHooks } from "../skill/agent-readiness/scripts/lib/languages/language.ts";
 import { php } from "../skill/agent-readiness/scripts/lib/languages/php.ts";
-import { ruby } from "../skill/agent-readiness/scripts/lib/languages/ruby.ts";
 import { chooseSites, targetFiles, testFiles } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { RAN_OUT_BEFORE, banRepeats, budgetFloors, environmentLimit, instructionExecutor, newBudget, replay } from "../skill/agent-readiness/scripts/lib/replay.ts";
@@ -285,16 +284,16 @@ describe("coverage helpers for languages whose tests don't import files by path"
   });
 });
 
-// Toy hooks on the Ruby file, which isn't scored yet: a Gemfile project whose "tests" run Python's
+// Toy hooks swapped onto a language file: a composer.json project whose "tests" run Python's
 // unittest in the pinned Python image. They drive every hook a language group fills in, so the
-// plumbing is proved before any group lands a real language.
+// plumbing is proved independently of any one language's real runtime.
 const TOY_IMAGE = "python:3.12-slim";
 const toy: ReplayHooks = {
-  classify: () => ({ language: "ruby", packageManager: null }),
+  classify: () => ({ language: "php", packageManager: null }),
   image: () => TOY_IMAGE,
   images: {},
   doctor: "python3 --version",
-  pins: () => ({ found: ["Gemfile"], missing: [] }),
+  pins: () => ({ found: ["composer.json"], missing: [] }),
   commands: () => [{ kind: "test", command: "python3 -m unittest discover -s tests -t .", source: "readiness", reason: "the toy language's test runner" }],
   testCounts: (output) => {
     const ran = output.match(/^Ran (\d+) tests?/m);
@@ -313,7 +312,7 @@ const toyMutation: MutationHooks = {
 };
 
 const TOY_REPO = {
-  Gemfile: "source 'https://rubygems.org'\n",
+  "composer.json": "{}\n",
   ".python-version": "3.12\n",
   "calc.py": [
     "def tier(points):",
@@ -348,14 +347,14 @@ const TOY_REPO = {
 };
 
 function withToy<T>(fn: () => T): T {
-  const saved = { replay: ruby.replay, mutation: ruby.mutation, tier: ruby.stacks[0].tier };
-  ruby.replay = toy;
-  ruby.mutation = toyMutation;
-  ruby.stacks[0].tier = "supported";
+  const saved = { replay: php.replay, mutation: php.mutation, tier: php.stacks[0].tier };
+  php.replay = toy;
+  php.mutation = toyMutation;
+  php.stacks[0].tier = "supported";
   const restore = () => {
-    ruby.replay = saved.replay;
-    ruby.mutation = saved.mutation;
-    ruby.stacks[0].tier = saved.tier;
+    php.replay = saved.replay;
+    php.mutation = saved.mutation;
+    php.stacks[0].tier = saved.tier;
   };
   try {
     const out = fn();
@@ -374,8 +373,8 @@ describe("a language file's replay hooks", () => {
       const dir = repo(TOY_REPO);
       const profile = buildProfile(dir, dir, rubric);
       const comp = profile.components.find((c) => c.assessed)!;
-      assert.equal(supported("ruby"), true);
-      assert.deepEqual([comp.language, comp.stack, comp.notAssessedReason], ["ruby", "ruby", undefined]);
+      assert.equal(supported("php"), true);
+      assert.deepEqual([comp.language, comp.stack, comp.notAssessedReason], ["php", "php", undefined]);
       const contract = discoverContract(profile, dir, rubric, []);
       assert.deepEqual(contract.map((c) => [c.id, c.command, c.timeoutSec]), [
         [`cmd-${comp.id}-doctor`, "python3 --version", 60],
@@ -387,7 +386,7 @@ describe("a language file's replay hooks", () => {
       assert.deepEqual(budgetFloors(profile), { [comp.id]: 20 });
       assert.deepEqual(testFiles(dir, comp), ["tests/test_calc.py"]);
       assert.deepEqual(targetFiles(dir, comp), ["calc.py"]);
-      assert.ok(profile.toolchain.files.includes("Gemfile"), "the language file's pins count");
+      assert.ok(profile.toolchain.files.includes("composer.json"), "the language file's pins count");
     }));
 
   test("run the component in its own image and plant faults there", { skip: detectRuntime("auto") ? false : "no container runtime: this replay needs docker or podman", timeout: 10 * 60 * 1000 }, () =>

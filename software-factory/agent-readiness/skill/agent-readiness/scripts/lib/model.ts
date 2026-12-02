@@ -1392,6 +1392,7 @@ export function settleByOf(input: ModelInput, caps: { component: string; state: 
   if (!open.length) return null;
   const comp = open.find((c) => c.component !== "*")?.component ?? "<component>";
   const why = open.map((c) => c.reason).join("; ");
+  if (/Ruby container verification deferred/.test(why)) return { kind: "rerun", text: "Rerun the audit in host mode with `--runtime none --allow-host`." };
   if (/couldn't tell how its tests run/.test(why)) return { kind: "add_command", text: `Add the command the repo runs ${comp}'s tests with, \`readiness contract add --kind test --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
   if (/test runner \S+ wasn't there/.test(why)) return { kind: "add_command", text: `Add the install command that brings in ${comp}'s test runner, \`readiness contract add --kind install --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
   if (/image the audit picked|in the audit's image/.test(why)) return { kind: "declare_env", text: `Declare the image ${comp} builds in, in .cursor/environment.json or with --image, and rerun the audit.` };

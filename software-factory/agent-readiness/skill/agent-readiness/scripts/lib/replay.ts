@@ -16,7 +16,8 @@ import { digestOf } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
 import { isPythonCommand, isRepoLocalPythonModule, isUnsupportedGroupOption, rewriteUnsupportedGroupInstall, withVenvPath } from "./languages/python.ts";
-import { bundleGemfileOfCommand, ciRubyDiscoveryGap, parseRubyVersion, rubyLockfileFor, rubyTestCoverageGap, rubyVersionDrift } from "./languages/ruby.ts";
+import { RUBY_CONTAINER_DEFERRED, bundleGemfileOfCommand, ciRubyDiscoveryGap, parseRubyVersion, rubyLockfileFor, rubyTestCoverageGap, rubyVersionDrift } from "./languages/ruby.ts";
+export { RUBY_CONTAINER_DEFERRED };
 import { ciCommands } from "./plan/ci.ts";
 import { TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, scopedCommand, testsReaching, typeCanarySite, withCanary, withControlComment } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
@@ -1922,12 +1923,50 @@ export function auditRubyIntegrity(
   const ci = ciCommands(tree, profile.ciFiles ?? []);
   const allPaths = profile.components.map((c) => c.path);
   for (const comp of rubyComps) {
+    const cex = exs.forComponent(comp.id);
     const mine = new Set(commandsFor(audit.contract, comp.id, "test").map((c) => c.id));
-    if (mine.size === 0) continue;
     const testRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
+    if (cex.where === "container") {
+      const ownOnly = profile.components.some((c) => c.assessed && c.language !== "ruby");
+      const ownOrAll = (r: PhaseResult) => !ownOnly || r.cmd.component === comp.id;
+      const l1Ids = new Set([
+        ...commandsFor(audit.contract, comp.id, "install").map((c) => c.id),
+        ...commandsFor(audit.contract, comp.id, "build").map((c) => c.id),
+        ...mine,
+      ]);
+      const l1Runs = [...new Map(results.filter((r) => l1Ids.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
+      const effectiveAttr = (r: PhaseResult) => {
+        const rex = r.executor ?? cex;
+        return r.attribution ?? attribute(phaseAttributionInput(rex, r, groundContext(audit, rex, r)), rex.imageSource);
+      };
+      const deferredAttr: Attribution = { verdict: "undetermined", basis: "static", detail: RUBY_CONTAINER_DEFERRED };
+      for (const r of l1Runs) {
+        if (r.status !== "pass" && r.status !== "not_run" && !r.blocked && ownOrAll(r)) {
+          const attr = effectiveAttr(r);
+          if (attr?.verdict !== "undetermined" && attr?.verdict !== "environment") {
+            r.attribution = deferredAttr;
+          }
+        }
+      }
+      const alreadyBlockedOrUndetermined =
+        l1Runs.some((r) => {
+          if (r.blocked) return true;
+          const attr = effectiveAttr(r);
+          return attr?.verdict === "undetermined" || attr?.verdict === "environment";
+        }) ||
+        (mine.size === 0 && ((comp.testFiles ?? 0) > 0 || (comp.testSignals?.length ?? 0) > 0));
+      if (!alreadyBlockedOrUndetermined) {
+        const target = testRuns.find((r) => r.status === "pass" && ownOrAll(r)) ?? l1Runs.find((r) => r.status === "pass" && ownOrAll(r));
+        if (target) target.attribution = deferredAttr;
+        if (mine.size === 0 && (comp.testFiles ?? 0) === 0 && !comp.testSignals?.length) {
+          comp.testSignals = [RUBY_CONTAINER_DEFERRED];
+        }
+      }
+      continue;
+    }
+    if (mine.size === 0) continue;
     if (testRuns.length < mine.size) continue;
     if (testRuns.some((r) => r.status !== "pass" || r.blocked || r.attribution)) continue;
-    const cex = exs.forComponent(comp.id);
     const doctor = results.find((r) => r.cmd.kind === "doctor" && (r.executor === cex || r.cmd.component === comp.id || r.cmd.component === "*") && r.outcome?.output);
     const actualRuby = parseRubyVersion(doctor?.outcome?.output) ? doctor!.outcome!.output : cex.image;
     const drift = rubyVersionDrift(tree, comp.path, actualRuby, profile.ciFiles);
