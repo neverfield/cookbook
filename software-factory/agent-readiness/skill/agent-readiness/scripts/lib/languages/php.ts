@@ -1,9 +1,11 @@
 import { join } from "node:path";
 import type { Site } from "../mutate.ts";
+import type { CiCommand } from "../plan/ci.ts";
 import type { Component } from "../types.ts";
 import { clip, exists, git, listFiles, readJson, readText } from "../util.ts";
+import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
-import type { DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
+import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
 
 // Owned by the PHP and Ruby group.
 
@@ -14,7 +16,15 @@ interface ComposerJson {
   require?: Record<string, string>;
   "require-dev"?: Record<string, string>;
   scripts?: Record<string, unknown>;
+  config?: { platform?: Record<string, string> };
   extra?: { "branch-alias"?: Record<string, unknown> };
+}
+
+interface ComposerLock {
+  platform?: Record<string, string>;
+  "platform-overrides"?: Record<string, string>;
+  packages?: { require?: Record<string, string> }[];
+  "packages-dev"?: { require?: Record<string, string> }[];
 }
 
 function composerJson(tree: string, path: string): ComposerJson | null {
@@ -167,11 +177,58 @@ export function allows(constraint: string, version: string): boolean {
 
 const phpConstraint = (tree: string, dir: string) => composerJson(tree, dir)?.require?.php?.trim() || null;
 
-// The newest image whose PHP the component's `require.php` allows; the newest when none does, so
-// Composer's own platform check says what's wrong.
+function composerLock(tree: string, path: string): ComposerLock | null {
+  const f = join(tree, path, "composer.lock");
+  if (!exists(f)) return null;
+  try {
+    return readJson<ComposerLock>(f);
+  } catch {
+    return null;
+  }
+}
+
+function lockPhpConstraints(tree: string, dir: string): string[] {
+  const lock = composerLock(tree, dir);
+  if (!lock) return [];
+  const out = new Set<string>();
+  const add = (v: unknown) => {
+    if (typeof v === "string" && v.trim()) out.add(v.trim());
+  };
+  add(lock.platform?.php);
+  for (const pkg of [...(lock.packages ?? []), ...(lock["packages-dev"] ?? [])]) add(pkg.require?.php);
+  return [...out];
+}
+
+function platformPhpPin(tree: string, dir: string): string | null {
+  const raw = composerLock(tree, dir)?.["platform-overrides"]?.php ?? composerJson(tree, dir)?.config?.platform?.php;
+  const m = typeof raw === "string" ? raw.trim().match(/^(\d+\.\d+)/) : null;
+  return m ? `${m[1]}.*` : null;
+}
+
+// The newest image whose PHP satisfies `composer.json`'s `require.php` and every locked package's
+// PHP constraint in `composer.lock` (honoring `config.platform.php` / `platform-overrides.php` when
+// compatible); falls back to `require.php` alone, then the newest image so Composer's platform check
+// says what's wrong.
 export function phpImage(tree: string, dir: string): string {
-  const want = phpConstraint(tree, dir);
-  return (want ? PHP_IMAGES.find((i) => allows(want, i.php)) : undefined)?.tag ?? PHP_IMAGES[0].tag;
+  const root = phpConstraint(tree, dir);
+  const lock = lockPhpConstraints(tree, dir);
+  const all = [...(root ? [root] : []), ...lock];
+  const pin = platformPhpPin(tree, dir);
+  if (all.length) {
+    const compat = PHP_IMAGES.filter((i) => all.every((c) => allows(c, i.php)));
+    if (compat.length) {
+      if (pin) {
+        const pinned = compat.find((i) => allows(pin, i.php));
+        if (pinned) return pinned.tag;
+      }
+      return compat[0].tag;
+    }
+  }
+  if (pin) {
+    const pinned = PHP_IMAGES.find((i) => allows(pin, i.php) && (!root || allows(root, i.php)));
+    if (pinned) return pinned.tag;
+  }
+  return (root ? PHP_IMAGES.find((i) => allows(root, i.php)) : undefined)?.tag ?? PHP_IMAGES[0].tag;
 }
 
 // Composer packages a component installs directly.
@@ -182,12 +239,51 @@ function packages(tree: string, dir: string): Set<string> {
 
 const anyFile = (tree: string, dir: string, names: string[]) => names.some((n) => exists(join(tree, dir, n)));
 
-function phpCommands(tree: string, comp: Component): DraftCommand[] {
+const PHP_FRAMEWORK_CLI = /^(?:php\s+(?:-[a-zA-Z](?:\s+\S+|\S+)\s+)*)?(?:(?:\.\/)?artisan\s+test|(?:\.\/)?bin\/phpunit|(?:\.\/)?vendor\/bin\/(?:phpunit|pest|paratest|codecept|behat|atoum|phpspec|kahlan|simple-phpunit))(?:\s|$)/;
+const PHP_COMPOSER_TEST = /^composer\s+(?:run-script\s+(?:--[\w-]+(?:=\S+)?\s+)*)?(test(?::[\w:-]+)?)(?:\s+(.*))?$/;
+const PHP_COMPOSER_EXEC = /^composer\s+exec\s+(?:-[a-zA-Z]+\s+)*(?:--\s+)?(phpunit|pest|paratest|codecept|behat|simple-phpunit)(?:\s|$)/;
+const PHP_LINT_SCRIPT = /:(?:cs|lint|stan|phpstan|psalm|style|format|fmt|rector|analyse|analyze|check-style)$/i;
+
+function matchCiPhp(c: CiCommand): { command: string; source: string; env: Record<string, string>; priority: number } | null {
+  if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) return null;
+  const { prefix, body } = splitLeadingEnv(c.command);
+  const withPrefix = (cmd: string) => (prefix ? `${prefix} ${cmd}` : cmd);
+  if (PHP_FRAMEWORK_CLI.test(body)) {
+    return { command: withPrefix(body), source: `${c.file}:${c.line}`, env: c.env, priority: 0 };
+  }
+  if (PHP_COMPOSER_EXEC.test(body)) {
+    return { command: withPrefix(body), source: `${c.file}:${c.line}`, env: c.env, priority: 1 };
+  }
+  const comp = body.match(PHP_COMPOSER_TEST);
+  if (comp && !PHP_LINT_SCRIPT.test(comp[1])) {
+    const rest = comp[2]?.trim();
+    const hasTimeout = rest ? /--timeout(?:=|\s)/.test(rest) : false;
+    const cmd = `composer run-script ${hasTimeout ? "" : "--timeout=0 "}${comp[1]}${rest ? ` ${rest}` : ""}`;
+    return { command: withPrefix(cmd), source: `${c.file}:${c.line}`, env: c.env, priority: 1 };
+  }
+  return null;
+}
+
+function ciPhpTest(steps: CiCommand[], tree: string, dir: string): { command: string; source: string; env: Record<string, string> } | null {
+  const hits = steps
+    .map((c, index) => ({ c, index, hit: matchCiPhp(c) }))
+    .filter((x): x is { c: CiCommand; index: number; hit: NonNullable<ReturnType<typeof matchCiPhp>> } => x.hit !== null)
+    .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || a.hit.priority - b.hit.priority || a.index - b.index);
+  if (hits[0]) return hits[0].hit;
+  const make = ciMakeTest(steps, tree, dir, /\b(phpunit|pest|paratest|artisan\s+test|composer\s+(?:run-script\s+|exec\s+)?test)\b/);
+  return make ? { command: make.command, source: make.source, env: make.env } : null;
+}
+
+function phpCommands(tree: string, comp: Component, ctx?: ContractContext): DraftCommand[] {
   const dir = comp.path;
   const pkgs = packages(tree, dir);
   const scripts = composerJson(tree, dir)?.scripts ?? {};
+  const ci = ciPhpTest(ciForPath(ctx?.ci(), tree, dir), tree, dir);
   const out: DraftCommand[] = [];
-  if (scripts.test !== undefined) out.push({ kind: "test", command: "composer run-script --timeout=0 test", source: "composer.json scripts.test", reason: "the repo's test script" });
+  if (ci) out.push({ kind: "test", command: ci.command, source: ci.source, reason: "the test command CI runs", tier: "ci", confidence: "declared", env: ci.env });
+  else if (scripts.test !== undefined) out.push({ kind: "test", command: "composer run-script --timeout=0 test", source: "composer.json scripts.test", reason: "the repo's test script" });
+  else if (pkgs.has("laravel/framework") && exists(join(tree, dir, "artisan"))) out.push({ kind: "test", command: "php artisan test", source: "artisan", reason: "Laravel's Artisan test runner" });
+  else if (exists(join(tree, dir, "bin/phpunit"))) out.push({ kind: "test", command: "php bin/phpunit", source: "bin/phpunit", reason: "the repo's PHPUnit wrapper" });
   else if (pkgs.has("pestphp/pest")) out.push({ kind: "test", command: "vendor/bin/pest", source: "composer.json require-dev", reason: "Pest, which the component installs" });
   else if (pkgs.has("phpunit/phpunit")) out.push({ kind: "test", command: "vendor/bin/phpunit", source: "composer.json require-dev", reason: "PHPUnit, which the component installs" });
   if (pkgs.has("laravel/pint")) out.push({ kind: "lint", command: "vendor/bin/pint --test", source: "composer.json require-dev", reason: "Pint, check-only" });
@@ -440,9 +536,13 @@ export const php: LanguageDef = {
     weakening: { isTest: isTest, markers: null },
     lockfiles: { diff: ["composer.lock"], secretScanSkips: [], foreign: null },
     manifestScripts: null,
-    tool: /^(composer|php|phpunit|vendor\/bin\/\S+)$/,
+    tool: /^(composer|php|phpunit|(?:\.\/)?(?:vendor\/)?bin\/\S+)$/,
     countedTests: isTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux).sort((a, b) => workflowRank(a.file) - workflowRank(b.file));
+      const hit = steps.map((c, i) => ({ c, i, m: matchCiPhp(c) })).filter((x): x is { c: CiCommand; i: number; m: NonNullable<ReturnType<typeof matchCiPhp>> } => x.m !== null).sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || a.m.priority - b.m.priority || a.i - b.i)[0];
+      return hit ? { command: hit.m.command, source: hit.m.source } : null;
+    },
   },
   mutation: {
     isTest,

@@ -22,7 +22,7 @@ import type { Rubric } from "./rubric.ts";
 import { SUDO_SHIM_MARK, disposeHome, endGroups, runCommand, scrubbedEnv } from "./run.ts";
 import type { RunOutcome } from "./run.ts";
 import type { Attribution, Audit, CommandKind, CondId, Component, ContractCommand, Diagnosis, Evidence, ImageRun, Mutant, Profile, Strength, Where } from "./types.ts";
-import { onTeardown, removeOrphanedTempDirs, tempDir } from "./teardown.ts";
+import { onTeardown, removeOrphanedTempDirs, tempDir, tryRemoveTree } from "./teardown.ts";
 import type { TempDir } from "./teardown.ts";
 import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
 import { commandsFor } from "./score.ts";
@@ -164,8 +164,11 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
     networkOff: null,
     close: () => {
       dropGroups();
-      endGroups(groups);
-      disposeHome(setupEnv);
+      try {
+        endGroups(groups);
+      } finally {
+        disposeHome(setupEnv);
+      }
     },
     runUser: process.getuid ? String(process.getuid()) : null,
   };
@@ -416,19 +419,30 @@ export function charge(b: Budget, component: string, ms: number): void {
   b.used.set(component, (b.used.get(component) ?? 0) + ms);
 }
 
+function readBytesOrNull(path: string): Buffer | null {
+  try {
+    return readFileSync(path);
+  } catch {
+    return null;
+  }
+}
+
 // Digests of the files a check could rewrite: what the audited commit has under its folder.
 function snapshot(root: string, listFrom: string, cwd: string): Map<string, string> {
   const digests = new Map<string, string>();
   for (const f of listFiles(join(listFrom, cwd), { includeHidden: true })) {
     const rel = join(cwd, f);
-    const full = join(root, rel);
-    if (exists(full)) digests.set(rel, sha256(readFileSync(full)));
+    const bytes = readBytesOrNull(join(root, rel));
+    if (bytes !== null) digests.set(rel, sha256(bytes));
   }
   return digests;
 }
 
 function rewritten(root: string, before: Map<string, string>): string[] {
-  return [...before].filter(([rel, digest]) => !exists(join(root, rel)) || sha256(readFileSync(join(root, rel))) !== digest).map(([rel]) => rel);
+  return [...before].filter(([rel, digest]) => {
+    const bytes = readBytesOrNull(join(root, rel));
+    return bytes === null || sha256(bytes) !== digest;
+  }).map(([rel]) => rel);
 }
 
 export const REWROTE = "so it rewrites code instead of checking it";
@@ -523,7 +537,23 @@ export async function runContract(
     if (out.timedOut && limit.byBudget) return cutOff();
     // A check that changes the code it checks has to fail, and the code goes back for the steps after it.
     const changed = watched ? rewritten(ex.root, watched) : [];
-    if (changed.length && opts.tree) for (const rel of changed) if (exists(join(opts.tree, rel))) cpSync(join(opts.tree, rel), join(ex.root, rel), { verbatimSymlinks: true });
+    if (changed.length && opts.tree) {
+      for (const rel of changed) {
+        const src = join(opts.tree, rel);
+        if (!exists(src)) continue;
+        const dst = join(ex.root, rel);
+        try {
+          cpSync(src, dst, { verbatimSymlinks: true });
+        } catch {
+          tryRemoveTree(dst);
+          try {
+            cpSync(src, dst, { verbatimSymlinks: true });
+          } catch {
+            // Keep the lint failure recorded even if the rewritten target could not be restored.
+          }
+        }
+      }
+    }
     // A runner that prints failures and still exits 0 hasn't passed.
     const reportedFailures = cmd.kind === "test" && out.exitCode === 0 ? (countTests(opts.profile, cmd.component, out.output)?.failed ?? 0) : 0;
     const ok = out.exitCode === 0 && !out.timedOut && reportedFailures === 0 && changed.length === 0;
@@ -703,7 +733,7 @@ export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor
         ? { ok: false, why: `the audit couldn't add ${unadded.map((t) => t.spec).join(", ")}` }
         : { ok: true, what: ex.imageSource === "repo" ? "the repo's declared image" : check?.status === "pass" ? `the toolchain check (\`${check.command}\`) passed` : "the audit's image, with no toolchain check" };
   const counts = r.cmd.kind === "test" && r.outcome ? countTests(audit.profile, r.cmd.component, r.outcome.output) : null;
-  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, counts };
+  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts };
 }
 
 // A credential only the failing output names has no place in the tree, so it sits at the repo root:
@@ -909,7 +939,8 @@ function lockfileEvidence(audit: Audit, ex: Executor, profile: Profile, tree: st
       const folders = [comp.path, ...units.map((u) => u.cwd)];
       for (const [f, digest] of before) {
         if (!folders.some((d) => (d === "." ? dirname(f) === "." : within(d, dirname(f))))) continue;
-        const now = exists(join(copyDir, f)) ? sha256(readText(join(copyDir, f))) : "";
+        const bytes = readBytesOrNull(join(copyDir, f));
+        const now = bytes !== null ? sha256(bytes) : "";
         if (now !== digest) failWith(`the install changed ${f}`);
       }
     }
@@ -1309,7 +1340,20 @@ function executorSet(groups: ExecutorGroup[], profile: Profile): Executors {
   const forComponent = (id: string) => (groups.find((g) => g.components.includes(id)) ?? groups[0]).ex;
   const top = profile.components.filter((c) => c.assessed).sort((a, b) => b.changeShare - a.changeShare)[0];
   const repo = groups.find((g) => g.repoWide)?.ex ?? (top ? forComponent(top.id) : groups[0].ex);
-  return { groups, forComponent, repo, close: () => groups.forEach((g) => g.ex.close()) };
+  return {
+    groups,
+    forComponent,
+    repo,
+    close: () => {
+      for (const g of groups) {
+        try {
+          g.ex.close();
+        } catch {
+          // Close every remaining executor even when one fails.
+        }
+      }
+    },
+  };
 }
 
 // The program a command line runs first, past `cd dir &&` and variable assignments.
@@ -1440,7 +1484,11 @@ export async function checkExecutors(audit: Audit, exs: Executors, profile: Prof
     }
     failed ??= canaryFailure(c);
     log(`The environment failed its self-check: ${canaryFailure(c)}.`);
-    g.ex.close();
+    try {
+      g.ex.close();
+    } catch {
+      // Keep replacing failed executors even if one fails to close.
+    }
     groups.push({ ...g, ex: unavailableExecutor(g.ex.root, canaryFailure(c)) });
   }
   const pe = audit.environment.proofEnv;
@@ -1628,7 +1676,11 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
     const found = exs.declaredFailure;
     if (found) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "clean.install", component: "*", kind: "install", contractId: audit.contract.find((c) => c.kind === "install" && c.component === "*")?.id, strength: "clean_replay", where: "container", result: found.result, summary: found.summary, ...(found.blocked ? { blocked: found.blocked } : { attribution: { verdict: "repo" as const, basis: "static" as const, detail: found.summary, grounds: [{ kind: "static_fact" as const, at: ".cursor/Dockerfile", rule: found.reason }] } }) });
   } finally {
-    exs.close();
+    try {
+      exs.close();
+    } catch {
+      // Teardown errors must not abort sealing or skip scratch disposal.
+    }
     scratch.dispose();
   }
 }
@@ -1664,7 +1716,11 @@ export async function openWithMountRetry(
     let exs = await open(copyDir);
     if (!mountUnseen(audit) || bases.length < 2) return { exs, scratch, copyDir };
     log(`The container couldn't see the audit's copy of the repo under ${bases[0]}; trying again under ${bases[1]}.`);
-    exs.close();
+    try {
+      exs.close();
+    } catch {
+      // Proceed to dispose scratch and retry under the next base.
+    }
     scratch.dispose();
     mkdirSync(bases[1], { recursive: true });
     scratch = tempDir("readiness-replay-", bases[1]);

@@ -411,7 +411,12 @@ export function makeRecipe(tree: string, dir: string, target: string): string {
   for (const d of [dir, "."]) {
     const file = makefileIn(tree, d);
     if (!file) continue;
-    const text = readText(join(tree, file));
+    let text: string;
+    try {
+      text = readText(join(tree, file));
+    } catch {
+      continue;
+    }
     const rule = makeRuleFor(targetsIn(text), target);
     if (!rule) continue;
     const lines = text.split("\n");
@@ -1145,9 +1150,9 @@ function isText(path: string): boolean {
 // Tests, fixtures, docs, examples and generated code are full of dummy keys, so a hit there is
 // listed for review instead of holding every component below Level 2.
 const NOT_SHIPPED: { re: RegExp; where: string }[] = [
-  { re: /(^|\/)(tests?|__tests__|specs?|e2e|evals?|fixtures?|__fixtures__|testdata|__mocks__|mocks?|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|tests?[-_](utils?|helpers?|support|setup)|testing)\/|\.(test|spec)\.[\w]+$|_(test|spec)\.\w+$|(^|\/)test_[^/]+$|(^|\/)conftest\.py$/, where: "test" },
+  { re: /(^|\/)(tests?|__tests__|specs?|e2e|evals?|fixtures?|__fixtures__|testdata|__mocks__|mocks?|benches|benchmarks|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|tests?[-_](utils?|helpers?|support|setup)|testing)\/|\.(test|spec)\.[\w]+$|_(test|spec)\.\w+$|(^|\/)test_[^/]+$|(^|\/)conftest\.py$/, where: "test" },
   { re: /(^|\/)(generated|__generated__|dist|build|coverage)\/|\.generated\.|\.min\.js$/, where: "generated" },
-  { re: /(^|\/)(docs?|examples?|samples?)\/|\.(md|mdx|rst|adoc)$|(^|\/)\.env\.(example|sample|template)$|\.example$/, where: "docs or example" },
+  { re: /(^|\/)(docs?|documentation|examples?|samples?)\/|\.(md|mdx|rst|adoc)$|(^|\/)\.env\.(example|sample|template|dist)$|\.example$/, where: "docs or example" },
 ];
 
 // A source file that imports a test framework is a test, whatever the repo's naming scheme for
@@ -1155,6 +1160,11 @@ const NOT_SHIPPED: { re: RegExp; where: string }[] = [
 const TEST_IMPORT = [
   { file: /\.[cm]?[jt]sx?$/, re: /^\s*(?:import\b[^;]*?\bfrom\s*|import\s*|(?:const|let|var)\b[^=]*=\s*require\()\s*["'](?:vitest|@jest\/globals|node:test|mocha|chai|ava|uvu|tap|bun:test|@playwright\/test|@testing-library\/[\w-]+)["']/m },
   { file: /\.py$/, re: /^(?:import\s+(?:pytest|unittest)\b|from\s+(?:pytest|unittest)\b[\w.]*\s+import\b)/m },
+  { file: /\.go$/, re: /^\s*(?:import\s+)?"testing"\s*$/m },
+  { file: /\.(?:java|kt)$/, re: /^\s*import\s+(?:static\s+)?(?:org\.junit\.|org\.testng\.)/m },
+  { file: /\.cs$/, re: /^\s*using\s+(?:Xunit|NUnit\.Framework|Microsoft\.VisualStudio\.TestTools\.UnitTesting)\b/m },
+  { file: /\.php$/, re: /^\s*use\s+PHPUnit\\Framework\\/m },
+  { file: /\.rb$/, re: /^\s*require\s+["'](?:rspec|minitest)(?:\/|["'])/m },
 ];
 
 // A name that marks a file as test or demo code in any language's scheme: `internal/testutil/`,

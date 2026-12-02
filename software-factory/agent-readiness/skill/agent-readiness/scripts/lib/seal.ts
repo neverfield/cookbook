@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { realpathSync, rmSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { refreshAssetStatus } from "./assets.ts";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { assessedLanguages, weakening, weakeningText } from "./diff.ts";
@@ -25,7 +25,7 @@ import type { Judgement } from "./verdict.ts";
 import { RECORD_WORD, VERDICT_WORD, judge } from "./verdict.ts";
 import type { Audit, CondId, CondState, Evidence, HistoryLine, Level, OutcomeStats, ReportJson, Roadmap, ScenarioId, Targets } from "./types.ts";
 import { SUPPORTED_DOC } from "./support.ts";
-import { tempDir } from "./teardown.ts";
+import { tempDir, tryRemoveTree } from "./teardown.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./waivers.ts";
 import { explanationGaps } from "./explain.ts";
 import { SKILL_ROOT, exists, fail, fmtShortDate, gitOrThrow, nowIso, randomHex, readText, sha256, stableStringify, today } from "./util.ts";
@@ -327,8 +327,8 @@ export function seal(audit: Audit, local: LocalInfo, p: Paths, log: (s: string) 
   // Ending the session also drops the user's yes to host mode, which is for one audit (SKILL.md
   // rule 2): the next one asks again.
   clearCurrent(p);
-  rmSync(join(p.work, audit.id), { recursive: true, force: true });
-  rmSync(join(local.tree, ".."), { recursive: true, force: true });
+  tryRemoveTree(join(p.work, audit.id));
+  tryRemoveTree(join(local.tree, ".."));
   log(`Sealed ${audit.id}: ${report.executive.heading}.`);
   return { report, markdown: md, dir };
 }
@@ -505,7 +505,11 @@ export async function recheck(p: Paths, opts: RecheckOptions): Promise<{ line: H
     });
     for (const { r, j } of judged) opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${VERDICT_WORD[j.verdict]}`);
   } finally {
-    exs?.close();
+    try {
+      exs?.close();
+    } catch {
+      // Teardown errors must not mask recheck results or skip root disposal.
+    }
     root.dispose();
   }
   // Only the repo's fault lowers a level: a limit of this machine, a failure the audit can't pin on

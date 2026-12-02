@@ -1,8 +1,10 @@
 import { basename, join } from "node:path";
 import type { Site } from "../mutate.ts";
+import type { CiCommand } from "../plan/ci.ts";
 import { clip, exists, listFiles, readText } from "../util.ts";
+import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
-import type { DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
+import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
 
 // Owned by the Java, Kotlin and .NET group. Java and Kotlin built with Maven or Gradle are scored;
 // an Android build is recognized and not scored.
@@ -507,18 +509,90 @@ function imageFor(tree: string, path: string): string {
 export const MAVEN_TEST_CLASSES = ["Test*", "*Test", "*Tests", "*TestCase"];
 const MAVEN_NO_TEST = `'-Dtest=${MAVEN_TEST_CLASSES.map((c) => `${c}#readinessNoTest`).join(",")}'`;
 
-function jvmCommands(tree: string, path: string): DraftCommand[] {
+const MAVEN_TEST_GOALS = new Set(["test", "verify", "package", "install", "integration-test", "surefire:test", "failsafe:integration-test"]);
+const MAVEN_PRIMARY_GOALS = new Set(["test", "verify", "package", "surefire:test"]);
+const MAVEN_VALUE_FLAGS = new Set(["-f", "--file", "-s", "--settings", "-gs", "--global-settings", "-t", "--toolchains", "-gt", "--global-toolchains", "-P", "--activate-profiles", "-pl", "--projects", "-T", "--threads", "-l", "--log-file", "-rf", "--resume-from", "-b", "--builder"]);
+
+function shellTokens(s: string): string[] {
+  return [...s.matchAll(/'[^']*'|"[^"]*"|\S+/g)].map((m) => m[0]);
+}
+
+function mavenSkipsTests(tokens: string[]): boolean {
+  return tokens.some((raw) => {
+    const t = raw.replace(/^['"]|['"]$/g, "");
+    if (/^-DskipTests(?:=(?!false$).+)?$/i.test(t)) return true;
+    if (/^-Dmaven\.test\.skip(?:=(?!false$).+)?$/i.test(t)) return true;
+    return false;
+  });
+}
+
+function mavenGoals(tokens: string[]): string[] {
+  const goals: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (MAVEN_VALUE_FLAGS.has(t)) {
+      i++;
+      continue;
+    }
+    if (t.startsWith("-")) continue;
+    goals.push(t.replace(/^['"]|['"]$/g, ""));
+  }
+  return goals;
+}
+
+function parseCiMaven(c: CiCommand, tree: string, path: string): { command: string; source: string; env: Record<string, string>; hasClean: boolean; priority: number } | null {
+  if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) return null;
+  const { prefix, body } = splitLeadingEnv(c.command);
+  const m = body.match(/^(?:\.\/mvnw|mvnw|mvn)(?:\s+(.*))?$/);
+  if (!m || !m[1]) return null;
+  const rawArgs = m[1].trim();
+  const tokens = shellTokens(rawArgs);
+  if (mavenSkipsTests(tokens)) return null;
+  const goals = mavenGoals(tokens);
+  if (!goals.some((g) => MAVEN_TEST_GOALS.has(g))) return null;
+  const extraFlags: string[] = [];
+  if (!tokens.some((t) => t === "-B" || t === "--batch-mode")) extraFlags.push("-B");
+  if (!tokens.some((t) => t === "-ntp" || t === "--no-transfer-progress")) extraFlags.push("-ntp");
+  const bin = exists(join(tree, path, "mvnw")) ? "./mvnw" : "mvn";
+  const lead = prefix ? `${JVM_HOME} ${prefix}` : JVM_HOME;
+  const flagPart = extraFlags.length ? `${extraFlags.join(" ")} ` : "";
+  return {
+    command: `${lead} ${bin} ${flagPart}${rawArgs}`,
+    source: `${c.file}:${c.line}`,
+    env: c.env,
+    hasClean: goals.includes("clean"),
+    priority: goals.some((g) => MAVEN_PRIMARY_GOALS.has(g)) ? 0 : 1,
+  };
+}
+
+function ciMavenTest(steps: CiCommand[], tree: string, path: string): { command: string; source: string; env: Record<string, string>; hasClean: boolean } | null {
+  const hits = steps
+    .map((c, index) => ({ c, index, parsed: parseCiMaven(c, tree, path) }))
+    .filter((x): x is { c: CiCommand; index: number; parsed: NonNullable<ReturnType<typeof parseCiMaven>> } => x.parsed !== null)
+    .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || a.parsed.priority - b.parsed.priority || a.index - b.index);
+  if (hits[0]) return hits[0].parsed;
+  const make = ciMakeTest(steps, tree, path, /\b(mvnw?|mvn)\b/);
+  return make ? { command: make.command, source: make.source, env: make.env, hasClean: false } : null;
+}
+
+function jvmCommands(tree: string, path: string, ctx?: ContractContext): DraftCommand[] {
   const out: DraftCommand[] = [];
   if (isMaven(tree, path)) {
     const mvn = mvnOf(tree, path);
     const source = "pom.xml";
     const lint = lintTasks(tree, path, true);
     if (lint.length) out.push({ kind: "lint", command: `${mvn} -B -ntp ${lint.join(" ")}`, source, reason: `the lint plugins pom.xml declares (${lint.join(", ")})` });
+    const ci = ciMavenTest(ciForPath(ctx?.ci(), tree, path), tree, path);
+    const buildPhases = ci?.hasClean ? "clean package" : "package";
     // Surefire resolves its test provider only when it runs, which dependency:go-offline misses, and
     // skipping tests would skip that too. A filter on Surefire's default test class names with no
     // matching method loads the provider while the network is on and runs no test. `*` would also
     // pick up a JPMS test module's module-info.class, which Surefire can't load (gson's test-jpms).
-    out.push({ kind: "build", command: `${mvn} -B -ntp package ${MAVEN_NO_TEST} -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false`, source, reason: "Maven's package phase, with Surefire's test provider loaded and no test run" });
+    out.push({ kind: "build", command: `${mvn} -B -ntp ${buildPhases} ${MAVEN_NO_TEST} -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false`, source, reason: "Maven's package phase, with Surefire's test provider loaded and no test run" });
+    if (ci) {
+      out.push({ kind: "test", command: ci.command, source: ci.source, reason: "the Maven test command CI runs", tier: "ci", confidence: "declared", env: ci.env });
+      return out;
+    }
     // In a reactor, a module's tests can need a sibling's jar rather than its classes: gson's
     // test-jpms reads com.google.gson from the jar ModiTect adds module-info to at package. The
     // package phase runs every module's tests and hands the next module the jar; the build step has
@@ -637,7 +711,20 @@ export const jvm: LanguageDef = {
     manifestScripts: null,
     tool: /^(mvn|\.\/mvnw|mvnw|gradle|\.\/gradlew|gradlew|java|javac|kotlinc)$/,
     countedTests: isTest,
-    ciTest: null,
+    ciTest: (comp, ctx) => {
+      const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux).sort((a, b) => workflowRank(a.file) - workflowRank(b.file));
+      for (const c of steps) {
+        if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) continue;
+        const { body } = splitLeadingEnv(c.command);
+        const m = body.match(/^(?:\.\/mvnw|mvnw|mvn)(?:\s+(.*))?$/);
+        if (!m?.[1]) continue;
+        const tokens = shellTokens(m[1].trim());
+        if (!mavenSkipsTests(tokens) && mavenGoals(tokens).some((g) => MAVEN_TEST_GOALS.has(g))) {
+          return { command: c.command, source: `${c.file}:${c.line}` };
+        }
+      }
+      return null;
+    },
   },
   mutation: {
     isTest,
@@ -675,7 +762,7 @@ export const jvm: LanguageDef = {
       }
       return { found, missing };
     },
-    commands: (tree, comp) => jvmCommands(tree, comp.path),
+    commands: (tree, comp, ctx) => jvmCommands(tree, comp.path, ctx),
     toolchains: (tree, dir) =>
       extraJdks(tree, dir).map((j) => ({ spec: `JDK ${j.version}`, image: temurin(j.version), from: "/opt/java/openjdk", to: `${JDK_COPIES}${j.version}`, reason: j.reason, register: registerJdks })),
     testCounts: jvmTestCounts,
