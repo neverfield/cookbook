@@ -354,4 +354,245 @@ describe("blocking secret-scan precision regressions (provider_token, private_ke
     assert.equal(notShipped("lib/helper.rb", "require 'rspec/expectations'\n"), "test");
     assert.equal(notShipped("src/auth.rs", "pub fn ok() -> bool { true }\n"), null);
   });
+
+  test("config-file notShipped: example, template, local dev, docker and scanner configs are non-blocking while production configs stay shipped", () => {
+    const nonShippedConfigs = [
+      ".env.example",
+      ".env.sample",
+      ".env.template",
+      ".env.tmpl",
+      ".env.dist",
+      ".env.default",
+      ".env.defaults",
+      ".env.demo",
+      ".env.local.example",
+      ".env.example.local",
+      "example.env",
+      "env.template",
+      ".env.dev",
+      ".env.development",
+      ".env.local",
+      ".env.development.local",
+      ".env.docker",
+      ".env.test",
+      ".env.testing",
+      ".env.ci",
+      "test.env",
+      "config.example.yml",
+      "config.sample.json",
+      "config.template.toml",
+      "config.tmpl.yaml",
+      "config.dist.ini",
+      "config.yml.template",
+      "config.json.dist",
+      "config.ini.default",
+      "example.config.yaml",
+      "sample-settings.json",
+      "docker-compose.yml",
+      "docker-compose.yaml",
+      "docker-compose.override.yml",
+      "docker-compose.dev.yml",
+      "compose.yml",
+      "compose.local.yaml",
+      "appsettings.Development.json",
+      "appsettings.Local.json",
+      "appsettings.Test.json",
+      "application-dev.yml",
+      "application-development.properties",
+      "application-local.yaml",
+      "application-test.yml",
+      "Web.Debug.config",
+      "chart/values-dev.yaml",
+      "chart/values.local.yaml",
+      "chart/values-test.yaml",
+      "chart/values-template.yaml",
+      "dev/database.yml",
+      "local/config.toml",
+      "config/dev/settings.json",
+      "docker/postgres.env",
+      "docker/grafana/datasources.yml",
+      ".devcontainer/devcontainer.json",
+      "certs/localhost.key",
+      "certs/self-signed.pem",
+      "tls/snakeoil.key",
+      "ssl/dev-key.pem",
+      ".gitleaks.toml",
+      "gitleaks.toml",
+      ".secrets.baseline",
+      ".detect-secrets.cfg",
+      ".trufflehog.yaml",
+      ".secretlintrc.json",
+      "api/openapi.yaml",
+      "swagger.json",
+      "config.schema.json",
+    ];
+    for (const file of nonShippedConfigs) assert.ok(notShipped(file), `${file} should be classified as notShipped`);
+
+    const shippedConfigs = [
+      ".env",
+      ".env.production",
+      ".env.prod",
+      ".env.staging",
+      "config/dev.env",
+      "deploy/values.yaml",
+      "chart/values.yaml",
+      "docker-compose.prod.yml",
+      "compose.production.yaml",
+      "Dockerfile",
+      "docker/Dockerfile",
+      "docker/prod.env",
+      "appsettings.json",
+      "appsettings.Production.json",
+      "application.yml",
+      "application-prod.yml",
+      "config/default.json",
+      ".github/workflows/ci.yml",
+      "certs/prod-signing.pem",
+    ];
+    for (const file of shippedConfigs) assert.equal(notShipped(file), null, `${file} must remain shipped`);
+  });
+
+  test("url_credential in shipped config files: local/cluster hosts, placeholders, templates, encrypted wrappers and non-credential schemes do not block", () => {
+    const safeLines: [string, string][] = [
+      ["config/db.yml", "url: postgres://postgres:postgres@postgres:5432/db"],
+      ["config/db.yml", "url: postgresql://user:pass@db:5432/app"],
+      ["config/db.yml", "url: redis://:devpass123@redis:6379/0"],
+      ["config/db.yml", "url: amqp://guest:guest@rabbitmq:5672/"],
+      ["config/db.yml", "url: mongodb://root:example@mongo:27017"],
+      ["config/db.yml", "url: mysql://root:secret1234@mysql:3306/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@host.docker.internal:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@postgres.default.svc:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@postgres.default.svc.cluster.local:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@db.service.consul:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@db.local:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@db.internal:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@db.localhost:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@db.example.io:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@app.localtest.me:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@127-0-0-1.nip.io:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@10-0-0-5.sslip.io:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@[0:0:0:0:0:0:0:1]:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@0.0.0.0:5432/app"],
+      ["config/db.yml", "url: mongodb+srv://app:Qm7vT2xK9pLw@cluster0.xxxxx.mongodb.net/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@your-db.us-east-1.rds.amazonaws.com:5432/app"],
+      ["config/db.yml", "url: redis://default:Qm7vT2xK9pLw@placeholder.upstash.io:6379"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@db.host:5432/app"],
+      ["config/db.yml", "url: postgres://app:Qm7vT2xK9pLw@yourdomain.com:5432/app"],
+      ["config/db.yml", "url: postgres://${DB_USER:-default_user}@db.acme-corp.io:5432/app"],
+      ["config/db.yml", "url: postgres://user:${DB_PASS:-fallback123}@db.acme-corp.io:5432/app"],
+      ["config/db.yml", "url: postgres://user:{{.Values.password}}@db.acme-corp.io:5432/app"],
+      ["config/db.ini", "url = postgres://user:%(db-password)s@db.acme-corp.io:5432/app"],
+      ["config/services.yaml", "url: 'postgres://%env(string:DB_USER)%:%env(DB_PASS)%@db.acme-corp.io/app'"],
+      ["Makefile", "DB_URL=postgres://user:$$DB_PASS@db.acme-corp.io:5432/app"],
+      ["config/app.properties", "db.url=postgres://user:__DB_PASSWORD__@db.acme-corp.io:5432/app"],
+      ["config/app.properties", "db.url=postgres://user:[password]@db.acme-corp.io:5432/app"],
+      ["config/app.properties", "db.url=postgres://[user]:Qm7vT2xK9pLw@db.acme-corp.io:5432/app"],
+      ["config/app.properties", "db.url=postgres://user:ENC(Qm7vT2xK9pLw==)@db.acme-corp.io:5432/app"],
+      ["config/app.toml", 'url = "postgres://user:DatabasePassword@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://user:Clickhouse_Password@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://user:NotARealSecret@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://user:change-me-now@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://user:replace_me_123@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://user:sample_pass123@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://user:****redacted@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://user:%3Cpassword%3E@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://user:%7Bpassword%7D@db.acme-corp.io:5432/app"'],
+      ["config/app.toml", 'url = "postgres://minioadmin:minioadmin@minio.acme-corp.io:9000"'],
+      ["config/app.json", '{"msg": "http://localhost:3000\\ncontact ops@acme-corp.io"}'],
+      ["config/app.json", '{"secret": "op://prod-vault:db-password@db.acme-corp.io"}'],
+      ["config/app.json", '{"secret": "vault://kv-prod:db-password@vault.acme-corp.io"}'],
+      ["config/app.json", '{"secret": "ref+awssecrets://prod:db-password@db.acme-corp.io"}'],
+      ["config/rules.json", '{"url_match": "https://([a-z0-9]+):([a-z0-9]+)@([a-z0-9.-]+)"}'],
+    ];
+    for (const [file, line] of safeLines) assert.deepEqual(blocking(file, line), [], `${file}: ${line}`);
+
+    const privateHosts = [
+      "postgres://app:Qm7vT2xK9pLw@10.0.0.5:5432/app",
+      "postgres://app:Qm7vT2xK9pLw@172.16.0.10:5432/app",
+      "postgres://app:Qm7vT2xK9pLw@192.168.1.50:5432/app",
+      "postgres://app:Qm7vT2xK9pLw@100.64.0.10:5432/app",
+      "postgres://app:Qm7vT2xK9pLw@198.18.0.5:5432/app",
+      "postgres://app:Qm7vT2xK9pLw@[fe80::1]:5432/app",
+      "postgres://app:Qm7vT2xK9pLw@[fd00::1]:5432/app",
+    ];
+    for (const url of privateHosts) {
+      const found = secretFindings("config/db.yml", `url: ${url}`, null, BLOCKING);
+      assert.deepEqual(found.map((f) => [f.blocking, f.rule]), [[false, "secret-private-host"]], url);
+    }
+  });
+
+  test("provider_token and private_key in shipped config files: example tokens, config example/regex fields and truncated PEMs do not block", () => {
+    const exampleTokens = [
+      j("AKIA", "IOSFODNN7EXAMPLE"),
+      j("AKIA", "I44QH8DHBEXAMPLE"),
+      j("AKIA", "DUMMY12345678901"),
+      j("AKIA", "CHANGEME12345678"),
+      j("AKIA", "TEST123456789012"),
+      j("AKIA", "1111222233334444"),
+      j("AKIA", "1234123412341234"),
+      j("ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"),
+      j("ghp_", "yourgithubtokengoeshere1234567890123"),
+      j("ghp_", "replaceme123456789012345678901234567"),
+      j("sk_live_", "changeMe1234567890123456"),
+      j("xoxb-", "000000000000-000000000000-AbCdEfGhIjKlMnOpQrStUvWx"),
+      j("sk-proj-", "not_a_real_key_123456789012345678901234"),
+    ];
+    for (const tok of exampleTokens) assert.deepEqual(blocking("config/app.yaml", `token: "${tok}"`), [], tok);
+
+    const realLookingToken = j("ghp_", "Zq8mN2pL7vX4kR9tHw3sJ9dK2mQ7xV5cAb12");
+    assert.deepEqual(blocking("config/api.yaml", `  example: "${realLookingToken}"`), []);
+    assert.deepEqual(blocking("config/redactor.yaml", `  regex: "${realLookingToken}"`), []);
+    assert.deepEqual(blocking("config/schema.json", `  "pattern": "${realLookingToken}"`), []);
+
+    const pemBegin = j("-----BEGIN ", "PRIVATE KEY-----");
+    const pemEnd = j("-----END ", "PRIVATE KEY-----");
+    const b64Line = j("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC", "7o4x5K9pL2mN8");
+    const truncatedYamlPem = [
+      "tls:",
+      "  key: |",
+      `    ${pemBegin}`,
+      `    ${b64Line}`,
+      "    ...",
+      `    ${pemEnd}`,
+    ].join("\n");
+    assert.deepEqual(blocking("config/tls.yaml", truncatedYamlPem), []);
+
+    const truncatedJsonPem = `{"key": "${pemBegin}\\n${b64Line}\\n...\\n${pemEnd}"}`;
+    assert.deepEqual(blocking("config/tls.json", truncatedJsonPem), []);
+
+    const placeholderYamlPem = [
+      "tls:",
+      "  key: |",
+      `    ${pemBegin}`,
+      `    ${b64Line}`,
+      "    <REDACTED>",
+      `    ${pemEnd}`,
+    ].join("\n");
+    assert.deepEqual(blocking("config/tls.yaml", placeholderYamlPem), []);
+  });
+
+  test("true secrets in shipped config files remain blocking across url_credential, provider_token and private_key", () => {
+    const pemBegin = j("-----BEGIN ", "PRIVATE KEY-----");
+    const pemEnd = j("-----END ", "PRIVATE KEY-----");
+    const b64Line = j("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC", "7o4x5K9pL2mN8");
+    const prodCases: [string, string, string][] = [
+      ["config/database.yml", `url: "${j("postgres://prod_svc:", "K9x%23mP2vQ8zL4nR7", "@prod-db.us-east-1.rds.amazonaws.com:5432/prod")}"`, "url_credential"],
+      ["appsettings.Production.json", `{"Redis": "${j("redis://:", "s3cr3tPassw0rd", "@cache.acme-corp.io:6379/0")}"}`, "url_credential"],
+      ["docker-compose.prod.yml", `      DATABASE_URL: "${j("postgres://prod:", "K9x!mP2vQ8zL4nR7", "@prod-db.us-east-1.rds.amazonaws.com:5432/prod")}"`, "url_credential"],
+      [".env.production", `GITHUB_TOKEN=${j("ghp_", "Zq8mN2pL7vX4kR9tHw3sJ9dK2mQ7xV5cAb12")}`, "provider_token"],
+      [".env", `STRIPE_KEY=${j("sk_live_", "Lw4pQ9xT2vM7kR3nB8cF6hJ1")}`, "provider_token"],
+      ["deploy/values.yaml", `awsAccessKeyId: "${j("AKIA", "Z7QX3P5T2MNB8KQW")}"`, "provider_token"],
+      ["docker/Dockerfile", `ENV AWS_ACCESS_KEY_ID=${j("AKIA", "Z7QX3P5T2MNB8KQW")}`, "provider_token"],
+      [
+        "config/signing.yaml",
+        ["key: |", `  ${pemBegin}`, `  ${b64Line}`, `  ${pemEnd}`].join("\n"),
+        "private_key",
+      ],
+    ];
+    for (const [file, content, expectedClass] of prodCases) {
+      const found = blocking(file, content);
+      assert.equal(found.length, 1, `${file} should block`);
+      assert.equal(found[0].class, expectedClass, `${file} class`);
+    }
+  });
 });

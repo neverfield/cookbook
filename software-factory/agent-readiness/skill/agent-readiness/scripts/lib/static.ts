@@ -1147,12 +1147,14 @@ function isText(path: string): boolean {
   return !/\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|woff2?|ttf|eot|mp4|mov|wasm|so|dylib|exe|jar)$/i.test(path);
 }
 
-// Tests, fixtures, docs, examples and generated code are full of dummy keys, so a hit there is
-// listed for review instead of holding every component below Level 2.
+// Tests, fixtures, docs, examples, local dev configs, scanner configs and generated code are full
+// of dummy keys, so a hit there is listed for review instead of holding every component below Level 2.
 const NOT_SHIPPED: { re: RegExp; where: string }[] = [
-  { re: /(^|\/)(tests?|__tests__|specs?|e2e|evals?|fixtures?|__fixtures__|testdata|__mocks__|mocks?|benches|benchmarks|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|tests?[-_](utils?|helpers?|support|setup)|testing)\/|\.(test|spec)\.[\w]+$|_(test|spec)\.\w+$|(^|\/)test_[^/]+$|(^|\/)conftest\.py$/, where: "test" },
+  { re: /(^|\/)(tests?|__tests__|specs?|e2e|evals?|fixtures?|__fixtures__|testdata|__mocks__|mocks?|benches|benchmarks|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|tests?[-_](utils?|helpers?|support|setup)|testing)\/|\.(test|spec)\.[\w]+$|_(test|spec)\.\w+$|(^|\/)test_[^/]+$|(^|\/)conftest\.py$|(^|\/)\.env\.(?:test|testing|ci)(?:\.local)?$|(^|\/)tests?\.env$|(^|\/)appsettings\.(?:test|testing)\.json$|(^|\/)application-(?:test|testing)\.(?:ya?ml|properties)$|(^|\/)values[.-](?:test|testing)\.ya?ml$/i, where: "test" },
   { re: /(^|\/)(generated|__generated__|dist|build|coverage)\/|\.generated\.|\.min\.js$/, where: "generated" },
-  { re: /(^|\/)(docs?|documentation|examples?|samples?)\/|\.(md|mdx|rst|adoc)$|(^|\/)\.env\.(example|sample|template|dist)$|\.example$/, where: "docs or example" },
+  { re: /(^|\/)(docs?|documentation|examples?|samples?|demos?)\/|\.(md|mdx|rst|adoc)$|(^|\/)\.env(?:\.[\w-]+)*\.(?:example|sample|template|tmpl|dist|defaults?|demo)(?:\.local)?$|(^|\/)(?:example|sample|template|tmpl|dist|defaults?|demo)\.env$|(^|\/)env\.(?:example|sample|template|tmpl|dist|defaults?|demo)$|\.(?:example|sample|template|tmpl|dist|defaults?)$|\.(?:example|sample|template|tmpl|dist)\.[a-z0-9_-]+$|(^|\/)(?:example|sample|template)[._-][\w.-]+\.(?:ya?ml|json|toml|ini|cfg|conf|properties|xml|hcl|tf|env)$|(^|\/)values[.-](?:example|sample|template)\.ya?ml$|(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.schema\.json$/i, where: "docs or example" },
+  { re: /(^|\/)\.env\.(?:dev|development|local|docker|compose)(?:\.local)?$|(^|\/)(?:docker-)?compose(?:\.(?!prod(?:uction)?\b)[\w-]+)*\.ya?ml$|(^|\/)appsettings\.(?:development|local)\.json$|(^|\/)application-(?:dev|development|local)\.(?:ya?ml|properties)$|(^|\/)web\.debug\.config$|(^|\/)values[.-](?:dev|development|local)\.ya?ml$|(^|\/)(?:dev|development|local|\.devcontainer)\/|(^|\/)\.?docker\/(?!.*(?:prod(?:uction)?\b|dockerfile\b))|(^|\/)(?:localhost|local|dev|development|self-?signed|snakeoil|insecure|dummy|fake)(?:[._-][\w.-]+)?\.(?:key|pem|crt|p12|pfx)$/i, where: "local dev config" },
+  { re: /(^|\/)(?:\.?gitleaks(?:\.[\w.-]+)?|\.secrets\.baseline|\.?detect-secrets(?:\.[\w.-]+)?|\.?trufflehog(?:\.[\w.-]+)?|\.?secretlintrc(?:\.[\w.-]+)?|secretlint\.[\w.-]+)$/i, where: "scanner config" },
 ];
 
 // A source file that imports a test framework is a test, whatever the repo's naming scheme for
