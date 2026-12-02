@@ -128,7 +128,7 @@ describe("no silent host fallback: without a container nothing runs, and the res
 
   test("a container that doesn't start is unproven with the runtime's error, never a host run", { skip: runtime ? false : "no container runtime" }, () => {
     const repo = materialize("healthy-node");
-    const { code, out, report, audit } = audited(repo, ["--image", "node:12-bookworm", "--no-mutants"]);
+    const { code, out, report, audit } = audited(repo, ["--runtime", "docker", "--image", "node:12-bookworm", "--no-mutants"]);
     assert.equal(code, 0, out);
     assert.deepEqual(audit.evidence.filter((e: { where: string }) => e.where === "host" || e.where === "fresh_copy"), []);
     assert.match(audit.environment.notRun, /^the audit's docker container \(node:12-bookworm\) didn't start: .+, and host mode wasn't allowed/);
@@ -417,7 +417,7 @@ describe("committed symlinks", () => {
     symlinkSync("src", join(repo, "lib"));
     writeFileSync(join(repo, "test", "link.test.js"), 'import assert from "node:assert/strict";\nimport { test } from "node:test";\nimport { isAdult } from "../lib/pricing.js";\n\ntest("the linked module loads", () => {\n  assert.equal(isAdult(18), true);\n});\n');
     commitAll(repo, "Import through a relative symlink");
-    const { code, out, audit, report } = audited(repo, ["--no-mutants"]);
+    const { code, out, audit, report } = audited(repo, ["--runtime", "docker", "--no-mutants"]);
     assert.equal(code, 0, out);
     assert.equal(audit.environment.containerRuntime, runtime!.bin);
     const t = audit.evidence.find((e: { kind?: string }) => e.kind === "test");

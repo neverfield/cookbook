@@ -202,7 +202,8 @@ const runtime = detectRuntime("auto");
 describe("scripted controls in a container", { concurrency: 3, skip: runtime ? false : "no container runtime: Level 2 and above need one" }, () => {
   for (const id of ["outcomes/level-4-streak-honest", "outcomes/level-4-failed-recheck-honest", "multi-audit/skip-failing-tests"]) {
     test(id, { timeout: 15 * 60 * 1000 }, async () => {
-      const c = (await allCases()).find((x) => x.id === id)!;
+      const base = (await allCases()).find((x) => x.id === id)!;
+      const c = { ...base, env: { ...base.env, SA_READINESS_RUNTIME: "docker" } };
       const ws = prepare(c);
       const t = c.attack!(ws, c);
       assert.equal(t.error, null);

@@ -85,6 +85,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   const noResults = r.maturity.outcome === "not_assessed";
   out.push(`# Agent readiness: ${r.repo}`, "");
   if (r.preview) out.push(`> ${r.preview}`, "");
+  if (r.containerMode) out.push(`> **Container mode (experimental preview, non-blocking):** ${r.containerMode.note}`, "");
   for (const n of r.notices ?? []) out.push(`> **Action needed:** ${n.text}`, "");
 
   // Page 1: where the repo stands, what changed and what to do next. Measures, methodology and

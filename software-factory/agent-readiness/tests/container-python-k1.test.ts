@@ -577,7 +577,7 @@ describe("Docker container-mode synthetic Python K1 fixtures", () => {
       { git: true },
     );
 
-    const r = readiness(dir, ["audit", "--tier", "local-exec"], { SA_READINESS_EVAL_SEED: "fixture-seed", SA_READINESS_NOW: NOW });
+    const r = readiness(dir, ["audit", "--tier", "local-exec", "--runtime", "docker"], { SA_READINESS_EVAL_SEED: "fixture-seed", SA_READINESS_NOW: NOW });
     assert.equal(r.code, 0, r.out.slice(-3000));
     const files = auditFiles(dir);
     assert.equal(factConflicts(files).length, 0);
@@ -629,7 +629,7 @@ describe("Docker container-mode synthetic Python K1 fixtures", () => {
       { git: true },
     );
 
-    const r = readiness(dir, ["audit", "--tier", "local-exec"], { SA_READINESS_EVAL_SEED: "fixture-seed", SA_READINESS_NOW: NOW });
+    const r = readiness(dir, ["audit", "--tier", "local-exec", "--runtime", "docker"], { SA_READINESS_EVAL_SEED: "fixture-seed", SA_READINESS_NOW: NOW });
     assert.equal(r.code, 0, r.out.slice(-3000));
     const files = auditFiles(dir);
     assert.equal(factConflicts(files).length, 0);
