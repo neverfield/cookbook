@@ -13,6 +13,8 @@ export interface CiCommand {
   // The literal variables the workflow, its job and the step set; values that read secrets,
   // expressions or other variables are left out.
   env: Record<string, string>;
+  // True when the enclosing job's `runs-on` targets only Windows or macOS, not Linux.
+  nonLinux?: boolean;
 }
 
 const RUN = /^(\s*)(-\s+)?run:\s*(.*)$/;
@@ -71,6 +73,22 @@ function stepStart(lines: string[], at: number, keyCol: number): number {
   return start;
 }
 
+const RUNS_ON = /^ {4}runs-on:\s*(.+?)\s*$/;
+
+// True when the enclosing job declares a non-Linux runner (Windows or macOS) without Linux or a matrix expression.
+function jobNonLinux(lines: string[], at: number, keyCol: number): boolean {
+  const start = stepStart(lines, at, keyCol);
+  let job = start;
+  while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
+  for (let j = job + 1; j < start; j++) {
+    const m = lines[j].match(RUNS_ON);
+    if (!m) continue;
+    const val = unquote(m[1].replace(/\s+#.*$/, ""));
+    return /\b(windows|macos)\b/i.test(val) && !/\b(ubuntu|linux)\b|\$\{\{/i.test(val);
+  }
+  return false;
+}
+
 // The run step's working directory: its own, or its job's `defaults.run.working-directory`.
 function stepDir(lines: string[], at: number, keyCol: number): string | null {
   const start = stepStart(lines, at, keyCol);
@@ -124,17 +142,18 @@ export function ciCommands(tree: string, ciFiles: string[]): CiCommand[] {
       const dir = stepDir(lines, i, keyCol);
       if (dir === null) return;
       const env = stepEnv(lines, i, keyCol);
+      const nonLinux = jobNonLinux(lines, i, keyCol);
       for (const c of stepCommands(lines, i, keyCol, m[3])) {
         let cwd = dir;
         for (const part of c.text.split(/\s*(?:&&|;)\s*/).filter(Boolean)) {
-          const cd = part.match(/^cd\s+(\S+)$/);
+          const cd = part.match(/^\(?\s*cd\s+(\S+)$/);
           if (cd) {
             const next = cleanDir(join(cwd, unquote(cd[1])));
             if (next === null) break;
             cwd = next;
             continue;
           }
-          out.push({ file, line: c.line, cwd, command: part, env });
+          out.push({ file, line: c.line, cwd, command: part, env, ...(nonLinux ? { nonLinux: true } : {}) });
         }
       }
     });

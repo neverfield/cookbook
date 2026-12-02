@@ -24,7 +24,7 @@ const VALUE_FLAGS = new Set(["-run", "-skip", "-timeout", "-tags", "-p", "-paral
 function testRunKey(cmd: string): string | null {
   const words = cmd.trim().split(/\s+/).filter((w) => !/^[A-Za-z_]\w*=/.test(w));
   while (words.length > 1 && /^(uv|poetry|pipenv|hatch|pdm) run$|^bundle exec$/.test(`${words[0]} ${words[1]}`)) words.splice(0, 2);
-  const tool = words[0]?.replace(/^\.\//, "").replace(/^.*\/(python3?|pytest|phpunit|rspec)$/, "$1");
+  const tool = words[0]?.replace(/^\.\//, "").replace(/^.*\/(python3?|pytest|phpunit|rspec|rake|rails)$/, "$1");
   const positional = (from: number) => {
     const out: string[] = [];
     for (let i = from; i < words.length; i++) {
@@ -53,6 +53,8 @@ function testRunKey(cmd: string): string | null {
   if (tool === "phpunit") return `phpunit:${positional(1)}`;
   if (tool === "rspec") return `rspec:${positional(1)}`;
   if (tool === "rake" && words[1] === "test") return "rake:test";
+  if (tool === "rake" && positional(1) === "") return "rake:default";
+  if (tool === "rails" && words[1] === "test") return `rails-test:${positional(2)}`;
   // `composer test`, `composer run test` and `composer run-script --timeout=0 test` run one script.
   if (tool === "composer") {
     const rest = words.slice(1).filter((w) => !w.startsWith("-"));

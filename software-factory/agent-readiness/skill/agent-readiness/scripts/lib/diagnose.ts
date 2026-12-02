@@ -306,9 +306,14 @@ function toolchainGap(text: string): string | null {
   // `bundle exec` for a gem the install left out: Bundler is there, the gem isn't in the bundle.
   const notBundled = text.match(/\bbundler: command not found: ([\w.+-]+)/);
   if (notBundled) return `${notBundled[1]} ${BUNDLE_GAP}`;
-  // Composer: "require ext-mongodb ^2.5 -> it is missing from your system".
+  // Composer: "require ext-mongodb ^2.5 -> it is missing from your system", or a PHP version
+  // constraint the container's PHP doesn't satisfy (in composer install or platform_check.php).
   const ext = text.match(/\bext-([\w-]+)\b[^\n]*?it is missing from your system/);
   if (ext) return `PHP's ${ext[1]} extension (ext-${ext[1]}) is not installed`;
+  const phpVer =
+    text.match(/\brequires php ([^\n]+?)\s*(?:->|but)\s*your php version \([\d.]+\) does not satisfy that requirement/i) ??
+    text.match(/Your Composer dependencies require a PHP version "([^"]+)"/);
+  if (phpVer) return `PHP ${phpVer[1].trim()} is not installed`;
   // A Gradle toolchain the image's JDK doesn't satisfy, as moshi's languageVersion=21 under JDK 17.
   const jdk = text.match(/(?:Cannot find a Java installation on your machine[^\n]*?matching|No matching toolchains found for requested specification): \{languageVersion=(\d+)/);
   if (jdk) return `JDK ${jdk[1]} is not installed`;

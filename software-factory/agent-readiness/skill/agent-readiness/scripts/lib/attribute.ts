@@ -31,6 +31,8 @@ export interface GroundContext {
   // F3: where the command came from.
   tier?: CommandTier;
   confidence?: "declared" | "derived" | "guessed";
+  // When a convention fallback ran while CI specifies a different task-runner entry point.
+  ciTaskRunner?: string;
   // The test runner's counts, by the component's own language rule.
   counts?: { passed: number; failed: number; total: number } | null;
 }
@@ -178,6 +180,7 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   const wholesale = ev.kind === "install" || ev.kind === "build";
   if (ctx && auditsImage && !ctx.pinned && wholesale) return undetermined(`the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in`);
   // F3: the repo declares the command.
+  if (ctx?.tier === "convention" && ctx.ciTaskRunner) return undetermined(`${d.detail}, from a convention fallback while CI runs \`${ctx.ciTaskRunner}\`; run CI's entry point to settle whether the repo's tests pass`);
   if (ctx?.confidence === "guessed") return undetermined(`${d.detail}, from a command the audit guessed (${ctx.tier ?? "convention"}) rather than one the repo declares`);
   const strict = ctx?.tier === "convention";
   // F4: the failure is the repo's own.
