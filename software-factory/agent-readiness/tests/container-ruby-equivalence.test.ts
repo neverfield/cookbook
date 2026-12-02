@@ -232,8 +232,10 @@ describe("Container-mode Ruby CI-equivalence invariants (unit)", () => {
     assert.equal(env["GEM_HOME"], `${RUBY_ISOLATION_ROOT}/gem-home`);
     assert.equal(env["GEM_PATH"], `${RUBY_ISOLATION_ROOT}/gem-home`);
     assert.equal(env["BUNDLE_APP_CONFIG"], `${RUBY_ISOLATION_ROOT}/bundle-config`);
+    assert.equal(env["BUNDLE_USER_CONFIG"], `${RUBY_ISOLATION_ROOT}/bundle-home/config`);
     assert.ok(dirs.includes(`${RUBY_ISOLATION_ROOT}/gem-home`));
     assert.ok(dirs.includes(`${RUBY_ISOLATION_ROOT}/bundle-config`));
+    assert.ok(!dirs.includes(`${RUBY_ISOLATION_ROOT}/bundle-home/config`), "BUNDLE_USER_CONFIG must be a file path, not a created directory");
 
     const args = startArgs("readiness-test", "ruby:3.4-bookworm", "/tmp/work", null, {}, () => false, 600, env);
     assert.ok(args.includes(`GEM_HOME=${RUBY_ISOLATION_ROOT}/gem-home`));
@@ -740,10 +742,11 @@ describe("Container-mode Ruby K2 environment equivalence (live Docker)", () => {
       );
       const compId = audit.profile!.components[0].id;
       const states = componentStates(audit, rubric, compId);
-      assert.equal(states["clean.test"].state, "unproven", log.join("\n"));
-      assert.equal(componentLevel(rubric, statesOf(states)).level, 0, log.join("\n"));
-      const ev = audit.evidence.find((e) => e.component === compId && e.condition === "clean.test");
-      assert.match(ev?.attribution?.detail ?? "", /committed \.bundle\/config/i);
+      assert.equal(states["clean.test"].state, "unknown", log.join("\n"));
+      assert.match(states["clean.test"].reason, /undetermined:.*committed \.bundle\/config/i);
+      const level = componentLevel(rubric, statesOf(states));
+      assert.equal(level.undetermined, true, log.join("\n"));
+      assert.equal(level.level, 0, log.join("\n"));
     },
   );
 
@@ -762,10 +765,11 @@ describe("Container-mode Ruby K2 environment equivalence (live Docker)", () => {
       );
       const compId = audit.profile!.components[0].id;
       const states = componentStates(audit, rubric, compId);
-      assert.equal(states["clean.test"].state, "unproven", log.join("\n"));
-      assert.equal(componentLevel(rubric, statesOf(states)).level, 0, log.join("\n"));
-      const ev = audit.evidence.find((e) => e.component === compId && e.condition === "clean.test");
-      assert.match(ev?.attribution?.detail ?? "", /BUNDLED WITH/i);
+      assert.equal(states["clean.test"].state, "unknown", log.join("\n"));
+      assert.match(states["clean.test"].reason, /undetermined:.*BUNDLED WITH/i);
+      const level = componentLevel(rubric, statesOf(states));
+      assert.equal(level.undetermined, true, log.join("\n"));
+      assert.equal(level.level, 0, log.join("\n"));
     },
   );
 
@@ -816,7 +820,9 @@ describe("Container-mode Ruby K2 environment equivalence (live Docker)", () => {
       );
       const patchComp = patchRun.audit.profile!.components[0].id;
       const patchStates = componentStates(patchRun.audit, rubric, patchComp);
-      assert.equal(patchStates["clean.test"].state, "unproven", patchRun.log.join("\n"));
+      assert.equal(patchStates["clean.test"].state, "unknown", patchRun.log.join("\n"));
+      assert.match(patchStates["clean.test"].reason, /undetermined:.*pins exact Ruby 3\.4\.2/i);
+      assert.equal(componentLevel(rubric, statesOf(patchStates)).undetermined, true, patchRun.log.join("\n"));
       assert.equal(componentLevel(rubric, statesOf(patchStates)).level, 0, patchRun.log.join("\n"));
 
       const unpinnedRun = await runLiveReplay(
@@ -836,7 +842,9 @@ describe("Container-mode Ruby K2 environment equivalence (live Docker)", () => {
       );
       const unpinnedComp = unpinnedRun.audit.profile!.components[0].id;
       const unpinnedStates = componentStates(unpinnedRun.audit, rubric, unpinnedComp);
-      assert.equal(unpinnedStates["clean.test"].state, "unproven", unpinnedRun.log.join("\n"));
+      assert.equal(unpinnedStates["clean.test"].state, "unknown", unpinnedRun.log.join("\n"));
+      assert.match(unpinnedStates["clean.test"].reason, /undetermined:.*no Ruby version pin exists/i);
+      assert.equal(componentLevel(rubric, statesOf(unpinnedStates)).undetermined, true, unpinnedRun.log.join("\n"));
       assert.equal(componentLevel(rubric, statesOf(unpinnedStates)).level, 0, unpinnedRun.log.join("\n"));
     },
   );
@@ -870,10 +878,11 @@ describe("Container-mode Ruby K2 environment equivalence (live Docker)", () => {
       );
       const compId = audit.profile!.components[0].id;
       const states = componentStates(audit, rubric, compId);
-      assert.equal(states["clean.test"].state, "unproven", log.join("\n"));
-      assert.equal(componentLevel(rubric, statesOf(states)).level, 0, log.join("\n"));
-      const ev = audit.evidence.find((e) => e.component === compId && e.condition === "clean.test");
-      assert.match(ev?.attribution?.detail ?? "", /declares services \(postgres\)/i);
+      assert.equal(states["clean.test"].state, "unknown", log.join("\n"));
+      assert.match(states["clean.test"].reason, /undetermined:.*declares services \(postgres\)/i);
+      const level = componentLevel(rubric, statesOf(states));
+      assert.equal(level.undetermined, true, log.join("\n"));
+      assert.equal(level.level, 0, log.join("\n"));
     },
   );
 
@@ -905,7 +914,9 @@ describe("Container-mode Ruby K2 environment equivalence (live Docker)", () => {
       );
       const dynComp = dynRun.audit.profile!.components[0].id;
       const dynStates = componentStates(dynRun.audit, rubric, dynComp);
-      assert.equal(dynStates["clean.test"].state, "unproven", dynRun.log.join("\n"));
+      assert.equal(dynStates["clean.test"].state, "unknown", dynRun.log.join("\n"));
+      assert.match(dynStates["clean.test"].reason, /undetermined:.*dynamic environment variable `SECRET_KEY`/i);
+      assert.equal(componentLevel(rubric, statesOf(dynStates)).undetermined, true, dynRun.log.join("\n"));
       assert.equal(componentLevel(rubric, statesOf(dynStates)).level, 0, dynRun.log.join("\n"));
 
       const bareRun = await runLiveReplay(
@@ -927,7 +938,9 @@ describe("Container-mode Ruby K2 environment equivalence (live Docker)", () => {
       );
       const bareComp = bareRun.audit.profile!.components[0].id;
       const bareStates = componentStates(bareRun.audit, rubric, bareComp);
-      assert.equal(bareStates["clean.test"].state, "unproven", bareRun.log.join("\n"));
+      assert.equal(bareStates["clean.test"].state, "unknown", bareRun.log.join("\n"));
+      assert.match(bareStates["clean.test"].reason, /undetermined:.*CI runs bare `rake test`/i);
+      assert.equal(componentLevel(rubric, statesOf(bareStates)).undetermined, true, bareRun.log.join("\n"));
       assert.equal(componentLevel(rubric, statesOf(bareStates)).level, 0, bareRun.log.join("\n"));
     },
   );

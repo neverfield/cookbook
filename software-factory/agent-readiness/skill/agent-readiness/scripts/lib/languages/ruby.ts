@@ -49,7 +49,6 @@ export function rubyIsolationDirs(): string[] {
     `${RUBY_ISOLATION_ROOT}/bundle-config`,
     `${RUBY_ISOLATION_ROOT}/bundle-home`,
     `${RUBY_ISOLATION_ROOT}/bundle-cache`,
-    `${RUBY_ISOLATION_ROOT}/bundle-user-config`,
     `${RUBY_ISOLATION_ROOT}/bundle-plugin`,
   ];
 }
@@ -67,7 +66,7 @@ export function rubyContainerEnv(): Record<string, string> {
     ["BUNDLE_APP_CONFIG", `${RUBY_ISOLATION_ROOT}/bundle-config`],
     ["BUNDLE_USER_HOME", `${RUBY_ISOLATION_ROOT}/bundle-home`],
     ["BUNDLE_USER_CACHE", `${RUBY_ISOLATION_ROOT}/bundle-cache`],
-    ["BUNDLE_USER_CONFIG", `${RUBY_ISOLATION_ROOT}/bundle-user-config`],
+    ["BUNDLE_USER_CONFIG", `${RUBY_ISOLATION_ROOT}/bundle-home/config`],
     ["BUNDLE_USER_PLUGIN", `${RUBY_ISOLATION_ROOT}/bundle-plugin`],
     ["BUNDLE_SILENCE_ROOT_WARNING", "1"],
   ]);

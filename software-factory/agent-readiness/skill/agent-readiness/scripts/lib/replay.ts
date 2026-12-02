@@ -26,6 +26,7 @@ import {
   rubyContainerEquivalenceGap,
   rubyIsolationDirs,
   rubyLockfileFor,
+  rubyTestCounts,
   rubyTestCoverageGap,
   rubyVersionDrift,
 } from "./languages/ruby.ts";
@@ -583,8 +584,9 @@ export async function runContract(
       }
       return { cmd, status: "not_run", outcome: null, diagnosis: null, note: SUDO_REFUSED, blocked: `the ${cmd.kind} command uses sudo, which the audit never runs on the host` };
     }
-    const isRubyComp = opts.profile?.components.find((c) => c.id === cmd.component)?.language === "ruby";
-    const rubyInvolved = isRubyComp || (cmd.component === "*" && Boolean(opts.profile?.components.some((c) => c.assessed && c.language === "ruby")));
+    const compObj = opts.profile?.components.find((c) => c.id === cmd.component);
+    const isRubyComp = isRealRubyComponent(compObj);
+    const rubyInvolved = isRubyComp || (cmd.component === "*" && Boolean(opts.profile?.components.some((c) => c.assessed && isRealRubyComponent(c))));
     const watched = cmd.kind === "lint" || cmd.kind === "typecheck" ? snapshot(ex.root, opts.tree ?? ex.root, cmd.cwd) : null;
     const installWatched = cmd.kind === "install" && opts.tree && rubyInvolved ? snapshot(ex.root, opts.tree, cmd.cwd) : null;
     const rubyAbsentBeforeInstall: string[] = [];
@@ -1530,9 +1532,13 @@ export function containerLifetimeSec(budgetTotalMinutes: number): number {
   return (budgetTotalMinutes + SETUP_ALLOWANCE_MIN) * 60;
 }
 
+function isRealRubyComponent(c: Component | undefined): boolean {
+  return Boolean(c && c.language === "ruby" && hooked(c)?.testCounts === rubyTestCounts);
+}
+
 // Starts one clean container and adds what the audit's own image lacks for these components.
 function startContainer(audit: Audit, runtime: NonNullable<ReturnType<typeof detectRuntime>>, image: string, imageSource: Executor["imageSource"], copyDir: string, limits: ReturnType<typeof probeLimits>, comps: Component[], forWhom: string, log: (s: string) => void, lifetimeSec: number): Executor | { error: string } {
-  const hasRuby = comps.some((c) => c.language === "ruby");
+  const hasRuby = comps.some((c) => isRealRubyComponent(c));
   const session = new ContainerSession(
     runtime,
     `readiness-${audit.id}-${randomHex(3)}`,
@@ -1958,7 +1964,7 @@ async function probeRubyContainers(
   components: Set<string>,
 ): Promise<Map<string, RubyRuntimeProbe | null>> {
   const probes = new Map<string, RubyRuntimeProbe | null>();
-  const rubyComps = profile.components.filter((c) => c.assessed && c.language === "ruby" && components.has(c.id));
+  const rubyComps = profile.components.filter((c) => c.assessed && isRealRubyComponent(c) && components.has(c.id));
   for (const comp of rubyComps) {
     const mine = new Set(commandsFor(audit.contract, comp.id, "test").map((c) => c.id));
     if (mine.size === 0) continue;
@@ -1994,7 +2000,7 @@ export function auditRubyIntegrity(
   components: Set<string>,
   probes?: Map<string, RubyRuntimeProbe | null>,
 ): void {
-  const rubyComps = profile.components.filter((c) => c.assessed && c.language === "ruby" && components.has(c.id));
+  const rubyComps = profile.components.filter((c) => c.assessed && isRealRubyComponent(c) && components.has(c.id));
   if (rubyComps.length === 0) return;
   const ci = ciCommands(tree, profile.ciFiles ?? []);
   const allPaths = profile.components.map((c) => c.path);
