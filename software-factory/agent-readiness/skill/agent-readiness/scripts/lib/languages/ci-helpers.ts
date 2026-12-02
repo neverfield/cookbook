@@ -153,6 +153,19 @@ function stepDir(lines: string[], at: number, keyCol: number): string | null {
       }
     }
   }
+  for (let j = 0; j < job; j++) {
+    if (!/^defaults:\s*$/.test(lines[j])) continue;
+    for (let k = j + 1; k < job; k++) {
+      if (lines[k].trim() && indentOf(lines[k]) <= 0) break;
+      if (!/^\s*run:\s*$/.test(lines[k])) continue;
+      const runIndent = indentOf(lines[k]);
+      for (let r = k + 1; r < job; r++) {
+        if (lines[r].trim() && indentOf(lines[r]) <= runIndent) break;
+        const m = lines[r].match(WORKDIR);
+        if (m) return cleanDir(m[1]);
+      }
+    }
+  }
   return ".";
 }
 

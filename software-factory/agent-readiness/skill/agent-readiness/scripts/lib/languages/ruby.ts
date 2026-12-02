@@ -1,9 +1,9 @@
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, normalize } from "node:path";
 import type { Site } from "../mutate.ts";
 import type { CiCommand } from "../plan/ci.ts";
 import type { Component } from "../types.ts";
-import { exists, readText } from "../util.ts";
+import { exists, listFiles, readText } from "../util.ts";
 import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
@@ -38,6 +38,115 @@ const DEFAULT_RUBY = "3.4";
 
 const read = (tree: string, dir: string, name: string) => (exists(join(tree, dir, name)) ? readText(join(tree, dir, name)) : "");
 
+export interface RubyVersion {
+  major: number;
+  minor: number;
+  patch: number | null;
+}
+
+export function parseRubyVersion(text: string | null | undefined): RubyVersion | null {
+  if (!text) return null;
+  const m =
+    text.match(/\bruby\s+(\d+)\.(\d+)(?:\.(\d+))?/i) ??
+    text.match(/\bruby:(\d+)\.(\d+)(?:\.(\d+))?(?=-|$)/i) ??
+    text.match(/(?:^|\s)(\d+)\.(\d+)(?:\.(\d+))?(?:\s|$)/);
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: m[3] !== undefined ? Number(m[3]) : null };
+}
+
+function formatRubyVersion(v: RubyVersion): string {
+  return v.patch !== null ? `${v.major}.${v.minor}.${v.patch}` : `${v.major}.${v.minor}`;
+}
+
+function unquoteYaml(s: string): string {
+  return s.replace(/^(['"])(.*)\1$/, "$2").trim();
+}
+
+function mriVersionToken(raw: string): string | null {
+  const v = unquoteYaml(raw.replace(/\s+#.*$/, "")).replace(/^ruby-/, "");
+  if (!v || v.includes("$") || /\b(head|jruby|truffleruby|mruby)\b/i.test(v)) return null;
+  const m = v.match(/^(\d+\.\d+(?:\.\d+)?)$/);
+  return m ? m[1] : null;
+}
+
+function extractMatrixRubyVersions(lines: string[], jobStart: number, stepLine: number, key: string): string[] {
+  const out: string[] = [];
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const keyRe = new RegExp(`^(\\s*)${escaped}:\\s*(.*)$`);
+  for (let i = jobStart + 1; i < stepLine; i++) {
+    const m = lines[i].match(keyRe);
+    if (!m) continue;
+    const indent = m[1].length;
+    const rhs = m[2].trim();
+    if (rhs.startsWith("[")) {
+      const inside = rhs.replace(/^\[/, "").replace(/\].*$/, "");
+      for (const item of inside.split(",")) {
+        const ver = mriVersionToken(item.trim());
+        if (ver) out.push(ver);
+      }
+      continue;
+    }
+    if (!rhs) {
+      for (let j = i + 1; j < stepLine; j++) {
+        const l = lines[j];
+        if (!l.trim() || l.trim().startsWith("#")) continue;
+        if (l.length - l.trimStart().length <= indent) break;
+        const item = l.match(/^\s*-\s*(.+)$/);
+        if (!item) continue;
+        const ver = mriVersionToken(item[1]);
+        if (ver) out.push(ver);
+      }
+    }
+  }
+  return out;
+}
+
+// Concrete MRI Ruby versions declared by `ruby/setup-ruby` in primary Linux CI workflows.
+export function ciRubyVersions(tree: string, ciFiles?: string[]): string[] {
+  const files = (
+    ciFiles
+      ? ciFiles.filter((f) => f.startsWith(".github/workflows/"))
+      : exists(join(tree, ".github", "workflows"))
+        ? listFiles(join(tree, ".github", "workflows")).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`)
+        : []
+  )
+    .filter((f) => workflowRank(f) <= 1)
+    .sort();
+  const out: string[] = [];
+  const add = (v: string) => {
+    if (!out.includes(v)) out.push(v);
+  };
+  for (const file of files) {
+    const full = join(tree, file);
+    if (!exists(full)) continue;
+    const lines = readText(full).split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/^\s*ruby-version:\s*(.+?)\s*$/);
+      if (!m) continue;
+      let job = i;
+      while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
+      let nonLinux = false;
+      for (let j = job + 1; j < i; j++) {
+        const ro = lines[j].match(/^ {4}runs-on:\s*(.+?)\s*$/);
+        if (!ro) continue;
+        const val = unquoteYaml(ro[1].replace(/\s+#.*$/, ""));
+        if (/\b(windows|macos)\b/i.test(val) && !/\b(ubuntu|linux)\b|\$\{\{/i.test(val)) nonLinux = true;
+        break;
+      }
+      if (nonLinux) continue;
+      const raw = m[1].replace(/\s+#.*$/, "").trim();
+      const matrixRef = raw.match(/\$\{\{\s*matrix\.([\w-]+)\s*\}\}/);
+      if (matrixRef) {
+        for (const v of extractMatrixRubyVersions(lines, job, i, matrixRef[1])) add(v);
+        continue;
+      }
+      const ver = mriVersionToken(raw);
+      if (ver) add(ver);
+    }
+  }
+  return out;
+}
+
 // The files that pin Ruby's version, the component's own before the repo root's.
 function rubyPin(tree: string, dir: string): { file: string; version: string } | null {
   for (const d of [...new Set([dir, "."])]) {
@@ -52,20 +161,131 @@ function rubyPin(tree: string, dir: string): { file: string; version: string } |
   return null;
 }
 
+function cmpRuby(a: RubyVersion, b: RubyVersion): number {
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== null && b.patch !== null && a.patch !== b.patch) return a.patch - b.patch;
+  return 0;
+}
+
+function satisfiesRubyConstraint(actual: RubyVersion, raw: string): boolean {
+  const m = raw.trim().match(/^(~>|>=|<=|!=|>|<|=)?\s*(\d+)\.(\d+)(?:\.(\d+))?/);
+  if (!m) return true;
+  const op = m[1] ?? "=";
+  const req: RubyVersion = { major: Number(m[2]), minor: Number(m[3]), patch: m[4] !== undefined ? Number(m[4]) : null };
+  switch (op) {
+    case "=":
+      return actual.major === req.major && actual.minor === req.minor;
+    case "!=":
+      return actual.major !== req.major || actual.minor !== req.minor;
+    case ">=":
+      return cmpRuby(actual, req) >= 0;
+    case "<=":
+      return cmpRuby(actual, req) <= 0;
+    case ">":
+      return cmpRuby(actual, req) > 0;
+    case "<":
+      return cmpRuby(actual, req) < 0;
+    case "~>": {
+      if (cmpRuby(actual, req) < 0) return false;
+      const upper: RubyVersion = req.patch !== null ? { major: req.major, minor: req.minor + 1, patch: 0 } : { major: req.major + 1, minor: 0, patch: 0 };
+      return cmpRuby(actual, upper) < 0;
+    }
+    default:
+      return true;
+  }
+}
+
+// Checks whether the Ruby version actually running in the container drifted from what the repo or
+// its CI pins (.ruby-version, .tool-versions, Gemfile `ruby`, Gemfile.lock RUBY VERSION, or CI
+// ruby-version). Patch differences within the same major.minor are allowed.
+export function rubyVersionDrift(tree: string, dir: string, actualRuby: string | null | undefined, ciFiles?: string[]): string | null {
+  const actual = parseRubyVersion(actualRuby);
+  if (!actual) return null;
+  const actualLabel = formatRubyVersion(actual);
+  for (const d of [...new Set([dir, "."])]) {
+    const at = (f: string) => (d === "." ? f : `${d}/${f}`);
+    const rvRaw = read(tree, d, ".ruby-version").trim();
+    if (rvRaw) {
+      if (/^(jruby|truffleruby|mruby)/i.test(rvRaw)) {
+        return `container ran MRI Ruby ${actualLabel}, but ${at(".ruby-version")} pins ${rvRaw}`;
+      }
+      const rv = parseRubyVersion(rvRaw.replace(/^ruby-/, ""));
+      if (rv && (actual.major !== rv.major || actual.minor !== rv.minor)) {
+        return `container ran Ruby ${actualLabel}, but ${at(".ruby-version")} pins Ruby ${rvRaw}`;
+      }
+      if (rv) break;
+    }
+    const tvRaw = read(tree, d, ".tool-versions").match(/^ruby\s+(\S+)/m)?.[1];
+    if (tvRaw) {
+      if (/^(jruby|truffleruby|mruby)/i.test(tvRaw)) {
+        return `container ran MRI Ruby ${actualLabel}, but ${at(".tool-versions")} pins ${tvRaw}`;
+      }
+      const tv = parseRubyVersion(tvRaw.replace(/^ruby-/, ""));
+      if (tv && (actual.major !== tv.major || actual.minor !== tv.minor)) {
+        return `container ran Ruby ${actualLabel}, but ${at(".tool-versions")} pins Ruby ${tvRaw}`;
+      }
+      if (tv) break;
+    }
+    const gfLine = read(tree, d, "Gemfile").match(/^\s*ruby\s*(?:\(\s*)?(["'][^"']+["'](?:\s*,\s*["'][^"']+["'])*)/m)?.[1];
+    if (gfLine) {
+      const reqs = [...gfLine.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]).filter((s) => /\d+\.\d+/.test(s));
+      for (const req of reqs) {
+        if (!satisfiesRubyConstraint(actual, req)) {
+          return `container ran Ruby ${actualLabel}, which does not satisfy ${at("Gemfile")}'s \`ruby "${req}"\``;
+        }
+      }
+      if (reqs.length) break;
+    }
+  }
+  const lockRaw = read(tree, dir, "Gemfile.lock").match(/^RUBY VERSION\s+ruby (\d+\.\d+(?:\.\d+)?)/m)?.[1];
+  if (lockRaw) {
+    const lv = parseRubyVersion(lockRaw);
+    if (lv && (actual.major !== lv.major || actual.minor !== lv.minor)) {
+      const lockFile = dir === "." ? "Gemfile.lock" : `${dir}/Gemfile.lock`;
+      return `container ran Ruby ${actualLabel}, but ${lockFile} was bundled with Ruby ${lockRaw}`;
+    }
+  }
+  const ciVers = ciRubyVersions(tree, ciFiles);
+  if (ciVers.length > 0) {
+    const matchesAny = ciVers.some((v) => {
+      const cv = parseRubyVersion(v);
+      return cv !== null && actual.major === cv.major && actual.minor === cv.minor;
+    });
+    if (!matchesAny) {
+      return `container ran Ruby ${actualLabel}, but CI tests on Ruby ${ciVers.join(", ")}`;
+    }
+  }
+  return null;
+}
+
 // The pinned version's image: its exact patch when the table has it, else its minor's; else the
-// one Gemfile.lock was resolved on; else the default. A minor the table lacks gets the nearest newer
-// one, or the newest.
+// one Gemfile.lock was resolved on; else CI's Ruby version; else the default. A minor the table
+// lacks gets the nearest newer one, or the newest.
 export function rubyImage(tree: string, dir: string): string {
   const pinned = rubyPin(tree, dir)?.version;
   const exact = pinned?.match(/^\d+\.\d+\.\d+$/) ? `ruby:${pinned}-bookworm` : null;
   if (exact && RUBY_IMAGES[exact]) return exact;
-  const version = pinned ?? read(tree, dir, "Gemfile.lock").match(/^RUBY VERSION\s+ruby (\d+\.\d+)/m)?.[1] ?? DEFAULT_RUBY;
+  const ciVers = ciRubyVersions(tree);
+  const ciMatch = ciVers.find((v) => RUBY_MINORS.includes(v.split(".").slice(0, 2).join("."))) ?? ciVers[0];
+  const version = pinned ?? read(tree, dir, "Gemfile.lock").match(/^RUBY VERSION\s+ruby (\d+\.\d+)/m)?.[1] ?? ciMatch ?? DEFAULT_RUBY;
   const [maj, min] = version.split(".").map(Number);
   const pick = RUBY_MINORS.find((m) => {
     const [a, b] = m.split(".").map(Number);
     return a > maj || (a === maj && b >= min);
   });
   return `ruby:${pick ?? RUBY_MINORS[RUBY_MINORS.length - 1]}-bookworm`;
+}
+
+export function bundleGemfileOfCommand(command: string, env?: Record<string, string>): string {
+  const inline = command.match(/(?:^|\s)BUNDLE_GEMFILE=(?:'([^']*)'|"([^"]*)"|(\S+))/);
+  if (inline) return inline[1] ?? inline[2] ?? inline[3] ?? "";
+  return env?.BUNDLE_GEMFILE ?? "";
+}
+
+export function rubyLockfileFor(tree: string, dir: string, bundleGemfile?: string): string | null {
+  const lockRel = bundleGemfile ? normalize(`${bundleGemfile}.lock`) : "Gemfile.lock";
+  return exists(join(tree, dir, lockRel)) ? lockRel : null;
 }
 
 // Gems the component's bundle holds: Gemfile.lock's specs, and the names the Gemfile and gemspecs
@@ -157,26 +377,42 @@ function isNonHermeticRuby(cmd: string): boolean {
   return NON_HERMETIC_RUBY.test(positive);
 }
 
-function rubyRunnerInfo(cmd: string): { runner: string; narrow: boolean; rakeTasks: string[] } {
+interface RubyRunnerInfo {
+  runner: string;
+  narrow: boolean;
+  rakeTasks: string[];
+  positionalPaths: string[];
+  hasPositiveTag: boolean;
+  hasExclusion: boolean;
+}
+
+function normRelPath(p: string): string {
+  return p.replace(/^['"]|['"]$/g, "").replace(/^\.\//, "").replace(/\/+$/, "");
+}
+
+function rubyRunnerInfo(cmd: string): RubyRunnerInfo {
   const { body } = splitLeadingEnv(cmd);
   const core = body.replace(/^bundle\s+exec\s+/, "").replace(/^(?:\.\/)?bin\//, "").trim();
   if (/^(?:(?:flatware\s+)?rspec|parallel_rspec)(?:\s|$)/.test(core)) {
-    const args = core
-      .replace(/^(?:(?:flatware\s+)?rspec|parallel_rspec)\s*/, "")
+    const rawArgs = core.replace(/^(?:(?:flatware\s+)?rspec|parallel_rspec)\s*/, "");
+    const hasExclusion = /(?:^|\s)(?:(?:--tag|-t)(?:\s+|=)['"]?~[^\s'"]+['"]?|--exclude-pattern(?:\s+|=)\S+)/.test(rawArgs);
+    const args = rawArgs
       .replace(/(?:^|\s)(?:--tag|-t)(?:\s+|=)['"]?~[^\s'"]+['"]?/g, " ")
       .replace(/(?:^|\s)(?:-f|--format|-o|--out|-r|--require|-I|--order|--seed|--profile|--deprecation-out|--failure-exit-code|--error-exit-code|--exclude-pattern)(?:\s+\S+|=\S+)/g, " ")
       .trim();
-    if (/(?:^|\s)(?:--tag|-t|-e|--example|-P|--pattern)(?:\s|=|$)/.test(args)) {
-      return { runner: "rspec", narrow: true, rakeTasks: [] };
-    }
-    const positional = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && t !== "spec" && t !== "spec/" && t !== "./spec" && t !== "./spec/");
-    return { runner: "rspec", narrow: positional.length > 0, rakeTasks: [] };
+    const hasPositiveTag = /(?:^|\s)(?:--tag|-t|-e|--example|-P|--pattern)(?:\s|=|$)/.test(args);
+    const positional = args
+      .replace(/(?:^|\s)(?:--tag|-t|-e|--example|-P|--pattern)(?:\s+\S+|=\S+)/g, " ")
+      .split(/\s+/)
+      .filter((t) => t && !t.startsWith("-") && t !== "spec" && t !== "spec/" && t !== "./spec" && t !== "./spec/")
+      .map(normRelPath);
+    return { runner: "rspec", narrow: hasPositiveTag || positional.length > 0, rakeTasks: [], positionalPaths: positional, hasPositiveTag, hasExclusion };
   }
   if (/^rails\s+test(?::[\w:]+)?(?:\s|$)/.test(core)) {
-    if (/^rails\s+test:/.test(core)) return { runner: "rails", narrow: true, rakeTasks: [] };
+    if (/^rails\s+test:/.test(core)) return { runner: "rails", narrow: true, rakeTasks: [], positionalPaths: [], hasPositiveTag: false, hasExclusion: false };
     const args = core.replace(/^rails\s+test\s*/, "").trim();
-    const positional = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && t !== "test" && t !== "test/");
-    return { runner: "rails", narrow: positional.length > 0, rakeTasks: [] };
+    const positional = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && t !== "test" && t !== "test/").map(normRelPath);
+    return { runner: "rails", narrow: positional.length > 0, rakeTasks: [], positionalPaths: positional, hasPositiveTag: false, hasExclusion: false };
   }
   if (/^rake(?:\s|$)/.test(core)) {
     const args = core.replace(/^rake\s*/, "").trim();
@@ -184,21 +420,32 @@ function rubyRunnerInfo(cmd: string): { runner: string; narrow: boolean; rakeTas
     const tokens = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && !/^[A-Za-z_]\w*=/.test(t));
     const fullTask = /^(?:test|tests|spec|specs|rspec|default|all|ci|check|verify)$/i;
     const narrow = envScoped || (tokens.length > 0 && !tokens.every((t) => fullTask.test(t)));
-    return { runner: "rake", narrow, rakeTasks: tokens.map((t) => t.toLowerCase()) };
+    return { runner: "rake", narrow, rakeTasks: tokens.map((t) => t.toLowerCase()), positionalPaths: [], hasPositiveTag: false, hasExclusion: false };
   }
   if (/^cucumber(?:\s|$)/.test(core)) {
     const args = core.replace(/^cucumber\s*/, "").trim();
-    const positional = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && t !== "features" && t !== "features/");
-    return { runner: "cucumber", narrow: positional.length > 0, rakeTasks: [] };
+    const positional = args.split(/\s+/).filter((t) => t && !t.startsWith("-") && t !== "features" && t !== "features/").map(normRelPath);
+    return { runner: "cucumber", narrow: positional.length > 0, rakeTasks: [], positionalPaths: positional, hasPositiveTag: false, hasExclusion: false };
   }
-  if (/^ruby\s/.test(core)) return { runner: "ruby", narrow: true, rakeTasks: [] };
-  return { runner: "other", narrow: false, rakeTasks: [] };
+  if (/^ruby\s/.test(core)) return { runner: "ruby", narrow: true, rakeTasks: [], positionalPaths: [], hasPositiveTag: false, hasExclusion: false };
+  return { runner: "other", narrow: false, rakeTasks: [], positionalPaths: [], hasPositiveTag: false, hasExclusion: false };
+}
+
+export function isRubyTestCommand(cmd: string | undefined): boolean {
+  if (!cmd) return false;
+  const { body } = splitLeadingEnv(cmd);
+  return BARE_RAKE.test(body) || RAKE_WITH_ARGS.test(body) || RSPEC_CMD.test(body) || RAILS_TEST_CMD.test(body) || OTHER_RUBY_TEST.test(body) || /^bundle\s+exec\s+/.test(body);
 }
 
 function bundleGemfileOf(c: CiCommand, cmd: string): string {
-  const inline = cmd.match(/(?:^|\s)BUNDLE_GEMFILE=(?:'([^']*)'|"([^"]*)"|(\S+))/);
-  if (inline) return inline[1] ?? inline[2] ?? inline[3] ?? "";
-  return c.env.BUNDLE_GEMFILE ?? "";
+  return bundleGemfileOfCommand(cmd, c.env);
+}
+
+function envKey(env: Record<string, string>): string {
+  return Object.keys(env)
+    .sort()
+    .map((k) => `${k}=${env[k]}`)
+    .join("\0");
 }
 
 function canonicalRubyCmd(cmd: string): string {
@@ -207,9 +454,19 @@ function canonicalRubyCmd(cmd: string): string {
   return prefix ? `${prefix.replace(/\s+/g, " ")} ${core}` : core;
 }
 
-function subsumesRuby(primary: ReturnType<typeof rubyRunnerInfo>, other: ReturnType<typeof rubyRunnerInfo>): boolean {
+function subsumesRuby(primary: RubyRunnerInfo, other: RubyRunnerInfo, primaryEnv: Record<string, string>, otherEnv: Record<string, string>): boolean {
+  if (envKey(primaryEnv) !== envKey(otherEnv)) return false;
   if (primary.narrow || primary.runner !== other.runner) return false;
-  if (primary.runner === "rspec" || primary.runner === "rails" || primary.runner === "cucumber") return true;
+  if (primary.hasExclusion && !other.hasExclusion) return false;
+  if (primary.runner === "rspec") {
+    return !other.hasPositiveTag && other.positionalPaths.every((p) => p === "spec" || p.startsWith("spec/"));
+  }
+  if (primary.runner === "rails") {
+    return other.positionalPaths.every((p) => p === "test" || p.startsWith("test/"));
+  }
+  if (primary.runner === "cucumber") {
+    return other.positionalPaths.every((p) => p === "features" || p.startsWith("features/"));
+  }
   if (primary.runner === "rake") {
     if (primary.rakeTasks.length === 0) return other.rakeTasks.length === 0 || other.rakeTasks.every((t) => t === "default");
     return other.rakeTasks.length > 0 && other.rakeTasks.every((t) => primary.rakeTasks.some((p) => t === p || t.startsWith(`${p}:`)));
@@ -217,11 +474,19 @@ function subsumesRuby(primary: ReturnType<typeof rubyRunnerInfo>, other: ReturnT
   return false;
 }
 
-function ciRubyTests(steps: CiCommand[], hasGemfile: boolean, tree: string, dir: string): { command: string; source: string; env: Record<string, string> }[] {
+function gemfileTargetsOtherComponent(dir: string, gemfile: string, otherComponentPaths: string[]): boolean {
+  if (!gemfile || otherComponentPaths.length === 0) return false;
+  const resolved = normRelPath(dir === "." ? gemfile : normalize(join(dir, gemfile)));
+  return otherComponentPaths.some((p) => p !== "." && (resolved === p || resolved.startsWith(`${p}/`)));
+}
+
+function ciRubyTests(steps: CiCommand[], hasGemfile: boolean, tree: string, dir: string, otherComponentPaths: string[] = []): { command: string; source: string; env: Record<string, string> }[] {
   const matched = steps
     .map((c, index) => {
       const command = matchCiRubyCommand(c, hasGemfile);
       if (!command) return null;
+      const gemfile = bundleGemfileOf(c, command);
+      if (gemfileTargetsOtherComponent(dir, gemfile, otherComponentPaths)) return null;
       return {
         c,
         index,
@@ -229,7 +494,7 @@ function ciRubyTests(steps: CiCommand[], hasGemfile: boolean, tree: string, dir:
         rank: workflowRank(c.file),
         nonHermetic: isNonHermeticRuby(command),
         info: rubyRunnerInfo(command),
-        gemfile: bundleGemfileOf(c, command),
+        gemfile,
       };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -249,22 +514,105 @@ function ciRubyTests(steps: CiCommand[], hasGemfile: boolean, tree: string, dir:
   const primary = sorted[0];
   const selected = inBestRank.filter((x) => {
     if (x === primary) return true;
-    if (x.c.file !== primary.c.file) return false;
+    if (x.c.file !== primary.c.file && primary.rank !== 0) return false;
     if (x.gemfile !== primary.gemfile) return false;
-    const sameStep = primary.c.stepLine !== undefined && x.c.stepLine === primary.c.stepLine;
+    const sameStep = primary.c.stepLine !== undefined && x.c.stepLine === primary.c.stepLine && x.c.file === primary.c.file;
     if (!sameStep && !primary.nonHermetic && x.nonHermetic) return false;
-    if (subsumesRuby(primary.info, x.info)) return false;
+    if (subsumesRuby(primary.info, x.info, primary.c.env, x.c.env)) return false;
     return true;
   });
   const seen = new Set<string>();
   const out: { command: string; source: string; env: Record<string, string> }[] = [];
   for (const x of selected) {
-    const key = canonicalRubyCmd(x.command);
+    const key = `${canonicalRubyCmd(x.command)}\0${envKey(x.c.env)}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({ command: x.command, source: `${x.c.file}:${x.c.line}`, env: x.c.env });
   }
   return out;
+}
+
+function looksLikeUnrunnableRubyTest(cmd: string): boolean {
+  const { body } = splitLeadingEnv(cmd);
+  if (isNonHermeticRuby(cmd)) return false;
+  if (BARE_RAKE.test(body)) return !RAKE_NOOP_FLAG.test(body);
+  const rakeArgs = body.match(RAKE_WITH_ARGS);
+  if (rakeArgs) {
+    if (RAKE_NOOP_FLAG.test(body)) return false;
+    const raw = rakeArgs[2].trim();
+    if (/\$\{\{|\$/.test(raw)) {
+      return !/(?:^|\s)(?:lint|style|rubocop|format|fmt|setup|prepare|app|test_app|clean|docs?|migrate|seed|create|drop|install|db:)/i.test(raw);
+    }
+    const tokens = raw.split(/\s+/).filter((t) => t && !t.startsWith("-") && !/^[A-Za-z_]\w*=/.test(t));
+    return tokens.length === 0 || tokens.some((t) => RAKE_TEST_TASK.test(t) && !RAKE_TASK_NON_TEST_SUB.test(t));
+  }
+  if (RSPEC_CMD.test(body)) return !RSPEC_NOOP_FLAG.test(body);
+  if (RAILS_TEST_CMD.test(body)) return !RAILS_NOOP_FLAG.test(body);
+  if (OTHER_RUBY_TEST.test(body)) {
+    if (/^(?:bundle\s+exec\s+)?cucumber(?:\s|$)/.test(body) && CUCUMBER_NOOP_FLAG.test(body)) return false;
+    if (/^(?:bundle\s+exec\s+)?ruby\s/.test(body) && RUBY_NOOP_FLAG.test(body)) return false;
+    return true;
+  }
+  return false;
+}
+
+// Detects when primary CI defines an unrunnable hermetic Ruby test command (such as a dynamic
+// matrix expression) that was skipped while a narrower or partial suite passed.
+export function ciRubyDiscoveryGap(tree: string, dir: string, executedCommands: string[], ci: CiCommand[]): string | null {
+  const steps = ciForPath(ci, tree, dir).filter((c) => workflowRank(c.file) <= 1);
+  if (steps.length === 0 || executedCommands.length === 0) return null;
+  const unrunnable = steps.filter((c) => !isRunnableCiCommand(c.command) && looksLikeUnrunnableRubyTest(c.command));
+  if (unrunnable.length === 0) return null;
+  const runnableCi = steps.filter((c) => matchCiRubyCommand(c, true) !== null && !isNonHermeticRuby(c.command));
+  const infos = executedCommands.map((cmd) => rubyRunnerInfo(cmd));
+  const allNarrow = infos.every((i) => i.narrow);
+  const first = unrunnable[0];
+  const dynamicGemfileOrRake = /BUNDLE_GEMFILE=.*(?:\$\{\{|\$)|(?:^|\s)rake\s+.*(?:\$\{\{|\$)/.test(first.command);
+  if (allNarrow || runnableCi.length > 0 || dynamicGemfileOrRake) {
+    return `CI also defines an unrunnable Ruby test step \`${first.command}\` (${first.file}:${first.line}), so passing only the executed command doesn't prove the full CI suite`;
+  }
+  return null;
+}
+
+const NON_HERMETIC_TEST_PATH = /(^|\/)(system|e2e|integration|acceptance|browser|features)\//i;
+const RUBY_TEST_DEF = /^\s*(?:def\s+test_\w+|test\s+["'(]|should\s+["'(]|(?:it|specify|example)\s*(?:["'(]|\bdo\b|\{))/m;
+
+// Checks whether the executed test counts and targeted paths plausibly cover the component's
+// concrete hermetic Ruby test files.
+export function rubyTestCoverageGap(
+  tree: string,
+  dir: string,
+  executed: { command: string; count: number }[],
+  otherComponentPaths: string[] = [],
+): string | null {
+  if (executed.length === 0) return null;
+  const totalExecuted = executed.reduce((s, e) => s + e.count, 0);
+  if (totalExecuted === 0) return "the test command ran no tests";
+  const infos = executed.map((e) => rubyRunnerInfo(e.command));
+  if (infos.some((i) => i.hasExclusion)) return null;
+  const base = join(tree, dir);
+  if (!exists(base)) return null;
+  const nestedPrefixes = otherComponentPaths
+    .filter((p) => p !== "." && p !== dir && (dir === "." || p.startsWith(`${dir}/`)))
+    .map((p) => (dir === "." ? p : p.slice(dir.length + 1)));
+  const concreteFiles = listFiles(base).filter((f) => {
+    if (!RUBY_TEST.test(f) || NON_HERMETIC_TEST_PATH.test(f)) return false;
+    if (nestedPrefixes.some((p) => f === p || f.startsWith(`${p}/`))) return false;
+    return RUBY_TEST_DEF.test(readText(join(base, f)));
+  });
+  if (concreteFiles.length === 0) return null;
+  if (concreteFiles.length >= 2 && totalExecuted < concreteFiles.length) {
+    return `executed only ${totalExecuted} ${totalExecuted === 1 ? "test" : "tests"} across ${concreteFiles.length} hermetic Ruby test files in ${dir === "." ? "the repo" : dir}, so the full suite may not have run`;
+  }
+  const allPathTargeted = infos.every((i) => i.narrow && !i.hasPositiveTag && i.positionalPaths.length > 0 && (i.runner === "rspec" || i.runner === "rails" || i.runner === "cucumber"));
+  if (allPathTargeted) {
+    const targeted = [...new Set(infos.flatMap((i) => i.positionalPaths))];
+    const uncovered = concreteFiles.filter((f) => !targeted.some((t) => f === t || f.startsWith(`${t}/`) || t.startsWith(`${f}:`)));
+    if (uncovered.length > 0) {
+      return `narrow test commands only targeted ${targeted.join(", ")}, leaving ${uncovered.length} other hermetic Ruby test ${uncovered.length === 1 ? "file" : "files"} (${uncovered.slice(0, 3).join(", ")}${uncovered.length > 3 ? ", …" : ""}) unexecuted`;
+    }
+  }
+  return null;
 }
 
 function parseRakeDefault(rakefile: string): { deps: string[]; hasBlock: boolean } | null {
@@ -329,7 +677,8 @@ function rubyCommands(tree: string, comp: Component, ctx?: ContractContext): Dra
   const rspecTask = rakeTask(rakefile, "RSpec::Core::RakeTask");
   const rspecHasBlock = /RSpec::Core::RakeTask\.new[^\n]*(?:\bdo\b|\{)/.test(rakefile);
   const testTask = rakeTask(rakefile, "Rake::TestTask") ?? (TEST_TASK.test(rakefile) ? "test" : null);
-  const ci = ciRubyTests(ciForPath(ctx?.ci(), tree, dir), hasGemfile, tree, dir);
+  const otherPaths = (ctx?.profile.components ?? []).filter((c) => c.path !== dir).map((c) => c.path);
+  const ci = ciRubyTests(ciForPath(ctx?.ci(), tree, dir), hasGemfile, tree, dir, otherPaths);
   const out: DraftCommand[] = [];
   if (ci.length > 0) {
     for (const c of ci) {
@@ -394,11 +743,13 @@ export function rubyTestCounts(output: string): { passed: number; failed: number
     failed += f;
     total += Math.max(n, p + f);
   }
-  if (seen) return { passed, failed, total };
-  if (/^[ \t]*No examples found\.[ \t]*$/m.test(text)) return { passed: 0, failed: 0, total: 0 };
-  if (/^[ \t]*An error occurred while loading \S+/m.test(text) || /^[ \t]*rake aborted![ \t]*$/m.test(text)) {
-    return { passed: 0, failed: 1, total: 1 };
+  const fatalAbort = /^[ \t]*An error occurred while loading \S+/m.test(text) || /^[ \t]*rake aborted![ \t]*$/m.test(text);
+  if (seen) {
+    if (fatalAbort && failed === 0) return { passed, failed: 1, total: total + 1 };
+    return { passed, failed, total };
   }
+  if (/^[ \t]*No examples found\.[ \t]*$/m.test(text)) return { passed: 0, failed: 0, total: 0 };
+  if (fatalAbort) return { passed: 0, failed: 1, total: 1 };
   return null;
 }
 
