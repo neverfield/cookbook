@@ -14,7 +14,7 @@ import { SUDO } from "./patterns.ts";
 import { digestOf } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
-import { isPythonCommand, isRepoLocalPythonModule } from "./languages/python.ts";
+import { isPythonCommand, isRepoLocalPythonModule, withVenvPath } from "./languages/python.ts";
 import { TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, scopedCommand, testsReaching, typeCanarySite, withCanary, withControlComment } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
 import { Progress, budgetSummary } from "./progress.ts";
@@ -219,7 +219,7 @@ export function containerExecutor(session: ContainerSession, root: string, image
     image: session.image,
     imageSource,
     root,
-    exec: (command, cwd, timeoutSec, opts) => session.exec(command, cwd, timeoutSec, opts),
+    exec: (command, cwd, timeoutSec, opts) => session.exec(withVenvPath(command), cwd, timeoutSec, opts),
     offline: () => (ex.networkOff = session.disconnectNetwork()),
     online: () => session.reconnectNetwork(),
     addTool: (tool) => {
@@ -249,7 +249,7 @@ const KIND_CHECK: Record<CommandKind, { check: string; condition?: CondId }> = {
 
 // A test run's counts, by the component's language file when it reads its own runner.
 export function countTests(profile: Profile | null | undefined, component: string, output: string): ReturnType<typeof testCounts> {
-  const text = output.replace(/\x1b\[[0-9;]*m/g, "");
+  const text = output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
   const comp = profile?.components.find((c) => c.id === component);
   const own = comp ? hooked(comp)?.testCounts : undefined;
   return (own ? own(text) : null) ?? testCounts(text);
@@ -704,7 +704,7 @@ async function toolExperiment(ex: Executor, offline: PhaseResult[], attempt: (cm
 
 function phaseAttributionInput(ex: Pick<Executor, "where">, r: PhaseResult, context?: GroundContext): AttributionInput {
   return {
-    context, result: r.status, kind: r.cmd.kind, where: ex.where, blocked: r.blocked, diagnosis: r.diagnosis ?? undefined, timedOut: r.outcome?.timedOut, summary: r.diagnosis?.detail ?? "", outputTail: r.outcome?.output };
+    context, result: r.status, kind: r.cmd.kind, where: ex.where, command: r.cmd.command, blocked: r.blocked, diagnosis: r.diagnosis ?? undefined, timedOut: r.outcome?.timedOut, summary: r.diagnosis?.detail ?? "", outputTail: r.outcome?.output };
 }
 
 // A result as an evidence row that isn't added to any audit, so the recheck judges it as the audit would.
@@ -1864,7 +1864,12 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
       // A rerun with the network on stands in for the run it repeated.
       const testRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
       const testRes = testRuns.find((r) => r.cmd.component === comp) ?? testRuns[0];
-      if (!testRes || testRuns.some((r) => r.status !== "pass")) {
+      const invalidCounts = (r: PhaseResult) => {
+        if (!r.outcome) return false;
+        const c = countTests(profile, comp, r.outcome.output);
+        return c !== null && (c.failed > 0 || c.total === 0 || (c.total > 0 && c.passed === 0));
+      };
+      if (!testRes || testRuns.length < mine.size || testRuns.some((r) => r.status !== "pass" || invalidCounts(r))) {
         addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: testRes ? "tests must pass before faults can be planted" : "no test command found" });
         continue;
       }

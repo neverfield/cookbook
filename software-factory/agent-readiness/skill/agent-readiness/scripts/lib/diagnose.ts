@@ -39,7 +39,7 @@ export function serviceLabel(d: Diagnosis, unnamed: (port: string) => string): s
 // The test totals a runner prints, so the report can say "82 of 82 tests" instead of "passed", by the
 // language files' readers in registry order; null when none match.
 export function testCounts(output: string): { passed: number; failed: number; total: number } | null {
-  const text = output.replace(/\x1b\[[0-9;]*m/g, "");
+  const text = output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
   for (const l of LANGUAGES) {
     const counts = l.output?.testCounts?.(text) ?? l.replay?.testCounts?.(text);
     if (counts) return counts;

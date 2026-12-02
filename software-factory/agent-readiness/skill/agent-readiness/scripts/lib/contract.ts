@@ -229,10 +229,14 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   for (const c of own) {
     for (const d of hooked(c)!.commands(tree, c, ctx)) {
       const cwd = d.cwd && d.cwd !== "." ? (c.path === "." ? d.cwd : `${c.path}/${d.cwd}`) : c.path;
+      const baseId = `cmd-${c.id}-${d.kind}`;
+      let id = baseId;
+      let n = 2;
+      while (cmds.some((k) => k.id === id)) id = `${baseId}-${n++}`;
       cmds.push(
         checkOnlyCommand(
           {
-            id: `cmd-${c.id}-${d.kind}`,
+            id,
             kind: d.kind,
             component: c.id,
             cwd,

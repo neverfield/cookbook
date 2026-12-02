@@ -70,9 +70,20 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
   if (blocked) return { verdict: "blocked", reason: ev.where === "container" ? `${blocked}, a limit of the audit's environment rather than a repo defect` : `${blocked}, an environment limit rather than a repo defect; Level 1 needs a clean container` };
   if (ev.result === "not_run") return { verdict: "not_run", reason: ev.summary };
   if (ev.result === "pass") {
+    const repoWideExclusion = ev.component === "*" && ev.summary.includes("; every failure is in ");
+    if (ev.timedOut && !repoWideExclusion) {
+      const reason = "the command timed out and cannot be recorded as passing";
+      if (attributes(rubric) && belowProof(rubric, ev, check)) return placeFailure(rubric, { ...ev, summary: reason }, check);
+      return { verdict: "repo_fault", reason };
+    }
+    if (typeof ev.exitCode === "number" && ev.exitCode !== 0 && !repoWideExclusion) {
+      const reason = `the command exited ${ev.exitCode} and cannot be recorded as passing`;
+      if (attributes(rubric) && belowProof(rubric, ev, check)) return placeFailure(rubric, { ...ev, summary: reason }, check);
+      return { verdict: "repo_fault", reason };
+    }
     if (ev.kind === "test" && ev.tests !== undefined && ev.tests !== "unread") {
-      if (ev.tests.failed > 0 && (ev.exitCode === 0 || ev.exitCode === undefined)) {
-        const failed = `the test command exited 0, but its output reported ${ev.tests.failed} failed ${ev.tests.failed === 1 ? "test" : "tests"}`;
+      if (ev.tests.failed > 0 && !repoWideExclusion) {
+        const failed = `the test command exited ${ev.exitCode ?? 0}, but its output reported ${ev.tests.failed} failed ${ev.tests.failed === 1 ? "test" : "tests"}`;
         if (attributes(rubric) && belowProof(rubric, ev, check)) return placeFailure(rubric, { ...ev, summary: failed }, check);
         return { verdict: "repo_fault", reason: failed };
       }
