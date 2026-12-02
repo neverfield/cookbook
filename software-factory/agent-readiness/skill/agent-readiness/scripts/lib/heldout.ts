@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { inComponent } from "./languages/coverage.ts";
 import { languageOf } from "./languages/index.ts";
@@ -9,6 +8,7 @@ import type { Site } from "./mutate.ts";
 import { redact } from "./redact.ts";
 import type { Rubric } from "./rubric.ts";
 import type { RunOutcome } from "./run.ts";
+import { tempDir } from "./teardown.ts";
 import type { Component, ContractCommand, FaultTally, HeldOutComponent, HeldOutRecord, HeldOutReport, HeldOutResult, HeldOutTask, HeldOutWhy } from "./types.ts";
 import { git, isShallow, sha256, today } from "./util.ts";
 
@@ -140,19 +140,21 @@ function patchFiles(patch: string): string[] {
 export function reverseApply(patch: string, read: (file: string) => string | null): Map<string, string | null> | null {
   const files = patchFiles(patch);
   if (!files.length) return null;
-  const dir = mkdtempSync(join(tmpdir(), "readiness-revert-"));
+  const dir = tempDir("readiness-revert-");
+  const work = join(dir.path, "work");
   try {
+    mkdirSync(work);
     for (const f of files) {
       const text = read(f);
       if (text === null) continue;
-      mkdirSync(dirname(join(dir, f)), { recursive: true });
-      writeFileSync(join(dir, f), text);
+      mkdirSync(dirname(join(work, f)), { recursive: true });
+      writeFileSync(join(work, f), text);
     }
-    const r = spawnSync("git", ["apply", "-R", "-C1", "--whitespace=nowarn", "-"], { cwd: dir, input: patch, encoding: "utf8", env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(dir) } });
+    const r = spawnSync("git", ["apply", "-R", "-C1", "--whitespace=nowarn", "-"], { cwd: work, input: patch, encoding: "utf8", env: { ...process.env, GIT_CEILING_DIRECTORIES: dir.path } });
     if (r.status !== 0) return null;
-    return new Map(files.map((f) => [f, existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : null]));
+    return new Map(files.map((f) => [f, existsSync(join(work, f)) ? readFileSync(join(work, f), "utf8") : null]));
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    dir.dispose();
   }
 }
 

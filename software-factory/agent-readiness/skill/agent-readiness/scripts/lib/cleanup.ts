@@ -1,9 +1,9 @@
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { removeEnvImages, removeLeftoverContainers } from "./container.ts";
 import { LEASE_HOURS, lease } from "./session.ts";
-import { TEMP_MARK } from "./teardown.ts";
+import { TEMP_MARK, removeTree } from "./teardown.ts";
 import { exists, readJson } from "./util.ts";
 import type { LocalInfo, Paths } from "./workspace.ts";
 import { currentDraftId, discardDraft, strayDrafts } from "./workspace.ts";
@@ -22,13 +22,19 @@ export function cleanupLeftovers(p: Paths, opts: { images?: boolean } = {}, now 
   const keepTree = held && exists(join(p.work, held, "local.json")) ? basename(dirname(readJson<LocalInfo>(join(p.work, held, "local.json")).tree)) : null;
   const age = LEASE_HOURS * 3600e3;
   const tmp = tmpdir();
-  for (const name of readdirSync(tmp)) {
+  let names: string[] = [];
+  try {
+    names = readdirSync(tmp);
+  } catch {
+    names = [];
+  }
+  for (const name of names) {
     if (!name.startsWith("readiness-") || name === keepTree) continue;
     const full = join(tmp, name);
     if (!exists(join(full, TEMP_MARK))) continue;
     try {
       if (!(now - statSync(full).mtimeMs > age)) continue;
-      rmSync(full, { recursive: true, force: true });
+      removeTree(full);
       removed.push(`temp folder ${full}`);
     } catch {
       continue;
