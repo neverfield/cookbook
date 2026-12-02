@@ -249,7 +249,7 @@ const KIND_CHECK: Record<CommandKind, { check: string; condition?: CondId }> = {
 
 // A test run's counts, by the component's language file when it reads its own runner.
 export function countTests(profile: Profile | null | undefined, component: string, output: string): ReturnType<typeof testCounts> {
-  const text = output.replace(/\x1b\[[0-9;]*m/g, "");
+  const text = output.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
   const comp = profile?.components.find((c) => c.id === component);
   const own = comp ? hooked(comp)?.testCounts : undefined;
   return (own ? own(text) : null) ?? testCounts(text);
@@ -1864,7 +1864,12 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
       // A rerun with the network on stands in for the run it repeated.
       const testRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
       const testRes = testRuns.find((r) => r.cmd.component === comp) ?? testRuns[0];
-      if (!testRes || testRuns.some((r) => r.status !== "pass")) {
+      const invalidCounts = (r: PhaseResult) => {
+        if (!r.outcome) return false;
+        const c = countTests(profile, comp, r.outcome.output);
+        return c !== null && (c.failed > 0 || c.total === 0 || (c.total > 0 && c.passed === 0));
+      };
+      if (!testRes || testRuns.length < mine.size || testRuns.some((r) => r.status !== "pass" || invalidCounts(r))) {
         addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: testRes ? "tests must pass before faults can be planted" : "no test command found" });
         continue;
       }
