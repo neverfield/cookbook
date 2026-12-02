@@ -1,4 +1,4 @@
-import { compilerError, diagnose, failingTests, testCounts } from "./diagnose.ts";
+import { PYTHON_MISSING_MODULE, compilerError, diagnose, failingTests, missingModuleName, testCounts } from "./diagnose.ts";
 import type { Rubric } from "./rubric.ts";
 import type { Attribution, CommandKind, CommandTier, Diagnosis, Evidence, Ground, GroundRun, Where } from "./types.ts";
 
@@ -35,6 +35,9 @@ export interface GroundContext {
   ciTaskRunner?: string;
   // The test runner's counts, by the component's own language rule.
   counts?: { passed: number; failed: number; total: number } | null;
+  // When a missing_module diagnosis names a module that belongs to the repo itself (e.g. a
+  // missing submodule of a repo-local Python package).
+  ownModule?: boolean;
 }
 
 export interface AttributionInput {
@@ -132,7 +135,7 @@ function signatureOf(ev: AttributionInput, d: Diagnosis, strict: boolean): strin
   const out = `${ev.outputTail ?? ""}\n${d.detail}`;
   if (AUDIT_PATH.test(d.detail)) return null;
   if (d.cause === "missing_tool" || d.cause === "missing_library") return `${d.detail} from the repo's declared image`;
-  if (d.cause === "missing_module" && OWN_MODULE.test(d.detail)) return `a file of the repo's own that is missing: ${d.detail.replace(/^module /, "").replace(/ is missing$/, "")}`;
+  if (d.cause === "missing_module" && (OWN_MODULE.test(d.detail) || ev.context?.ownModule)) return `a file of the repo's own that is missing: ${d.detail.replace(/^module /, "").replace(/ is missing$/, "")}`;
   if (ev.kind === "test") return testSignature(ev, d, out, strict);
   if (ev.kind === "install") return installSignature(d, out);
   if (ev.kind) return codeSignature(d, out, ev.kind === "lint");
@@ -153,6 +156,14 @@ function recorded(ev: AttributionInput, d: Diagnosis, auditsImage: boolean): Att
   return { verdict: "repo", basis: ev.where === "container" || ev.where === "disposable_vm" ? "canary" : "known_cause", detail: d.detail };
 }
 
+function hostMissingPythonModule(ev: AttributionInput, d: Diagnosis): Attribution | null {
+  if (ev.where === "container" || ev.where === "static") return null;
+  const mod = missingModuleName(d);
+  if (!mod || OWN_MODULE.test(d.detail) || ev.context?.ownModule) return null;
+  if (!PYTHON_MISSING_MODULE.test(`${ev.summary}\n${ev.outputTail ?? ""}`)) return null;
+  return { verdict: "environment", basis: "known_cause", detail: `Python module ${mod} is not installed on this machine` };
+}
+
 // The verdict for a failure no experiment has decided. null for a step that didn't fail.
 export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attribution | null {
   if (ev.result !== "fail") return null;
@@ -164,6 +175,8 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   if (ev.condition === "faults") return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "fault", control: "the tests passed on the unchanged code and on a comment-only control before any fault was planted" }] };
   if (ev.condition === "lockfile") return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "files", control: "the lockfile's digest before the install" }] };
   const d = ev.diagnosis ?? diagnose(`${ev.summary}\n${ev.outputTail ?? ""}`, Boolean(ev.timedOut), ev.kind ?? "test");
+  const hostPy = hostMissingPythonModule(ev, d);
+  if (hostPy) return hostPy;
   const auditsImage = ev.where !== "container" || imageSource !== "repo";
   if (!ev.context && ev.outputTail === undefined) return recorded(ev, d, auditsImage);
   const runner = ev.kind === "test" ? runnerOf(d) : null;

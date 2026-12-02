@@ -4,7 +4,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, removeOrphanedContainers } from "./container.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
 import { ALLOW_HOST_ENV } from "./guard.ts";
-import { BUNDLE_GAP, diagnose, rootError, testCounts } from "./diagnose.ts";
+import { BUNDLE_GAP, PYTHON_MISSING_MODULE, diagnose, missingModuleName, rootError, testCounts } from "./diagnose.ts";
 import { addEvidence, registryValuesOf } from "./evidence.ts";
 import { attribute, networkVerdict, rerunsOnline } from "./attribute.ts";
 import type { GroundContext } from "./attribute.ts";
@@ -14,6 +14,7 @@ import { SUDO } from "./patterns.ts";
 import { digestOf } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
+import { isPythonCommand, isRepoLocalPythonModule } from "./languages/python.ts";
 import { TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, scopedCommand, testsReaching, typeCanarySite, withCanary, withControlComment } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
 import { Progress, budgetSummary } from "./progress.ts";
@@ -331,11 +332,23 @@ export function declaredBuildFailure(output: string, dockerfile: string): { resu
 // Support entries the replay reports as blocked, rather than the scan as not assessed.
 export const REPLAY_STACKS = ["task-graph"];
 
+function isPythonMissingModule(cmd: ContractCommand, language?: Component["language"], output?: string): boolean {
+  return language === "py" || isPythonCommand(cmd.command) || Boolean(output && PYTHON_MISSING_MODULE.test(output));
+}
+
 // A failure that comes from the audit's own environment, not the repo: a tool missing from an image
-// the audit picked, a network, TLS or proxy error while the network is on, or a sibling workspace
-// package the audit didn't build first. Returns the blocked reason, or undefined for a repo failure.
+// the audit picked, a network, TLS or proxy error while the network is on, a sibling workspace
+// package the audit didn't build first, or a third-party Python module missing on this machine in
+// host/disposable-VM mode. Returns the blocked reason, or undefined for a repo failure.
 // arch: this machine's CPU, which a container runs too, as Node names it.
-export function environmentLimit(ex: Pick<Executor, "where" | "image" | "imageSource">, cmd: ContractCommand, d: Diagnosis | null, packages: WorkspacePackage[], arch: string = process.arch): string | undefined {
+export function environmentLimit(
+  ex: Pick<Executor, "where" | "image" | "imageSource"> & { root?: string },
+  cmd: ContractCommand,
+  d: Diagnosis | null,
+  packages: WorkspacePackage[],
+  arch: string = process.arch,
+  opts?: { output?: string; language?: Component["language"] },
+): string | undefined {
   if (!d) return undefined;
   // A step that failed for want of something built for this machine's CPU, on a machine that isn't
   // the x64 hosted CI runs: a repo that builds only for x64 fails here and passes there. On x64 the
@@ -361,9 +374,12 @@ export function environmentLimit(ex: Pick<Executor, "where" | "image" | "imageSo
   // A large repo's install can outlast the audit's limit on a slow machine or disk driver.
   if (d.cause === "timeout" && cmd.kind === "install") return `the install ran past the audit's ${Math.max(1, Math.round(cmd.timeoutSec / 60))}-minute limit on this machine`;
   if (d.cause === "missing_module") {
-    const mod = d.detail.replace(/^module /, "").replace(/ is missing$/, "");
+    const mod = missingModuleName(d) ?? d.detail.replace(/^module /, "").replace(/ is missing$/, "");
     const sibling = packages.find((p) => p.path !== cmd.cwd && p.path !== "." && (mod === p.name || mod.startsWith(`${p.name}/`) || mod.includes(`/node_modules/${p.name}/`) || mod.includes(`/${p.path}/`)));
     if (sibling) return `${sibling.name} is a sibling package the audit didn't build first, which isn't supported yet`;
+    if (ex.where !== "container" && isPythonMissingModule(cmd, opts?.language, opts?.output) && !isRepoLocalPythonModule(ex.root, cmd.cwd, mod)) {
+      return `Python module ${mod} is not installed on this machine`;
+    }
   }
   return undefined;
 }
@@ -560,9 +576,10 @@ export async function runContract(
     const rewroteDetail = `it changed ${changed.length} ${changed.length === 1 ? "file" : "files"} (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ", …" : ""}), ${REWROTE}`;
     // Read from the redacted output, so a cause quoted from it never carries a secret.
     let diagnosis: Diagnosis | null = ok ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redact(out.output, opts.registryValues), out.timedOut, cmd.kind, out.exitCode);
-    if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [])) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
+    const envOpts = { output: out.output, language: opts.profile?.components.find((c) => c.id === cmd.component)?.language };
+    if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts)) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
     const sudoRefused = !ok && ex.where !== "container" && out.output.includes(SUDO_SHIM_MARK);
-    const blocked = sudoRefused ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host` : ok ? undefined : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? []);
+    const blocked = sudoRefused ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host` : ok ? undefined : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts);
     if (!ok && cmd.kind === "install") {
       failedInstalls.add(cmd.component);
       if (blocked) {
@@ -733,7 +750,10 @@ export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor
         ? { ok: false, why: `the audit couldn't add ${unadded.map((t) => t.spec).join(", ")}` }
         : { ok: true, what: ex.imageSource === "repo" ? "the repo's declared image" : check?.status === "pass" ? `the toolchain check (\`${check.command}\`) passed` : "the audit's image, with no toolchain check" };
   const counts = r.cmd.kind === "test" && r.outcome ? countTests(audit.profile, r.cmd.component, r.outcome.output) : null;
-  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts };
+  const mod = missingModuleName(r.diagnosis);
+  const compLang = audit.profile?.components.find((c) => c.id === r.cmd.component)?.language;
+  const ownModule = Boolean(mod && isPythonMissingModule(r.cmd, compLang, r.outcome?.output) && isRepoLocalPythonModule(ex.root, r.cmd.cwd, mod));
+  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts, ...(ownModule ? { ownModule: true } : {}) };
 }
 
 // A credential only the failing output names has no place in the tree, so it sits at the repo root:
