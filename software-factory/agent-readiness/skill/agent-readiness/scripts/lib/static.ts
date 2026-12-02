@@ -1147,24 +1147,27 @@ function isText(path: string): boolean {
   return !/\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|woff2?|ttf|eot|mp4|mov|wasm|so|dylib|exe|jar)$/i.test(path);
 }
 
-// Tests, fixtures, docs, examples and generated code are full of dummy keys, so a hit there is
-// listed for review instead of holding every component below Level 2.
+// Tests, fixtures, docs, examples, local dev configs, vendored/generated files and scanner configs
+// are full of dummy keys, so a hit there is listed for review instead of holding every component below Level 2.
 const NOT_SHIPPED: { re: RegExp; where: string }[] = [
-  { re: /(^|\/)(tests?|__tests__|specs?|e2e|evals?|fixtures?|__fixtures__|testdata|__mocks__|mocks?|benches|benchmarks|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|tests?[-_](utils?|helpers?|support|setup)|testing)\/|\.(test|spec)\.[\w]+$|_(test|spec)\.\w+$|(^|\/)test_[^/]+$|(^|\/)conftest\.py$/, where: "test" },
-  { re: /(^|\/)(generated|__generated__|dist|build|coverage)\/|\.generated\.|\.min\.js$/, where: "generated" },
-  { re: /(^|\/)(docs?|documentation|examples?|samples?)\/|\.(md|mdx|rst|adoc)$|(^|\/)\.env\.(example|sample|template|dist)$|\.example$/, where: "docs or example" },
+  { re: /(^|\/)(tests?|__tests__|specs?|e2e|evals?|fixtures?|__fixtures__|test[-_]?data|__mocks__|mocks?|stubs?|fakes?|__snapshots__|snapshots?|golden|benches|benchmarks|perf|perfs|fuzz|fuzzing|corpus|proptest-regressions|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|integration|tests?[-_](utils?|helpers?|support|setup)|testing|factories)\/|\.(test|spec|snap|snapshot|golden)(?:\.[\w]+)?$|_(test|spec)\.\w+$|[._-](?:stub|fake)\.\w+$|(^|\/)(?:test|stub|fake)[_-][^/]+$|(^|\/)conftest\.py$/i, where: "test" },
+  { re: /(^|\/)(generated|__generated__|dist|build|coverage)\/|[._-]generated\.[a-z]+$|\.gen\.(?:go|ts|js|rs|py)$|\.pb\.(?:go|ts|js|cc|h)$|_pb2(?:_grpc)?\.py$|\.g\.(?:dart|cs)$|\.freezed\.dart$|\.designer\.cs$|\.min\.(?:js|css)$|\.bundle\.js$|\.map$/i, where: "generated" },
+  { re: /(^|\/)(?:vendor|third[-_]?party|3rd[-_]?party|extern|submodules)\//i, where: "vendored" },
+  { re: /(^|\/)(docs?|documentation|examples?|samples?|demos?|tutorials?|guides?|cookbook|walkthroughs?|book|manual|wiki|playgrounds?|sandboxes?|starters?|boilerplates?|scaffolds?|skeletons?|website|docs-site)\/|\.(md|mdx|rst|adoc|org|tex|pod)$|(^|\/)(?:README|CHANGELOG|CHANGES|HISTORY|CONTRIBUTING|SECURITY|UPGRADING|MIGRATING|AUTHORS|LICENSE|NOTICE)(?:\.[a-z0-9]+)?$|(^|\/)\.env(?:\.[\w-]+)*\.(?:example|sample|template|tmpl|dist|defaults?|demo)(?:\.local)?$|(^|\/)(?:example|sample|template|tmpl|dist|defaults?|demo)\.env$|(^|\/)env\.(?:example|sample|template|tmpl|dist|defaults?|demo)$|\.(?:example|sample|template|tmpl|dist|defaults?)$|\.(?:example|sample|template|tmpl|dist)\.[a-z0-9_-]+$|(^|\/)(?:example|sample|template)[._-][\w.-]+\.(?:ya?ml|json|toml|ini|cfg|conf|properties|xml|hcl|tf|env)$|(^|\/)values[.-](?:example|sample|template)\.ya?ml$|(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.schema\.json$/i, where: "docs or example" },
+  { re: /(^|\/)\.env\.(?:dev|development|local|docker|compose|test|testing|ci)(?:\.local)?$|(^|\/)tests?\.env$|(^|\/)(?:docker-)?compose(?:\.(?!prod(?:uction)?\b)[\w-]+)*\.ya?ml$|(^|\/)appsettings\.(?:development|local|test|testing)\.json$|(^|\/)local\.settings\.json$|(^|\/)application-(?:dev|development|local|test|testing)\.(?:ya?ml|properties)$|(^|\/)web\.debug\.config$|(^|\/)values[.-](?:dev|development|local|test|testing)\.ya?ml$|(^|\/)ci\/[^/]*values[^/]*\.ya?ml$|\.(?:local|development)\.(?:ya?ml|json|toml|ini|cfg|conf|properties|xml|env)$|(^|\/)(?:Procfile\.dev|skaffold\.ya?ml|Tiltfile|Vagrantfile|(?:kind|minikube|k3d|k3s)[._-][\w.-]+\.ya?ml)$|(^|\/)(?:dev|development|local|\.devcontainer|seeds?|seeders?)\/|(^|\/)\.?docker\/(?!.*(?:prod(?:uction)?\b|dockerfile\b))|(^|\/)(?:localhost|local|dev|development|self-?signed|snakeoil|insecure|dummy|fake)(?:[._-][\w.-]+)?\.(?:key|pem|crt|p12|pfx)$/i, where: "local dev config" },
+  { re: /(^|\/)(?:\.?gitleaks(?:\.[\w.-]+)?|\.secrets\.baseline|\.?detect-secrets(?:\.[\w.-]+)?|\.?trufflehog(?:\.[\w.-]+)?|\.?secretlintrc(?:\.[\w.-]+)?|secretlint\.[\w.-]+|\.?talismanrc|\.?whispers(?:\.[\w.-]+)?|\.?git-secrets(?:\.[\w.-]+)?|\.?noseyparker(?:\.[\w.-]+)?)$/i, where: "scanner config" },
 ];
 
 // A source file that imports a test framework is a test, whatever the repo's naming scheme for
 // them (`*.servertest.ts`, `*.e2e.ts`, `check_*.py`).
 const TEST_IMPORT = [
-  { file: /\.[cm]?[jt]sx?$/, re: /^\s*(?:import\b[^;]*?\bfrom\s*|import\s*|(?:const|let|var)\b[^=]*=\s*require\()\s*["'](?:vitest|@jest\/globals|node:test|mocha|chai|ava|uvu|tap|bun:test|@playwright\/test|@testing-library\/[\w-]+)["']/m },
-  { file: /\.py$/, re: /^(?:import\s+(?:pytest|unittest)\b|from\s+(?:pytest|unittest)\b[\w.]*\s+import\b)/m },
-  { file: /\.go$/, re: /^\s*(?:import\s+)?"testing"\s*$/m },
-  { file: /\.(?:java|kt)$/, re: /^\s*import\s+(?:static\s+)?(?:org\.junit\.|org\.testng\.)/m },
-  { file: /\.cs$/, re: /^\s*using\s+(?:Xunit|NUnit\.Framework|Microsoft\.VisualStudio\.TestTools\.UnitTesting)\b/m },
-  { file: /\.php$/, re: /^\s*use\s+PHPUnit\\Framework\\/m },
-  { file: /\.rb$/, re: /^\s*require\s+["'](?:rspec|minitest)(?:\/|["'])/m },
+  { file: /\.[cm]?[jt]sx?$/, re: /^\s*(?:import\b[^;]*?\bfrom\s*|import\s*|(?:const|let|var)\b[^=]*=\s*require\()\s*["'](?:vitest|jest|@jest\/globals|node:test|mocha|chai|ava|uvu|tap|tape|jasmine|sinon|supertest|nock|msw(?:\/[\w-]+)?|bun:test|@playwright\/test|@testing-library\/[\w-]+|@storybook\/[\w-]+)["']/m },
+  { file: /\.py$/, re: /^(?:import\s+(?:pytest|unittest|hypothesis|responses|httpretty|respx|freezegun|faker|doctest)\b|from\s+(?:pytest|unittest|hypothesis|responses|httpretty|respx|freezegun|faker|factory)\b[\w.]*\s+import\b)/m },
+  { file: /\.go$/, re: /^\s*(?:import\s+)?"(?:testing|github\.com\/stretchr\/testify\/[\w/-]+)"\s*$/m },
+  { file: /\.(?:java|kt)$/, re: /^\s*import\s+(?:static\s+)?(?:org\.junit\.|org\.testng\.|org\.mockito\.|org\.assertj\.|io\.kotest\.|io\.mockk\.|org\.spockframework\.|org\.hamcrest\.)/m },
+  { file: /\.cs$/, re: /^\s*using\s+(?:Xunit|NUnit\.Framework|Microsoft\.VisualStudio\.TestTools\.UnitTesting|Moq|NSubstitute|FluentAssertions)\b/m },
+  { file: /\.php$/, re: /^\s*use\s+(?:PHPUnit\\Framework\\|Pest\\|Mockery\b)/m },
+  { file: /\.rb$/, re: /^\s*require\s+["'](?:rspec|minitest|factory_bot|webmock|vcr)(?:\/|["'])/m },
 ];
 
 // A name that marks a file as test or demo code in any language's scheme: `internal/testutil/`,
@@ -1203,11 +1206,27 @@ export const SAFETY_RULES: Record<string, string> = {
   waived: INSTRUCTION_RULES.waived,
 };
 
-const SECRET_SCAN_SKIPS = new Set(secretScanSkips());
+const SECRET_SCAN_SKIPS = new Set([
+  ...secretScanSkips(),
+  ...LOCKFILE_NAMES,
+  "go.sum",
+  "packages.lock.json",
+  "gradle.lockfile",
+  "flake.lock",
+  "pubspec.lock",
+  "mix.lock",
+  "Package.resolved",
+  "conan.lock",
+  "Podfile.lock",
+  "Cartfile.resolved",
+]);
 
 // A default right after the read, so the tests run without it: `?? "http://localhost:3000"`,
-// `|| 'x'`, `os.environ.get("X", "...")`, `os.getenv("X", "...")`, `${X:-...}`.
-const LOCAL_DEFAULT = /^[\s\])]*(?:\?\?|\|\|)\s*["'`]|^["']?\s*,\s*["'][^"']*["']\s*\)|^:-/;
+// `|| 'x'`, `or "x"`, `os.environ.get("X", "...")`, `os.getenv("X", default="...")`, `${X:-...}`.
+const LOCAL_DEFAULT = /^[\s\]"'()]*(?:\?\?|\|\||\bor\b)\s*["'`]|^["']?\s*,\s*(?:default\s*=\s*)?["'][^"']*["']\s*\)|^:-/;
+const ENV_MUTATION_AFTER = /^[\s\]"']*=(?!=)/;
+const ENV_DELETE_BEFORE = /\b(?:delete|del)\s+$/;
+const TEST_SKIP_GUARD = /\b(?:skipif|skip_if|skipUnless|skip_unless|pytest\.skip|unittest\.skip|t\.Skip|it\.skip|test\.skip|describe\.skip|xit|xtest|skip\s+unless)\b/i;
 
 
 // Past the scan's time bound, the secret scan stops and records how many files it read; the
@@ -1237,12 +1256,17 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
     const lines = text.split("\n");
     for (const f of secretFindings(file, text, where, blockingSecrets, reviewSecrets)) add({ kind: "secret", file, line: f.line, detail: f.detail, blocking: f.blocking, rule: f.rule, secretClass: f.class, ...(f.name ? { name: f.name } : {}), ...(f.review ? { review: true } : {}) });
     if (where === "test") {
-      const fixture = /(^|\/)(fixtures?|__fixtures__|testdata)\//.test(file);
+      const fixture = /(^|\/)(?:fixtures?|__fixtures__|test[-_]?data|mocks?|__mocks__|stubs?|fakes?|__snapshots__|snapshots?|golden)\/|\.(?:snap|snapshot|golden)$/i.test(file);
       lines.forEach((l, i) => {
+        if (/^\s*(?:\/\/|#|\/\*|\*)/.test(l)) return;
         const read = [...l.matchAll(ENV_READ)].filter((m) => !insideString(l, m.index!)).find((m) => prodCredential(m[1]));
         if (!read) return;
+        const before = l.slice(0, read.index!);
+        const after = l.slice(read.index! + read[0].length);
+        // Setting or deleting the variable in a test mocks the environment rather than requiring a live secret.
+        if (ENV_MUTATION_AFTER.test(after) || ENV_DELETE_BEFORE.test(before)) return;
         const name = read[1];
-        const local = LOCAL_DEFAULT.test(l.slice(read.index! + read[0].length));
+        const local = LOCAL_DEFAULT.test(after) || TEST_SKIP_GUARD.test(l);
         add({ kind: "credential_needed", file, line: i + 1, detail: fixture ? `a test fixture reads ${name}, listed for review` : local ? `tests read ${name}, with a local default, listed for review` : `tests read ${name}`, blocking: !fixture && !local, rule: fixture ? "credential-fixture" : local ? "credential-default" : "credential-needed" });
       });
     }
