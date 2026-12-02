@@ -1,6 +1,7 @@
 import { attributes, attributionOf } from "./attribute.ts";
 import { PYTHON_MISSING_MODULE, missingModuleName } from "./diagnose.ts";
 import { isPythonCommand } from "./languages/python.ts";
+import { isRubyTestCommand } from "./languages/ruby.ts";
 import type { Rubric } from "./rubric.ts";
 import { provingPlace, strengthRank } from "./rubric.ts";
 import type { Evidence } from "./types.ts";
@@ -87,9 +88,20 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
         if (attributes(rubric) && belowProof(rubric, ev, check)) return placeFailure(rubric, { ...ev, summary: failed }, check);
         return { verdict: "repo_fault", reason: failed };
       }
+      if (attributes(rubric) && ev.tests.total === 0) {
+        return { verdict: "undetermined", reason: `${UNDETERMINED}the test command ran no tests` };
+      }
       if (attributes(rubric) && ev.tests.total > 0 && ev.tests.passed === 0) {
         return { verdict: "undetermined", reason: `${UNDETERMINED}no test passed (every test was skipped)` };
       }
+    }
+    if (attributes(rubric) && ev.kind === "test" && ev.tests === "unread" && (isRubyTestCommand(ev.command) || ev.image?.startsWith("ruby:"))) {
+      return { verdict: "undetermined", reason: `${UNDETERMINED}the test command's executed test count couldn't be read, so a non-zero passing suite isn't proven` };
+    }
+    if (attributes(rubric)) {
+      const a = attributionOf(ev);
+      if (a?.verdict === "environment") return { verdict: "blocked", reason: `${a.detail}, a limit of the audit's environment rather than a repo defect` };
+      if (a?.verdict === "undetermined") return { verdict: "undetermined", reason: `${UNDETERMINED}${a.detail}` };
     }
     return { verdict: "pass", reason: ev.summary };
   }
