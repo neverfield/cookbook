@@ -85,7 +85,7 @@ function namesItself(name: string, value: string): boolean {
   return describesItself(value) || name.toLowerCase().replace(/-/g, "_").endsWith(value.toLowerCase().replace(/[!?.]+$/, "").replace(/-/g, "_"));
 }
 
-const SELF_DESC_WORD = /^(?:password|passwd|pass|pwd|secret|token|key|hash|auth|credential|credentials)$/;
+const SELF_DESC_WORD = /^(?:password|passwd|pass|pwd|passphrase|secret|token|key|apikey|hash|auth|credential|credentials)$/;
 const SHORT_DESC_WORD = /^(?:a|db|id|in|is|me|my|no|of|ok|on|or|pw|to)$/;
 
 // `proxy_password`, `DB_PASSWORD`, `db-pass`, `MyPassword`, `DatabasePassword`,
@@ -96,9 +96,9 @@ export function describesItself(value: string): boolean {
   const v = trimmed.toLowerCase();
   const isLower = trimmed === v;
   const isUpper = trimmed === trimmed.toUpperCase();
-  if (/^[a-z]+(?:[-_.#]+[a-z]+)+$/.test(v) && (isLower || isUpper) && /(^|[-_.#])(password|passwd|pass|pwd|secret|token|key|hash|auth|credential)([-_.#]|$)/.test(v)) return true;
-  if (/^[a-z]+$/.test(trimmed) && /password|passwd|secret|token/.test(trimmed)) return true;
-  if (/^[A-Z]+$/.test(trimmed) && /PASSWORD|PASSWD|SECRET|TOKEN/.test(trimmed)) return true;
+  if (/^[a-z]+(?:[-_.#]+[a-z]+)+$/.test(v) && (isLower || isUpper) && /(^|[-_.#])(password|passwd|pass|pwd|passphrase|secret|token|key|apikey|hash|auth|credential)([-_.#]|$)/.test(v)) return true;
+  if (/^[a-z]+$/.test(trimmed) && /password|passwd|passphrase|secret|token|apikey/.test(trimmed)) return true;
+  if (/^[A-Z]+$/.test(trimmed) && /PASSWORD|PASSWD|PASSPHRASE|SECRET|TOKEN|APIKEY/.test(trimmed)) return true;
   if (!/^[A-Za-z]+(?:[-_.#]+[A-Za-z]+)*$/.test(trimmed)) return false;
   const words = trimmed
     .split(/[-_.#]+/)
@@ -123,15 +123,15 @@ export const URL_CREDENTIAL = /\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@?"'#`|<>]*:)([^\s
 // A Symfony parameter reference (`%env(APP_SECRET)%`, `%kernel.secret%`) names where the value comes
 // from; a committed literal such as `APP_SECRET=not-a-secret--read-the-doc!` is still flagged. So do
 // a shell or template variable (`$DB_PASS`, `${...}`) and an Ant or Maven filter token (`$next-version$`, `@version@`).
-export const PLACEHOLDER = /example|sample|xxx|change[-_]?me|change[-_]?this|replace[-_]?(?:me|this|with)|insert[-_]?(?:here|your)|goes[-_]?here|redacted|fixme|placeholder|dummy|fake|test|<|\$\{|your[-_]|^%(env\([\w:.-]+\)|[\w.-]+)%$|^\$[\w.-]+\$?$|^@[\w.-]+@$/i;
+export const PLACEHOLDER = /example|sample|xxx|change[-_]?me|change[-_]?this|replace[-_]?(?:me|this|with)|insert[-_]?(?:here|your)|goes[-_]?here|not[-_]?a[-_]?(?:real|secret)|redacted|fixme|placeholder|dummy|fake|test|<|\$\{|your[-_]|^%(env\([\w:.-]+\)|[\w.-]+)%$|^\$[\w.-]+\$?$|^@[\w.-]+@$/i;
 // Values in a URL's password slot that stand for a password rather than being one.
-export const URL_PLACEHOLDER = /^(password|pass|passwd|secret|pwd|undefined|anonymous|disabled|unconfigured|censored|sanitized|obfuscated|not[-_]?(?:set|configured|applicable)|\*+|\$\w+|\$\{[^}]*\}|<[^>]*>|\[[^\]\s]+\]|__[A-Za-z0-9_.-]+__|%[A-Z_]+%|x+|\[redacted:[^\]]*\])$/i;
+export const URL_PLACEHOLDER = /^(password|pass|passwd|passphrase|secret|pwd|undefined|anonymous|disabled|unconfigured|censored|sanitized|obfuscated|not[-_]?(?:set|configured|applicable)|\*+|\$\w+|\$\{[^}]*\}|<[^>]*>|\[[^\]\s]+\]|__[A-Za-z0-9_.-]+__|%[A-Z_]+%|x+|\[redacted:[^\]]*\])$/i;
 
 // Local development URLs (postgres://postgres:postgres@db:5432, user:pass@localhost), cluster/mesh
 // internal hostnames (*.svc, *.consul, *.local), loopback DNS wildcards, RFC 5737 / RFC 3849
 // documentation addresses and placeholder domains are committed on purpose; a password for a host
 // on a real domain is the leak.
-export const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\]|\[0(?::0){6}:[01]\]|host\.docker\.internal|192\.0\.2\.\d+|198\.51\.100\.\d+|203\.0\.113\.\d+|\[2001:db8:[0-9a-f:]*\]|[a-z0-9][a-z0-9-]*|.+\.(local|localhost|localdomain|internal|svc|service|container|default|k8s|pod|namespace|cluster|consul|nomad|docker|podman|minikube|kind|k3s|ddev|lndo|orb|corp|lan|localnet|home|intranet|private|test|example|invalid|home\.arpa|localtest\.me|lvh\.me|vcap\.me)|(?:localtest\.me|lvh\.me|vcap\.me)|(?:.+\.)?(?:127[.-]0[.-]0[.-]1|10[.-]\d+[.-]\d+[.-]\d+|192[.-]168[.-]\d+[.-]\d+|172[.-](?:1[6-9]|2\d|3[01])[.-]\d+[.-]\d+)\.(?:nip|sslip|xip)\.io|(.+\.)?example\.(com|org|net|io|dev|co|app|edu|gov)|(?:.+\.)?(?:xxxx+|placeholder|your[-_]?[a-z0-9-]+|my[-_]?(?:host|domain|server|site|company|cluster|db|database|redis|postgres|mysql|mongo|broker|proxy|registry|endpoint)|some[-_]?(?:host|domain|server|site|company|cluster|db|database|redis|postgres|mysql|mongo|broker|proxy|registry|endpoint)|example[-_]?(?:host|domain|server|db|cluster))\.[a-z0-9.-]+|(?:host|hostname|domain|db|my|your)\.(?:host|hostname|domain|name)|(?:host|hostname|domain|mydomain|yourdomain|yourhost|somehost|foo|bar|baz|test|dummy|fake|sample|placeholder|localhost)\.(?:com|org|net|bar))$/i;
+export const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\]|\[0(?::0){6}:[01]\]|host\.docker\.internal|192\.0\.2\.\d+|198\.51\.100\.\d+|203\.0\.113\.\d+|\[2001:db8:[0-9a-f:]*\]|[a-z0-9][a-z0-9-]*|.+\.(local|localhost|localdomain|internal|svc|service|container|default|k8s|pod|namespace|cluster|consul|nomad|docker|podman|minikube|kind|k3s|ddev|lndo|orb|corp|lan|localnet|home|intranet|private|test|example|invalid|tld|hostname|domain|endpoint|home\.arpa|localtest\.me|lvh\.me|vcap\.me)|(?:localtest\.me|lvh\.me|vcap\.me)|(?:.+\.)?(?:127[.-]0[.-]0[.-]1|10[.-]\d+[.-]\d+[.-]\d+|192[.-]168[.-]\d+[.-]\d+|172[.-](?:1[6-9]|2\d|3[01])[.-]\d+[.-]\d+)\.(?:nip|sslip|xip)\.io|(.+\.)?example\.(com|org|net|io|dev|co|app|edu|gov|co\.uk)|(?:.+\.)?(?:xxxx+|placeholder|your[-_]?[a-z0-9-]+|my[-_]?(?:host|domain|server|site|company|cluster|db|database|redis|postgres|mysql|mongo|broker|proxy|registry|endpoint)|some[-_]?(?:host|domain|server|site|company|cluster|db|database|redis|postgres|mysql|mongo|broker|proxy|registry|endpoint)|example[-_]?(?:host|domain|server|db|cluster))\.[a-z0-9.-]+|(?:host|hostname|domain|db|my|your)\.(?:host|hostname|domain|name)|(?:.+\.)?(?:host|hostname|domain|mydomain|yourdomain|yourhost|somehost|foo|bar|baz|test|dummy|fake|sample|placeholder|localhost)\.(?:com|org|net|io|dev|co|app|tld|bar|baz))$/i;
 
 export function redact(text: string, extraValues: string[] = []): string {
   let out = text;

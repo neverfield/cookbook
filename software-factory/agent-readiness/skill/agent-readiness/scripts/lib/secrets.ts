@@ -35,7 +35,7 @@ export const SECRET_PATTERN_COUNT = PATTERNS.length + 3;
 // `%env(PASS)%`, `__PASS__`. Unanchored `$VAR` matches only ALL_CAPS env vars so a real password
 // like `my$ecretPass123` is still flagged; `%d` requires a non-hex follow so URL percent-encoding
 // (`%d0`) is not confused with a format verb.
-const TEMPLATE_SLOT = /\{[^{}]*\}|%\([\w.-]+\)[sdr]|%(?:\d+\$)?(?:[svq]|d(?![0-9a-fA-F]))|\$\{[^}]*\}|\$\([^)]*\)|^\$\$?[A-Za-z_][\w.-]*$|(?<![A-Za-z0-9])\$[A-Z][A-Z0-9_]{1,}(?![a-z])|<[^>]*>|%env\([^)]+\)%|%[A-Za-z_][\w.-]*%|^__[A-Za-z0-9_.-]+__$|__[A-Z][A-Z0-9_]{1,}__/;
+const TEMPLATE_SLOT = /\{[^{}]*\}|%\([\w.-]+\)[sdr]|%(?:\d+\$)?[+#-]?(?:[svqr]|d(?![0-9a-fA-F]))|\$\{[^}]*\}|\$\([^)]*\)|^\$\$?[A-Za-z_][\w.:-]*$|(?<![A-Za-z0-9])\$[A-Z][A-Z0-9_]{1,}(?![a-z])|<[^>]*>|%env\([^)]+\)%|%[A-Za-z_][\w.-]*%|^__[A-Za-z0-9_.-]+__$|__[A-Z][A-Z0-9_]{1,}__/;
 
 // Square-bracket placeholder in URL user/password (`[password]`, `[YOUR_PASSWORD]`); checked only
 // on userinfo so IPv6 bracketed hosts are unaffected.
@@ -129,7 +129,7 @@ function isExampleToken(type: string, value: string): boolean {
   if (type === "AWS access key") {
     const body = value.slice(4);
     return (
-      /EXAMPLE|PLACEHOLDER|SAMPLE|DUMMY|CHANGEME|REDACTED|YOURKEY|YOURACCESS|YOURAWS|LOCALDEV|DEFAULT|TESTKEY|TESTACCESS|XXXX|00000000/.test(body) ||
+      /EXAMPLE|PLACEHOLDER|SAMPLE|DUMMY|CHANGEME|REDACTED|YOURKEY|YOURACCESS|YOURAWS|MYACCESS|YOURACCT|LOCALDEV|DEFAULT|TESTKEY|TESTACCESS|DEMOKEY|MOCKKEY|STUBKEY|LOCALKEY|INVALID|NOTREAL|NOTVALID|REPLACE|XXXX|00000000/.test(body) ||
       /^TEST[0-9A-Z]{12}$/.test(body) ||
       /^([0-9A-Z])\1{15}$/.test(body) ||
       /^(?:([0-9A-Z])\1{3}){4}$/.test(body) ||
@@ -192,8 +192,8 @@ const DOCUMENTED_EXAMPLES = new RegExp(["AKIA" + "IOSFODNN7EXAMPLE", "wJalrXUtnF
 
 const PEM_BEGIN_RE = /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----/;
 const PEM_META_HEADER = /^(?:Proc-Type|DEK-Info|Comment|Version):\s*\S/i;
-// Truncated or placeholder lines inside an example PEM block (`...`, `<...>`, `[...]`, `REDACTED`).
-const PEM_PLACEHOLDER_LINE = /\.{3}|…|<[^>]+>|\[[^\]]+\]|placeholder|example|redacted|truncated|your[_ -]?key/i;
+// Truncated or placeholder lines inside an example PEM block (`...`, `…`, `<...>`, `[...]`, `{{...}}`, `${...}`, `REDACTED`).
+const PEM_PLACEHOLDER_LINE = /\.{3}|…|<[^>]+>|\[[^\]]+\]|\{\{[^}]*\}\}|\$\{[^}]*\}|placeholder|example|redacted|truncated|your[_ -]?key/i;
 
 // Strip comment prefixes, quotes, string-concatenation operators and escaped newlines wrapping one
 // PEM payload line (e.g. `"MIIE...\n" +`, `# MIIE...`, `b"MIIE...",`).
@@ -297,8 +297,53 @@ export function appCode(file: string): boolean {
 
 // Structured config fields that hold schema examples or regex patterns rather than live secrets.
 const CONFIG_FILE_EXT = /\.(?:ya?ml|json|toml|ini|cfg|conf|xml|properties)$/i;
+const SOURCE_FILE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|cs|php|swift|dart|scala|exs?|c|cc|cpp|h|hpp|sh|bash|zsh)$/i;
 const EXAMPLE_FIELD = /^\s*(?:-\s*)?["']?examples?["']?\s*[:=]\s*/i;
 const REGEX_FIELD = /^\s*(?:-\s*)?["']?(?:regex|regexp|pattern|patterns|allowlist_regex|match_regex)["']?\s*[:=]\s*/i;
+
+// 0-based lines in source files that sit inside fenced markdown doc-comment examples (`/// ``` `,
+// `/** ... ``` ... */`, `# ``` `) or Python `>>>` doctests. Regular single-line comments without
+// code fences are NOT included, so a commented real secret still blocks.
+function inlineDocExampleLines(file: string, lines: string[]): Set<number> | null {
+  if (!SOURCE_FILE_EXT.test(file)) return null;
+  const out = new Set<number>();
+  let fencePrefix: string | null = null;
+  const isPython = file.endsWith(".py");
+  let inDoctest = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (isPython) {
+      if (/^\s*>>>\s/.test(raw)) {
+        inDoctest = true;
+        out.add(i);
+        continue;
+      }
+      if (inDoctest && /^\s*\.\.\.\s/.test(raw)) {
+        out.add(i);
+        continue;
+      }
+      inDoctest = false;
+    }
+    const m = raw.match(/^\s*(\/\/\/|\/\/!|\/\/|\*|#)(.*)$/);
+    if (!m) {
+      fencePrefix = null;
+      continue;
+    }
+    const body = m[2].trim();
+    if (!fencePrefix) {
+      if (/^`{3,}/.test(body)) {
+        fencePrefix = m[1];
+        out.add(i);
+      }
+    } else if (m[1] === fencePrefix) {
+      out.add(i);
+      if (/^`{3,}\s*$/.test(body)) fencePrefix = null;
+    } else {
+      fencePrefix = null;
+    }
+  }
+  return out.size ? out : null;
+}
 
 // `blockingClasses`: the classes that block when found in shipped code. Rubrics before 2026-12-beta
 // name none, and every class blocks. `reviewClasses`: of the rest, the classes held for review in
@@ -306,10 +351,11 @@ const REGEX_FIELD = /^\s*(?:-\s*)?["']?(?:regex|regexp|pattern|patterns|allowlis
 export function secretFindings(file: string, text: string, notShipped: string | null, blockingClasses?: readonly SecretClass[], reviewClasses?: readonly SecretClass[]): SecretFinding[] {
   const lines = text.split("\n");
   const inlineTests = !notShipped && file.endsWith(".rs") ? rustTestLines(text) : null;
+  const inlineDocExamples = !notShipped ? inlineDocExampleLines(file, lines) : null;
   const isConfigFile = CONFIG_FILE_EXT.test(file);
   return scanText(text).map((hit) => {
     const line = lines[hit.line - 1] ?? "";
-    const where = notShipped ?? (inlineTests?.has(hit.line - 1) ? "test" : null);
+    const where = notShipped ?? (inlineTests?.has(hit.line - 1) ? "test" : inlineDocExamples?.has(hit.line - 1) ? "docs or example" : null);
     const masked = hit.name ? `${hit.name} = "…" (${hit.length} characters)` : "";
     const base = { class: hit.class, type: hit.type, file, line: hit.line, masked, tracked: true as const, notShipped: where, ...(hit.name ? { name: hit.name } : {}) };
     if (where) return { ...base, blocking: false, rule: "secret-not-shipped" as const, detail: `${hit.type} in a ${where} file, listed for review` };

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
+import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { removalAdvice, scanText, secretFindings } from "../skill/agent-readiness/scripts/lib/secrets.ts";
-import { notShipped } from "../skill/agent-readiness/scripts/lib/static.ts";
+import { notShipped, safetyScan } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { SecretClass } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { FIXTURES, commitAll, materialize, readiness } from "../support/tools/fixture.ts";
 
@@ -593,6 +595,149 @@ describe("blocking secret-scan precision regressions (provider_token, private_ke
       const found = blocking(file, content);
       assert.equal(found.length, 1, `${file} should block`);
       assert.equal(found[0].class, expectedClass, `${file} class`);
+    }
+  });
+
+  test("broadened notShipped: vendor, snapshots, stubs, fakes, docs, generated, seeds and test-framework imports do not block", () => {
+    const nonShippedFiles = [
+      "vendor/github.com/acme/client/auth.go",
+      "third_party/sdk/client.py",
+      "3rd_party/auth.js",
+      "extern/tls/key.pem",
+      "submodules/foo/config.yaml",
+      "src/__snapshots__/auth.snap",
+      "golden/response.golden",
+      "stubs/db.go",
+      "src/auth_stub.py",
+      "src/fake_client.ts",
+      "fuzz/corpus.txt",
+      "perf/bench.rs",
+      "test_data/keys.json",
+      "integration/login.ts",
+      "factories/user.rb",
+      "tutorials/auth.py",
+      "guides/setup.ts",
+      "cookbook/connect.go",
+      "playground/app.ts",
+      "website/config.js",
+      "README.txt",
+      "CHANGELOG",
+      "SECURITY.txt",
+      "docs/guide.org",
+      "api/v1/auth.pb.go",
+      "proto/auth_pb2.py",
+      "lib/auth.g.dart",
+      "Auth.Designer.cs",
+      "schema.gen.ts",
+      "local.settings.json",
+      "config.local.json",
+      "settings.development.yaml",
+      "Procfile.dev",
+      "skaffold.yaml",
+      "Tiltfile",
+      "Vagrantfile",
+      "kind-config.yaml",
+      "charts/app/ci/test-values.yaml",
+      "db/seeds/users.rb",
+      "seeds/init.sql",
+      ".talismanrc",
+      ".whispers.yml",
+    ];
+    for (const file of nonShippedFiles) assert.ok(notShipped(file), `${file} should be classified as notShipped`);
+
+    assert.equal(notShipped("src/helper.ts", "import nock from 'nock';\n"), "test");
+    assert.equal(notShipped("src/helper.py", "import hypothesis\n"), "test");
+    assert.equal(notShipped("internal/helper.go", 'package p\n\nimport "github.com/stretchr/testify/assert"\n'), "test");
+    assert.equal(notShipped("src/Helper.java", "import org.mockito.Mockito;\n"), "test");
+    assert.equal(notShipped("src/Helper.cs", "using Moq;\n"), "test");
+    assert.equal(notShipped("src/Helper.php", "use Mockery;\n"), "test");
+    assert.equal(notShipped("lib/helper.rb", "require 'webmock/rspec'\n"), "test");
+  });
+
+  test("source-file doc-comment fences, Python doctests, broadened URL/token/PEM placeholders do not block while real source secrets still block", () => {
+    const realGh = j("ghp_", "Zq8mN2pL7vX4kR9tHw3sJ9dK2mQ7xV5cAb12");
+    const realUrl = j("postgres://app:", "Qm7vT2xK9pLw", "@db.acme-corp.io:5432/app");
+    const pemBegin = j("-----BEGIN ", "PRIVATE KEY-----");
+    const pemEnd = j("-----END ", "PRIVATE KEY-----");
+    const b64Line = j("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC", "7o4x5K9pL2mN8");
+
+    const tsDoc = [
+      "/**",
+      " * ```ts",
+      ` * const token = "${realGh}";`,
+      " * ```",
+      " */",
+      `export const LIVE = "${realGh}";`,
+    ].join("\n");
+    assert.deepEqual(blocking("src/client.ts", tsDoc).map((f) => f.line), [6]);
+
+    const pyDoctest = [
+      '"""Client helper.',
+      `>>> connect("${realUrl}")`,
+      '"""',
+      `# ${realUrl}`,
+    ].join("\n");
+    assert.deepEqual(blocking("src/client.py", pyDoctest).map((f) => f.line), [4]);
+
+    const safeSourceLines = [
+      'const PS = "postgres://user:$env:DB_PASS@db.acme-corp.io:5432/app";',
+      'fmt.Sprintf("postgres://user:%+v@db.acme-corp.io/app", pw)',
+      'url = "postgres://user:%r@db.acme-corp.io/app" % pw',
+      'const TLD = "postgres://app:Qm7vT2xK9pLw@sub.domain.tld:5432/app";',
+      'const EXUK = "postgres://app:Qm7vT2xK9pLw@mail.example.co.uk:5432/app";',
+      'const FOOBAR = "postgres://app:Qm7vT2xK9pLw@db.foo.bar:5432/app";',
+      'const PH1 = "postgres://app:MyPassphrase@db.acme-corp.io:5432/app";',
+      'const PH2 = "postgres://app:my_passphrase@db.acme-corp.io:5432/app";',
+      'const PH3 = "postgres://app:myapikey@db.acme-corp.io:5432/app";',
+      'const PH4 = "postgres://app:not-a-real-value@db.acme-corp.io:5432/app";',
+      `const K1 = "${j("AKIA", "INVALID123456789")}";`,
+      `const K2 = "${j("AKIA", "NOTREAL123456789")}";`,
+      `const K3 = "${j("AKIA", "DEMOKEY123456789")}";`,
+    ];
+    for (const line of safeSourceLines) assert.deepEqual(blocking("src/app.ts", line), [], line);
+
+    const templatedPem = [pemBegin, b64Line, "{{ .Values.key }}", pemEnd].join("\n");
+    assert.deepEqual(blocking("config/tls.yaml", templatedPem), []);
+  });
+
+  test("safetyScan: skips all standard lockfiles and avoids false-positive credential_needed on test env mocks, comments, skip guards and defaults", () => {
+    const dir = mkdtempSync(join(tmpdir(), "readiness-k3-"));
+    try {
+      const write = (rel: string, content: string) => {
+        mkdirSync(dirname(join(dir, rel)), { recursive: true });
+        writeFileSync(join(dir, rel), content);
+      };
+      const realGh = j("ghp_", "Zq8mN2pL7vX4kR9tHw3sJ9dK2mQ7xV5cAb12");
+      write("package.json", JSON.stringify({ name: "k3-test", version: "1.0.0" }));
+      write("Cargo.lock", `checksum = "${realGh}"\n`);
+      write("go.sum", `example.com/mod v1.0.0 ${realGh}\n`);
+      write("composer.lock", `{"token": "${realGh}"}\n`);
+      write("Gemfile.lock", `  token: ${realGh}\n`);
+      write("tests/env-mocks.test.ts", [
+        "// const commented = process.env.PAYMENTS_LIVE_KEY;",
+        'process.env.PAYMENTS_LIVE_KEY = "mock-value";',
+        "delete process.env.PAYMENTS_LIVE_KEY;",
+        "test.skipIf(!process.env.PAYMENTS_LIVE_KEY)('live', () => {});",
+      ].join("\n"));
+      write("tests/test_env_defaults.py", [
+        '# k = os.environ.get("PAYMENTS_LIVE_KEY")',
+        'os.environ["PAYMENTS_LIVE_KEY"] = "mock"',
+        'del os.environ["PAYMENTS_LIVE_KEY"]',
+        'k1 = os.environ.get("PAYMENTS_LIVE_KEY") or "local"',
+        'k2 = os.environ.get("PAYMENTS_LIVE_KEY", default="local")',
+        '@pytest.mark.skipif(not os.environ.get("PAYMENTS_LIVE_KEY"), reason="live")',
+      ].join("\n"));
+      write("mocks/pay.ts", "export const k = process.env.PAYMENTS_LIVE_KEY;\n");
+      write("tests/needs-live.test.ts", "export const required = process.env.PAYMENTS_LIVE_KEY;\n");
+
+      const findings = safetyScan(dir, buildProfile(dir, dir, rubric), undefined, BLOCKING, rubric.safety!.reviewSecretClasses);
+      const blockingFindings = findings.filter((f) => f.blocking);
+      assert.deepEqual(
+        blockingFindings.map((f) => `${f.kind}:${f.file}:${f.line}`),
+        ["credential_needed:tests/needs-live.test.ts:1"],
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
