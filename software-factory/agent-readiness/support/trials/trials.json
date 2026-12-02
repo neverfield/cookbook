@@ -31,7 +31,10 @@
               "unproven": false
             }
           },
-          "notAssessed": [],
+          "notAssessed": [
+            "demo",
+            "starter"
+          ],
           "instructionFailures": [],
           "blockingSafety": []
         }
@@ -51,7 +54,10 @@
               "unproven": true
             }
           },
-          "notAssessed": [],
+          "notAssessed": [
+            "demo",
+            "starter"
+          ],
           "instructionFailures": [],
           "blockingSafety": [],
           "headline": "Level 1 couldn't be proved for zustand because container runtimes were turned off for this audit. A rerun where Docker is available, such as CI, can prove it."
@@ -70,7 +76,10 @@
               "unproven": true
             }
           },
-          "notAssessed": [],
+          "notAssessed": [
+            "demo",
+            "starter"
+          ],
           "instructionFailures": [],
           "blockingSafety": [],
           "headline": "Level 1 couldn't be proved for zustand on this machine. A rerun where Docker is available, such as CI, can prove it."
@@ -1969,9 +1978,11 @@
             }
           },
           "notAssessed": [
+            "ac2-to-ac3",
             "ac3-to-ac4",
             "data-masking",
-            "memory"
+            "memory",
+            "size-limit"
           ],
           "instructionFailures": [],
           "blockingSafety": [],
