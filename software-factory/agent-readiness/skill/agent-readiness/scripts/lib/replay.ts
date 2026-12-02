@@ -14,7 +14,7 @@ import { SUDO } from "./patterns.ts";
 import { digestOf } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
-import { isPythonCommand, isRepoLocalPythonModule, withVenvPath } from "./languages/python.ts";
+import { isPythonCommand, isRepoLocalPythonModule, isUnsupportedGroupOption, rewriteUnsupportedGroupInstall, withVenvPath } from "./languages/python.ts";
 import { TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, scopedCommand, testsReaching, typeCanarySite, withCanary, withControlComment } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
 import { Progress, budgetSummary } from "./progress.ts";
@@ -551,9 +551,29 @@ export async function runContract(
     }
     const watched = cmd.kind === "lint" || cmd.kind === "typecheck" ? snapshot(ex.root, opts.tree ?? ex.root, cmd.cwd) : null;
     const limit = capped(opts.budget, cmd.component, cmd.timeoutSec);
-    const out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmd.env ? { env: cmd.env } : {}) });
+    let out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmd.env ? { env: cmd.env } : {}) });
     charge(opts.budget, cmd.component, out.durationMs);
     if (out.timedOut && limit.byBudget) return cutOff();
+    // If a Python installer rejects PEP 735 `--group` / `--only-group` / `--all-groups` (e.g.
+    // pip < 25.1), resolve the groups from pyproject.toml or upgrade pip in the venv and retry.
+    let groupFallbackNote = "";
+    if (cmd.kind === "install" && out.exitCode !== 0 && !out.timedOut && isUnsupportedGroupOption(out.output)) {
+      const fb = rewriteUnsupportedGroupInstall(cmd.command, join(ex.root, cmd.cwd));
+      const useUpgrade = Boolean(fb?.unresolved && fb.upgradeCommand);
+      const retryCmd = fb ? (useUpgrade ? fb.upgradeCommand! : fb.command) : null;
+      if (retryCmd && retryCmd !== cmd.command && !overBudget(opts.budget, cmd.component)) {
+        const retryLimit = capped(opts.budget, cmd.component, cmd.timeoutSec);
+        const retryOut = await ex.exec(retryCmd, cmd.cwd, retryLimit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: true, ...(cmd.env ? { env: cmd.env } : {}) });
+        charge(opts.budget, cmd.component, retryOut.durationMs);
+        if (retryOut.timedOut && retryLimit.byBudget) return cutOff();
+        out = retryOut;
+        if (out.exitCode === 0 && !out.timedOut) {
+          groupFallbackNote = useUpgrade
+            ? "installer rejected --group; upgraded pip in the virtualenv and retried"
+            : "installer rejected --group; fell back to resolved [dependency-groups] packages";
+        }
+      }
+    }
     // A check that changes the code it checks has to fail, and the code goes back for the steps after it.
     const changed = watched ? rewritten(ex.root, watched) : [];
     if (changed.length && opts.tree) {
@@ -591,7 +611,8 @@ export async function runContract(
       }
     }
     if (ok && cmd.kind === "install" && cmd.fallbackFor) rescued.add(cmd.component);
-    return { cmd, status: ok ? "pass" : "fail", outcome: out, diagnosis, note: cmd.fallbackFor && ok ? "ran on its own because the shared install was blocked on this machine" : "", blocked };
+    const note = [cmd.fallbackFor && ok ? "ran on its own because the shared install was blocked on this machine" : "", groupFallbackNote].filter(Boolean).join("; ");
+    return { cmd, status: ok ? "pass" : "fail", outcome: out, diagnosis, note, blocked };
   };
   const run = async (cmd: ContractCommand) => {
     const r = await attempt(cmd);
