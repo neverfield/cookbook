@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import type { Component, ContractCommand, PackageManager } from "../types.ts";
 import { exists, lastNumber, listFiles, readJson, readText, shellQuote } from "../util.ts";
+import { isNonHermeticScript, isSecondaryCiTestSource } from "./ci-helpers.ts";
 import { quotedLines, sitesForLine } from "./fault-sites.ts";
 import { importedFiles, plantable, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef, ToolSetup } from "./language.ts";
@@ -182,7 +183,7 @@ const bun: Ecosystem = {
 export const NODE_MAJORS = [16, 18, 20, 22, 24, 26];
 export const DEFAULT_NODE = 22;
 
-const PLACEHOLDER_TEST = /no test specified/;
+const PLACEHOLDER_TEST = /no test specified|^\s*(true|:|\/bin\/true|exit(\s+0)?|echo\b.*|printf\b.*)\s*$/;
 
 const SCRIPT_ALIASES: Record<"build" | "lint" | "typecheck" | "test", string[]> = {
   build: ["build"],
@@ -279,7 +280,8 @@ function nodeCommands(tree: string, c: Component, ctx: ContractContext): Contrac
   for (const kind of ["build", "lint", "typecheck", "test"] as const) {
     const script = SCRIPT_ALIASES[kind].find((s) => c.scripts[s] && !(kind === "test" && PLACEHOLDER_TEST.test(c.scripts[s])));
     const fromCi = kind === "test" && ctx.rubric.attribution ? ciTest(c, ctx) : null;
-    if (fromCi && fromCi.script !== script) {
+    const secondaryCi = fromCi !== null && (isNonHermeticScript(fromCi.script) || isNonHermeticScript(fromCi.called) || isSecondaryCiTestSource(fromCi.source));
+    if (fromCi && fromCi.script !== script && !(script && secondaryCi)) {
       const via = fromCi.called === fromCi.script ? "" : `, through its ${fromCi.called} script`;
       out.push(ctx.checkOnly({ id: `cmd-${c.id}-test`, kind, component: c.id, cwd: c.path, command: runScript(c.packageManager ?? pm, fromCi.script), source: fromCi.source, reason: `the test script CI runs${via}`, timeoutSec: timeout, tier: "ci", confidence: fromCi.called === fromCi.script ? "declared" : "derived" }, c.scripts, c.packageManager ?? pm));
       continue;
@@ -326,27 +328,84 @@ function nodeSetup(tree: string, pms: Map<PackageManager, string>, homeDir: stri
   return out;
 }
 
+const NODE_SUMMARY_LINE = /^\s*[#\u2139]\s+(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/;
+
 // node --test (tap and spec), bun test, vitest, jest and mocha.
-function nodeTestCounts(text: string): { passed: number; failed: number; total: number } | null {
-  const num = (re: RegExp) => lastNumber(text, re);
-  const nodePass = num(/^\s*[#\u2139] pass (\d+)\s*$/m);
-  if (nodePass !== null) {
-    const failed = num(/^\s*[#\u2139] fail (\d+)\s*$/m) ?? 0;
-    return { passed: nodePass, failed, total: num(/^\s*[#\u2139] tests (\d+)\s*$/m) ?? nodePass + failed };
+// Picks whichever runner summary appears last in stdout and reads its failure count only from that
+// summary block, so an embedded fixture or sub-runner output earlier in stdout never overrides a
+// green outer run.
+function nodeTestCounts(raw: string): { passed: number; failed: number; total: number } | null {
+  const text = raw.replace(/\x1b\[[0-9;]*m/g, "");
+  const lines = text.split("\n");
+  const candidates: { index: number; counts: { passed: number; failed: number; total: number } }[] = [];
+
+  const nodeAnchor = [...text.matchAll(/^\s*[#\u2139] (?:pass|fail|tests) (\d+)\s*$/gm)].pop();
+  if (nodeAnchor) {
+    const idx = nodeAnchor.index!;
+    const lineIdx = text.slice(0, idx).split("\n").length - 1;
+    let start = lineIdx;
+    while (start > 0 && NODE_SUMMARY_LINE.test(lines[start - 1])) start--;
+    let end = lineIdx;
+    while (end + 1 < lines.length && NODE_SUMMARY_LINE.test(lines[end + 1])) end++;
+    const block = lines.slice(start, end + 1).join("\n");
+    const passed = lastNumber(block, /^\s*[#\u2139] pass (\d+)\s*$/m) ?? 0;
+    const cancelled = lastNumber(block, /^\s*[#\u2139] cancelled (\d+)\s*$/m) ?? 0;
+    const failed = (lastNumber(block, /^\s*[#\u2139] fail (\d+)\s*$/m) ?? 0) + cancelled;
+    const total = lastNumber(block, /^\s*[#\u2139] tests (\d+)\s*$/m) ?? passed + failed;
+    candidates.push({ index: idx, counts: { passed, failed, total } });
   }
-  const bunRan = num(/^Ran (\d+) tests? across \d+ files?\./m);
-  if (bunRan !== null) {
-    const failed = num(/^\s*(\d+) fail\s*$/m) ?? 0;
-    return { passed: num(/^\s*(\d+) pass\s*$/m) ?? bunRan - failed, failed, total: bunRan };
+
+  const bunRan = [...text.matchAll(/^Ran (\d+) tests? across \d+ files?\./gm)].pop();
+  if (bunRan) {
+    const idx = bunRan.index!;
+    const lineIdx = text.slice(0, idx).split("\n").length - 1;
+    const block = lines.slice(Math.max(0, lineIdx - 8), lineIdx + 1).join("\n");
+    const total = Number(bunRan[1]);
+    const failed = lastNumber(block, /^\s*(\d+) fail\s*$/m) ?? 0;
+    const passed = lastNumber(block, /^\s*(\d+) pass\s*$/m) ?? total - failed;
+    candidates.push({ index: idx, counts: { passed, failed, total } });
+  } else {
+    const bunAnchor = [...text.matchAll(/^\s*(\d+) (?:pass|fail)\s*$/gm)].pop();
+    if (bunAnchor) {
+      const idx = bunAnchor.index!;
+      const lineIdx = text.slice(0, idx).split("\n").length - 1;
+      const block = lines.slice(Math.max(0, lineIdx - 6), lineIdx + 1).join("\n");
+      const passed = lastNumber(block, /^\s*(\d+) pass\s*$/m) ?? 0;
+      const failed = lastNumber(block, /^\s*(\d+) fail\s*$/m) ?? 0;
+      candidates.push({ index: idx, counts: { passed, failed, total: passed + failed } });
+    }
   }
-  const vitest = [...text.matchAll(/Tests\s+(?:(\d+) failed \|\s*)?(\d+) passed[^(\n]*\((\d+)\)/g)].pop();
-  if (vitest) return { passed: Number(vitest[2]), failed: Number(vitest[1] ?? 0), total: Number(vitest[3]) };
-  const jest = [...text.matchAll(/Tests:\s+(?:(\d+) failed, )?(?:\d+ skipped, )?(?:\d+ todo, )?(\d+) passed, (\d+) total/g)].pop();
-  if (jest) return { passed: Number(jest[2]), failed: Number(jest[1] ?? 0), total: Number(jest[3]) };
-  const mochaPass = num(/^\s*(\d+) passing\b/m);
-  if (mochaPass !== null) {
-    const failed = num(/^\s*(\d+) failing\b/m) ?? 0;
-    return { passed: mochaPass, failed, total: mochaPass + failed };
+
+  const vitest = [...text.matchAll(/\bTests\s+([^\n(:]*\d+\s+(?:passed|failed|skipped|todo)[^\n(]*)\((\d+)\)/g)].pop();
+  if (vitest) {
+    const part = (k: string) => Number(vitest[1].match(new RegExp(`(\\d+)\\s+${k}\\b`))?.[1] ?? 0);
+    candidates.push({ index: vitest.index!, counts: { passed: part("passed"), failed: part("failed"), total: Number(vitest[2]) } });
+  }
+
+  const jest = [...text.matchAll(/^\s*Tests:\s+([^\n]*\b(\d+)\s+total)\b/gm)].pop();
+  if (jest) {
+    const part = (k: string) => Number(jest[1].match(new RegExp(`(\\d+)\\s+${k}\\b`))?.[1] ?? 0);
+    candidates.push({ index: jest.index!, counts: { passed: part("passed"), failed: part("failed"), total: Number(jest[2]) } });
+  }
+
+  const mochaPass = [...text.matchAll(/^\s*(\d+) passing\b/gm)].pop();
+  if (mochaPass) {
+    const idx = mochaPass.index!;
+    const tail = text.slice(idx);
+    const passed = Number(mochaPass[1]);
+    const failed = lastNumber(tail, /^\s*(\d+) failing\b/m) ?? 0;
+    candidates.push({ index: idx, counts: { passed, failed, total: passed + failed } });
+  } else {
+    const mochaFail = [...text.matchAll(/^\s*(\d+) failing\b/gm)].pop();
+    if (mochaFail) {
+      const failed = Number(mochaFail[1]);
+      candidates.push({ index: mochaFail.index!, counts: { passed: 0, failed, total: failed } });
+    }
+  }
+
+  if (candidates.length) return candidates.reduce((best, cur) => (cur.index > best.index ? cur : best)).counts;
+  if (/^\s*No tests found!\s*$/m.test(text) || /No test files found,\s*exiting with code 0/i.test(text) || /No tests found,\s*exiting with code 0/i.test(text)) {
+    return { passed: 0, failed: 0, total: 0 };
   }
   return null;
 }

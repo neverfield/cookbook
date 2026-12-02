@@ -4,7 +4,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, removeOrphanedContainers } from "./container.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
 import { ALLOW_HOST_ENV } from "./guard.ts";
-import { BUNDLE_GAP, diagnose, rootError, testCounts } from "./diagnose.ts";
+import { BUNDLE_GAP, PYTHON_MISSING_MODULE, diagnose, missingModuleName, rootError, testCounts } from "./diagnose.ts";
 import { addEvidence, registryValuesOf } from "./evidence.ts";
 import { attribute, networkVerdict, rerunsOnline } from "./attribute.ts";
 import type { GroundContext } from "./attribute.ts";
@@ -14,6 +14,7 @@ import { SUDO } from "./patterns.ts";
 import { digestOf } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
+import { isPythonCommand, isRepoLocalPythonModule } from "./languages/python.ts";
 import { TYPE_CANARIES, applySite, atLook, carriedCap, chooseSites, estimateRule, faultEstimate, faultId, faultsVerdict, keepPlanting, killRateOf, scopedCommand, testsReaching, typeCanarySite, withCanary, withControlComment } from "./mutate.ts";
 import { typecheckProbe } from "./languages/probes.ts";
 import { Progress, budgetSummary } from "./progress.ts";
@@ -248,9 +249,10 @@ const KIND_CHECK: Record<CommandKind, { check: string; condition?: CondId }> = {
 
 // A test run's counts, by the component's language file when it reads its own runner.
 export function countTests(profile: Profile | null | undefined, component: string, output: string): ReturnType<typeof testCounts> {
+  const text = output.replace(/\x1b\[[0-9;]*m/g, "");
   const comp = profile?.components.find((c) => c.id === component);
   const own = comp ? hooked(comp)?.testCounts : undefined;
-  return own ? own(output) : testCounts(output);
+  return (own ? own(text) : null) ?? testCounts(text);
 }
 
 // Whether output says the code doesn't compile, by the component's language file when it has a rule.
@@ -331,11 +333,23 @@ export function declaredBuildFailure(output: string, dockerfile: string): { resu
 // Support entries the replay reports as blocked, rather than the scan as not assessed.
 export const REPLAY_STACKS = ["task-graph"];
 
+function isPythonMissingModule(cmd: ContractCommand, language?: Component["language"], output?: string): boolean {
+  return language === "py" || isPythonCommand(cmd.command) || Boolean(output && PYTHON_MISSING_MODULE.test(output));
+}
+
 // A failure that comes from the audit's own environment, not the repo: a tool missing from an image
-// the audit picked, a network, TLS or proxy error while the network is on, or a sibling workspace
-// package the audit didn't build first. Returns the blocked reason, or undefined for a repo failure.
+// the audit picked, a network, TLS or proxy error while the network is on, a sibling workspace
+// package the audit didn't build first, or a third-party Python module missing on this machine in
+// host/disposable-VM mode. Returns the blocked reason, or undefined for a repo failure.
 // arch: this machine's CPU, which a container runs too, as Node names it.
-export function environmentLimit(ex: Pick<Executor, "where" | "image" | "imageSource">, cmd: ContractCommand, d: Diagnosis | null, packages: WorkspacePackage[], arch: string = process.arch): string | undefined {
+export function environmentLimit(
+  ex: Pick<Executor, "where" | "image" | "imageSource"> & { root?: string },
+  cmd: ContractCommand,
+  d: Diagnosis | null,
+  packages: WorkspacePackage[],
+  arch: string = process.arch,
+  opts?: { output?: string; language?: Component["language"] },
+): string | undefined {
   if (!d) return undefined;
   // A step that failed for want of something built for this machine's CPU, on a machine that isn't
   // the x64 hosted CI runs: a repo that builds only for x64 fails here and passes there. On x64 the
@@ -361,9 +375,12 @@ export function environmentLimit(ex: Pick<Executor, "where" | "image" | "imageSo
   // A large repo's install can outlast the audit's limit on a slow machine or disk driver.
   if (d.cause === "timeout" && cmd.kind === "install") return `the install ran past the audit's ${Math.max(1, Math.round(cmd.timeoutSec / 60))}-minute limit on this machine`;
   if (d.cause === "missing_module") {
-    const mod = d.detail.replace(/^module /, "").replace(/ is missing$/, "");
+    const mod = missingModuleName(d) ?? d.detail.replace(/^module /, "").replace(/ is missing$/, "");
     const sibling = packages.find((p) => p.path !== cmd.cwd && p.path !== "." && (mod === p.name || mod.startsWith(`${p.name}/`) || mod.includes(`/node_modules/${p.name}/`) || mod.includes(`/${p.path}/`)));
     if (sibling) return `${sibling.name} is a sibling package the audit didn't build first, which isn't supported yet`;
+    if (ex.where !== "container" && isPythonMissingModule(cmd, opts?.language, opts?.output) && !isRepoLocalPythonModule(ex.root, cmd.cwd, mod)) {
+      return `Python module ${mod} is not installed on this machine`;
+    }
   }
   return undefined;
 }
@@ -477,9 +494,11 @@ export async function runContract(
   const blockedIds = new Set<string>();
   // Components whose own frozen install passed after the shared install was blocked.
   const rescued = new Set<string>();
+  const hasOwnInstall = new Set(online.filter((c) => c.kind === "install" && c.component !== "*" && !c.fallbackFor).map((c) => c.component));
   const gated = (cmd: ContractCommand) => {
     if (cmd.kind === "doctor" || cmd.fallbackFor) return false;
     if (failedInstalls.has(cmd.component) && !rescued.has(cmd.component)) return true;
+    if (hasOwnInstall.has(cmd.component)) return false;
     return failedInstalls.has("*") && !rescued.has(cmd.component) && !rescued.has("*");
   };
   // Outside a container the repo's commands run on this machine's toolchains. One older than the
@@ -560,9 +579,10 @@ export async function runContract(
     const rewroteDetail = `it changed ${changed.length} ${changed.length === 1 ? "file" : "files"} (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ", …" : ""}), ${REWROTE}`;
     // Read from the redacted output, so a cause quoted from it never carries a secret.
     let diagnosis: Diagnosis | null = ok ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redact(out.output, opts.registryValues), out.timedOut, cmd.kind, out.exitCode);
-    if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [])) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
+    const envOpts = { output: out.output, language: opts.profile?.components.find((c) => c.id === cmd.component)?.language };
+    if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts)) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
     const sudoRefused = !ok && ex.where !== "container" && out.output.includes(SUDO_SHIM_MARK);
-    const blocked = sudoRefused ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host` : ok ? undefined : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? []);
+    const blocked = sudoRefused ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host` : ok ? undefined : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts);
     if (!ok && cmd.kind === "install") {
       failedInstalls.add(cmd.component);
       if (blocked) {
@@ -733,7 +753,10 @@ export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor
         ? { ok: false, why: `the audit couldn't add ${unadded.map((t) => t.spec).join(", ")}` }
         : { ok: true, what: ex.imageSource === "repo" ? "the repo's declared image" : check?.status === "pass" ? `the toolchain check (\`${check.command}\`) passed` : "the audit's image, with no toolchain check" };
   const counts = r.cmd.kind === "test" && r.outcome ? countTests(audit.profile, r.cmd.component, r.outcome.output) : null;
-  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts };
+  const mod = missingModuleName(r.diagnosis);
+  const compLang = audit.profile?.components.find((c) => c.id === r.cmd.component)?.language;
+  const ownModule = Boolean(mod && isPythonMissingModule(r.cmd, compLang, r.outcome?.output) && isRepoLocalPythonModule(ex.root, r.cmd.cwd, mod));
+  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts, ...(ownModule ? { ownModule: true } : {}) };
 }
 
 // A credential only the failing output names has no place in the tree, so it sits at the repo root:
@@ -757,7 +780,9 @@ export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, re
   else if (r.networkOn) summary = r.status === "pass" ? `${summary}, with the network on, after failing with it cut` : `${summary}; it failed again with the network on`;
   else if (/once the audit added /.test(r.note)) summary += `, ${r.note.replace(/^(passed|ran) /, "")}`;
   const attribution = r.attribution ?? attribute(phaseAttributionInput(ex, r, groundContext(audit, ex, r)), ex.imageSource) ?? undefined;
-  const failedIn = r.status === "fail" && r.cmd.component === "*" && ATTRIBUTED.has(r.cmd.kind) && r.outcome && !r.blocked ? failingComponents(r.outcome.output, r.cmd.cwd, audit.profile?.components.filter((c) => c.assessed) ?? [], ex.root) : null;
+  const zeroPassed = r.cmd.kind === "test" && counts !== null && counts.passed === 0;
+  const pinnable = attribution?.verdict !== "environment" && attribution?.verdict !== "undetermined" && !zeroPassed;
+  const failedIn = r.status === "fail" && r.cmd.component === "*" && ATTRIBUTED.has(r.cmd.kind) && r.outcome && !r.blocked && pinnable ? failingComponents(r.outcome.output, r.cmd.cwd, audit.profile?.components.filter((c) => c.assessed) ?? [], ex.root) : null;
   if (failedIn) summary += `; every failure is in ${failedIn.join(", ")}`;
   return addEvidence(audit, {
     checkId: map.check,
@@ -832,21 +857,28 @@ export function confirmationEvidence(audit: Audit, ex: Executor, r: PhaseResult,
 const ATTRIBUTED = new Set<CommandKind>(["build", "lint", "typecheck", "test"]);
 
 // Files a failing run names as failing: a test runner's FAIL line (vitest, jest, node --test with
-// a file), pytest's FAILED, a TypeScript error, or an ESLint file header followed by an error.
+// a file), pytest's FAILED/ERROR, a TypeScript error, or an ESLint file header followed by an error.
 const FAILING_FILE = [
   /^\s*(?:FAIL|×|✗|❯)\s+(\S+?\.[cm]?[jt]sx?)\b/gm,
-  /^FAILED\s+(\S+?\.py)::/gm,
+  /^(?:FAILED|ERROR)\s+(?:collecting\s+)?(\S+?\.py)(?:::|\s|$)/gm,
   /^(\S+?\.(?:[cm]?tsx?|vue|svelte))[(:]\d+[,:]\d+\)?:?\s+(?:-\s+)?error\b/gm,
   /^(\/?\S+?\.[cm]?[jt]sx?)\n(?:\s+\d+:\d+\s+(?:warning|error)\b.*\n)*?\s+\d+:\d+\s+error\b/gm,
 ];
+// Any other FAIL/FAILED/ERROR-collecting line naming a path-like target means failures exist
+// outside the patterns above, so we refuse to pin failures to a subset of components.
+const UNRECOGNIZED_FAIL_LINE = /^\s*(?:FAIL|FAILED|ERROR\s+collecting)\s+([^\s:]+\/[^\s:]+|[^\s:]+\.\w+)(?:::|\s|$)/gm;
 
 // The components a repo-wide command's failures land in, by the paths of the files that failed.
 // Null when the output names none, or names one outside every assessed component: then the failure
 // can't be pinned and counts against every component, as before.
 export function failingComponents(output: string, cwd: string, components: { id: string; path: string }[], root = "/work"): string[] | null {
+  const clean = output.replace(/\x1b\[[0-9;]*m/g, "");
   const files = new Set<string>();
-  for (const re of FAILING_FILE) for (const m of output.matchAll(re)) files.add(m[1]);
+  for (const re of FAILING_FILE) for (const m of clean.matchAll(re)) files.add(m[1]);
   if (files.size === 0) return null;
+  for (const m of clean.matchAll(UNRECOGNIZED_FAIL_LINE)) {
+    if (!files.has(m[1])) return null;
+  }
   const owners = new Set<string>();
   const byDepth = components.filter((c) => c.path !== ".").sort((a, b) => b.path.length - a.path.length);
   for (const f of files) {
@@ -1741,6 +1773,22 @@ export function reapOrphans(runtimePref = "auto"): string[] {
   return [...(runtimePref === "none" ? [] : removeOrphanedContainers()), ...removeOrphanedTempDirs(), ...removeOrphanedTempDirs(cacheBase())];
 }
 
+// Keep doctor rows first so groundContext sees them; emit fallback and passing installs before
+// failing/blocked/not-run primary installs so a passing fallback or sibling install never masks
+// a failed/blocked primary install when clean.install reads the latest install row.
+export function orderPhaseResults(results: PhaseResult[]): PhaseResult[] {
+  const priority = (r: PhaseResult) => {
+    if (r.cmd.kind === "doctor") return 0;
+    if (r.cmd.kind !== "install") return 4;
+    if (r.cmd.fallbackFor) return 1;
+    return r.status === "pass" && !r.blocked ? 2 : 3;
+  };
+  return results
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => priority(a.r) - priority(b.r) || a.i - b.i)
+    .map((x) => x.r);
+}
+
 async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric, opts: ReplayOptions, exs: Executors, copyDir: string, before: Map<string, string>, components: Set<string>): Promise<void> {
   const profile = audit.profile!;
   const ex = exs.repo;
@@ -1761,7 +1809,12 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
     onResult: (r) => opts.log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${r.blocked ? "blocked" : r.status}${r.outcome ? ` in ${fmtDuration(r.outcome.durationMs)}` : ""}${r.blocked ? ` (${r.blocked})` : r.diagnosis ? ` (${r.diagnosis.detail})` : r.note ? ` (${r.note})` : ""}`),
   });
   recordNetwork(audit, exs);
-  for (const r of results) {
+  // Components whose own install ran and passed must not be contaminated by an unrelated failing
+  // or blocked repo-wide install (`component: "*"`): scope the repo-wide install failure to the
+  // components that actually depend on it.
+  const passedOwnInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status === "pass").map((r) => r.cmd.component));
+  const ownRanInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status !== "not_run").map((r) => r.cmd.component));
+  for (const r of orderPhaseResults(results)) {
     const rex = r.executor ?? ex;
     if (r.blocked && r.diagnosis?.cause === "missing_tool" && rex.where !== "container") {
       const tool = r.diagnosis.detail.replace(/ is not installed$/, "");
@@ -1773,7 +1826,12 @@ async function replayIn(audit: Audit, repo: string, tree: string, rubric: Rubric
       const failed = audit.environment.tools?.find((t) => !t.added && (t.spec.split(/[@=]/)[0] === tool || t.spec === tool || LANGUAGES.some((l) => l.replay?.specFor?.(tool) === t.spec)));
       if (failed) r.blocked += `: the audit couldn't add ${failed.spec} to it on this machine`;
     }
-    evidenceFromPhase(audit, rex, r, registryValues);
+    if (r.cmd.kind === "install" && r.cmd.component === "*" && r.status !== "pass" && !r.blocked && passedOwnInstalls.size > 0) {
+      const affected = [...components].filter((id) => !ownRanInstalls.has(id));
+      for (const comp of affected) evidenceFromPhase(audit, rex, { ...r, cmd: { ...r.cmd, component: comp } }, registryValues);
+    } else {
+      evidenceFromPhase(audit, rex, r, registryValues);
+    }
     credentialFromOutput(audit, r.diagnosis);
   }
   // After every run they follow, so the log reads offline, online, offline again.

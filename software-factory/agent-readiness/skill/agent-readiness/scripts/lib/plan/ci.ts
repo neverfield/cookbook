@@ -1,4 +1,5 @@
 import { join, normalize } from "node:path";
+import { isNonHermeticScript, workflowRank } from "../languages/ci-helpers.ts";
 import { exists, readText } from "../util.ts";
 
 // The commands a repo's CI runs, read from the run steps of its GitHub workflows line by line. The
@@ -191,17 +192,29 @@ export function testScriptOf(scripts: Record<string, string>, name: string, dele
   return reached.length === 1 ? reached[0] : null;
 }
 
-// The test script CI runs for a component in its folder, with the line that runs it. Steps that call
-// a script named test come first, then the workflows' order.
+// The test script CI runs for a component in its folder, with the line that runs it. Primary CI
+// workflows and hermetic/unit test scripts outrank secondary (e2e, integration, release) ones.
 export function ciTestScript(ci: CiCommand[], path: string, scripts: Record<string, string>, delegates: RegExp): { script: string; called: string; source: string } | null {
   const found = ci
-    .filter((c) => c.cwd === path)
-    .flatMap((c) => {
+    .filter((c) => c.cwd === path && !c.nonLinux)
+    .flatMap((c, index) => {
       const called = scriptCalled(c.command);
       const script = called && scripts[called] ? testScriptOf(scripts, called, delegates) : null;
-      return script ? [{ script, called: called!, source: `${c.file}:${c.line}` }] : [];
-    });
-  return found.find((f) => /^test(?:$|[:.-])/.test(f.script)) ?? found[0] ?? null;
+      if (!script) return [];
+      return [
+        {
+          script,
+          called: called!,
+          source: `${c.file}:${c.line}`,
+          rank: workflowRank(c.file),
+          nonHermetic: isNonHermeticScript(script) || isNonHermeticScript(called!),
+          testNamed: /^test(?:$|[:.-])/.test(script),
+          index,
+        },
+      ];
+    })
+    .sort((a, b) => a.rank - b.rank || Number(a.nonHermetic) - Number(b.nonHermetic) || Number(!a.testNamed) - Number(!b.testNamed) || a.index - b.index);
+  return found[0] ? { script: found[0].script, called: found[0].called, source: found[0].source } : null;
 }
 
 // The variables CI sets for the step that runs a component's test command: the step its source line

@@ -15,6 +15,16 @@ export function workflowRank(file: string): number {
   return 1;
 }
 
+const NON_HERMETIC_SCRIPT = /(?:^|[:._-])(e2e|integration|int|browser|playwright|cypress|wdio|selenium|docker|compose|smoke|system|acceptance|compat|canary|live|real|remote|bench|benchmark|perf|load|visual|storybook)(?:$|[:._-])/i;
+
+export function isNonHermeticScript(script: string): boolean {
+  return NON_HERMETIC_SCRIPT.test(script);
+}
+
+export function isSecondaryCiTestSource(source: string): boolean {
+  return workflowRank(source.replace(/:\d+$/, "")) >= 2;
+}
+
 const SHELL_CONTROL = /^(if|then|elif|else|fi|for|while|until|do|done|case|esac|export|set|unset|echo|printf|mkdir|rm|cp|mv|ln|chmod|chown|curl|wget|apt|apt-get|brew|sudo|true|false|exit|:)\b/;
 const LEADING_ENV = /^((?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)+)/;
 
@@ -25,7 +35,7 @@ export function splitLeadingEnv(cmd: string): { prefix: string; body: string } {
   return { prefix: m[1].trim(), body: trimmed.slice(m[1].length).trim() };
 }
 
-function hasUnbalancedOrSubshellSyntax(s: string): boolean {
+function hasUnsupportedShellSyntax(s: string): boolean {
   let quote: "'" | '"' | null = null;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i];
@@ -40,18 +50,21 @@ function hasUnbalancedOrSubshellSyntax(s: string): boolean {
       quote = ch;
     } else if (ch === "(" || ch === ")") {
       return true;
+    } else if (ch === "|" && s[i + 1] === "|") {
+      // Unquoted `||` (e.g. `pytest || true`) can hide a failing test exit code.
+      return true;
     }
   }
   return quote !== null;
 }
 
 // A CI step command that can run safely as-is in a clean container (no workflow expressions,
-// unexpanded shell variables, shell control flow or subshells).
+// unexpanded shell variables, shell control flow, subshells, or exit-code-hiding `||`).
 export function isRunnableCiCommand(cmd: string): boolean {
   const trimmed = cmd.trim();
   if (!trimmed) return false;
   if (trimmed.includes("${{") || /(?<!\\)\$(?:\{?[A-Za-z_]|\()/.test(trimmed) || trimmed.includes("`")) return false;
-  if (hasUnbalancedOrSubshellSyntax(trimmed)) return false;
+  if (hasUnsupportedShellSyntax(trimmed)) return false;
   const { body } = splitLeadingEnv(trimmed);
   if (!body || SHELL_CONTROL.test(body)) return false;
   return true;

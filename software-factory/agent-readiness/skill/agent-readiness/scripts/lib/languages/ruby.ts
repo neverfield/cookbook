@@ -224,12 +224,12 @@ export function rubyTestCounts(output: string): { passed: number; failed: number
     failed += f + e;
     total += n;
   }
-  for (const m of text.matchAll(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?/gm)) {
+  for (const m of text.matchAll(/^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?(?:, (\d+) errors? occurred outside of examples)?/gm)) {
     seen = true;
-    const [n, f, p] = [m[1], m[2], m[3] ?? "0"].map(Number);
-    passed += n - f - p;
-    failed += f;
-    total += n;
+    const [n, f, p, e] = [m[1], m[2], m[3] ?? "0", m[4] ?? "0"].map(Number);
+    passed += Math.max(0, n - f - p);
+    failed += f + e;
+    total += n + e;
   }
   return seen ? { passed, failed, total } : null;
 }
