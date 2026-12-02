@@ -4,7 +4,8 @@ import type { Site } from "../mutate.ts";
 import type { CiCommand } from "../plan/ci.ts";
 import type { Component } from "../types.ts";
 import { exists, listFiles, readText } from "../util.ts";
-import { ciForPath, ciMakeTest, isRunnableCiCommand, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
+import { ciForPath, ciMakeTest, isRunnableCiCommand, parseWorkflowJobs, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
+import type { WorkflowJobInfo } from "./ci-helpers.ts";
 import { inComponent, namedAfter } from "./coverage.ts";
 import type { ContractContext, DraftCommand, Ecosystem, LanguageDef } from "./language.ts";
 
@@ -38,6 +39,115 @@ const DEFAULT_RUBY = "3.4";
 
 const read = (tree: string, dir: string, name: string) => (exists(join(tree, dir, name)) ? readText(join(tree, dir, name)) : "");
 
+export const RUBY_ISOLATION_ROOT = "/tmp/readiness-ruby";
+
+export function rubyIsolationDirs(): string[] {
+  return [
+    RUBY_ISOLATION_ROOT,
+    `${RUBY_ISOLATION_ROOT}/gem-home`,
+    `${RUBY_ISOLATION_ROOT}/spec-cache`,
+    `${RUBY_ISOLATION_ROOT}/bundle-config`,
+    `${RUBY_ISOLATION_ROOT}/bundle-home`,
+    `${RUBY_ISOLATION_ROOT}/bundle-cache`,
+    `${RUBY_ISOLATION_ROOT}/bundle-user-config`,
+    `${RUBY_ISOLATION_ROOT}/bundle-plugin`,
+  ];
+}
+
+// Isolated Ruby/Bundler container environment: redirects GEM_HOME, GEM_PATH, and Bundler
+// config/cache away from /usr/local/bundle and $HOME/.gem into an empty per-container directory.
+// Leaving BUNDLE_PATH unset lets Ruby's own Gem.default_dir satisfy locked default/bundled gems
+// offline (identical to pristine CI at the exact same Ruby version), while `bundle exec` enforces
+// strict Gemfile.lock isolation and the post-test probe allowlists every resolved spec directory.
+export function rubyContainerEnv(): Record<string, string> {
+  return Object.fromEntries([
+    ["GEM_HOME", `${RUBY_ISOLATION_ROOT}/gem-home`],
+    ["GEM_PATH", `${RUBY_ISOLATION_ROOT}/gem-home`],
+    ["GEM_SPEC_CACHE", `${RUBY_ISOLATION_ROOT}/spec-cache`],
+    ["BUNDLE_APP_CONFIG", `${RUBY_ISOLATION_ROOT}/bundle-config`],
+    ["BUNDLE_USER_HOME", `${RUBY_ISOLATION_ROOT}/bundle-home`],
+    ["BUNDLE_USER_CACHE", `${RUBY_ISOLATION_ROOT}/bundle-cache`],
+    ["BUNDLE_USER_CONFIG", `${RUBY_ISOLATION_ROOT}/bundle-user-config`],
+    ["BUNDLE_USER_PLUGIN", `${RUBY_ISOLATION_ROOT}/bundle-plugin`],
+    ["BUNDLE_SILENCE_ROOT_WARNING", "1"],
+  ]);
+}
+
+export const RUBY_PROBE_COMMAND =
+  `printf 'OUTER_RUBYOPT=%s\\nOUTER_RUBYLIB=%s\\nOUTER_GEM_HOME=%s\\nOUTER_GEM_PATH=%s\\nOUTER_BUNDLE_PATH=%s\\n' "\${RUBYOPT:-}" "\${RUBYLIB:-}" "\${GEM_HOME:-}" "\${GEM_PATH:-}" "\${BUNDLE_PATH:-}" && ` +
+  `bundle exec ruby -rbundler -e 'puts "RUBY=#{RUBY_VERSION}"; puts "BUNDLER=#{Bundler::VERSION}"; puts "PLATFORM=#{RUBY_PLATFORM}"; puts "BUNDLE_PATH=#{Bundler.bundle_path}"; puts "DEFAULT_DIR=#{Gem.default_dir}"; puts "SPEC_DIRS=#{Bundler.load.specs.map(&:full_gem_path).uniq.join(",")}"'`;
+
+export interface RubyRuntimeProbe {
+  ruby: string | null;
+  bundler: string | null;
+  platform: string | null;
+  bundlePath: string | null;
+  defaultDir: string | null;
+  specDirs: string[];
+  outerRubyopt: string;
+  outerRubylib: string;
+  outerGemHome: string;
+  outerGemPath: string;
+  outerBundlePath: string;
+}
+
+export function parseRubyProbe(output: string | null | undefined): RubyRuntimeProbe | null {
+  if (!output) return null;
+  const fields = new Map<string, string>();
+  for (const line of output.split(/\r?\n/)) {
+    const idx = line.indexOf("=");
+    if (idx <= 0) continue;
+    const key = line.slice(0, idx).trim();
+    if (/^[A-Z_]+$/.test(key)) fields.set(key, line.slice(idx + 1).trim());
+  }
+  const ruby = fields.get("RUBY") || null;
+  const bundlerVer = fields.get("BUNDLER") || null;
+  if (!ruby && !bundlerVer) return null;
+  const specDirsRaw = fields.get("SPEC_DIRS") ?? "";
+  return {
+    ruby,
+    bundler: bundlerVer,
+    platform: fields.get("PLATFORM") || null,
+    bundlePath: fields.get("BUNDLE_PATH") || null,
+    defaultDir: fields.get("DEFAULT_DIR") || null,
+    specDirs: specDirsRaw ? specDirsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
+    outerRubyopt: fields.get("OUTER_RUBYOPT") ?? "",
+    outerRubylib: fields.get("OUTER_RUBYLIB") ?? "",
+    outerGemHome: fields.get("OUTER_GEM_HOME") ?? "",
+    outerGemPath: fields.get("OUTER_GEM_PATH") ?? "",
+    outerBundlePath: fields.get("OUTER_BUNDLE_PATH") ?? "",
+  };
+}
+
+export interface GemfileLockInfo {
+  bundledWith: string | null;
+  platforms: string[];
+  rubyVersion: string | null;
+}
+
+export function parseGemfileLock(text: string): GemfileLockInfo {
+  const bundledWith = text.match(/^BUNDLED WITH\r?\n[ \t]+(\d+\.\d+(?:\.\d+(?:\.[a-z0-9]+)?)?)/m)?.[1] ?? null;
+  const rubyVersion = text.match(/^RUBY VERSION\r?\n[ \t]+ruby (\d+\.\d+(?:\.\d+)?)/m)?.[1] ?? null;
+  const platforms: string[] = [];
+  const platBlock = text.match(/^PLATFORMS\r?\n((?:[ \t]+\S[^\r\n]*(?:\r?\n|$))+)/m)?.[1];
+  if (platBlock) {
+    for (const line of platBlock.split(/\r?\n/)) {
+      const p = line.trim();
+      if (p) platforms.push(p);
+    }
+  }
+  return { bundledWith, platforms, rubyVersion };
+}
+
+export function parseBundlerVersion(text: string | null | undefined): string | null {
+  if (!text) return null;
+  return (
+    text.match(/\bBundler\s+version\s+(\d+\.\d+(?:\.\d+(?:\.[a-z0-9]+)?)?)/i)?.[1] ??
+    text.match(/^(\d+\.\d+\.\d+(?:\.[a-z0-9]+)?)$/)?.[1] ??
+    null
+  );
+}
+
 export interface RubyVersion {
   major: number;
   minor: number;
@@ -69,80 +179,142 @@ function mriVersionToken(raw: string): string | null {
   return m ? m[1] : null;
 }
 
-function extractMatrixRubyVersions(lines: string[], jobStart: number, stepLine: number, key: string): string[] {
-  const out: string[] = [];
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const keyRe = new RegExp(`^(\\s*)${escaped}:\\s*(.*)$`);
-  for (let i = jobStart + 1; i < stepLine; i++) {
-    const m = lines[i].match(keyRe);
-    if (!m) continue;
-    const indent = m[1].length;
-    const rhs = m[2].trim();
-    if (rhs.startsWith("[")) {
-      const inside = rhs.replace(/^\[/, "").replace(/\].*$/, "");
-      for (const item of inside.split(",")) {
-        const ver = mriVersionToken(item.trim());
-        if (ver) out.push(ver);
-      }
-      continue;
+export interface CiRubyPinInfo {
+  versions: string[];
+  unresolvedVersions: string[];
+  bundlerPins: string[];
+}
+
+function readLocalActionRubyVersions(tree: string, uses: string): { versions: string[]; unresolved: string[]; bundlers: string[] } {
+  const versions: string[] = [];
+  const unresolved: string[] = [];
+  const bundlers: string[] = [];
+  if (!uses.startsWith("./")) return { versions, unresolved, bundlers };
+  const base = join(tree, uses.slice(2));
+  const actionFile = exists(join(base, "action.yml")) ? join(base, "action.yml") : exists(join(base, "action.yaml")) ? join(base, "action.yaml") : null;
+  if (!actionFile) return { versions, unresolved, bundlers };
+  const text = readText(actionFile);
+  for (const m of text.matchAll(/^\s*ruby-version:\s*(.+?)\s*$/gm)) {
+    const raw = unquoteYaml(m[1].replace(/\s+#.*$/, ""));
+    const ver = mriVersionToken(raw);
+    if (ver) versions.push(ver);
+    else if (raw) unresolved.push(raw);
+  }
+  for (const m of text.matchAll(/^\s*bundler:\s*(.+?)\s*$/gm)) {
+    const raw = unquoteYaml(m[1].replace(/\s+#.*$/, ""));
+    if (raw && raw.toLowerCase() !== "gemfile.lock" && raw.toLowerCase() !== "default") bundlers.push(raw);
+  }
+  return { versions, unresolved, bundlers };
+}
+
+function extractRubyPinsFromJobs(tree: string, jobs: WorkflowJobInfo[]): CiRubyPinInfo {
+  const versions: string[] = [];
+  const unresolvedVersions: string[] = [];
+  const bundlerPins: string[] = [];
+  const addVer = (v: string) => {
+    if (!versions.includes(v)) versions.push(v);
+  };
+  const addUnresolved = (v: string) => {
+    if (!unresolvedVersions.includes(v)) unresolvedVersions.push(v);
+  };
+  const addBundler = (v: string) => {
+    if (!bundlerPins.includes(v)) bundlerPins.push(v);
+  };
+  for (const job of jobs) {
+    if (job.containerImage) {
+      const cm = job.containerImage.match(/(?:^|\/)ruby:(\d+\.\d+(?:\.\d+)?)(?=-|$)/i);
+      if (cm) addVer(cm[1]);
     }
-    if (!rhs) {
-      for (let j = i + 1; j < stepLine; j++) {
-        const l = lines[j];
-        if (!l.trim() || l.trim().startsWith("#")) continue;
-        if (l.length - l.trimStart().length <= indent) break;
-        const item = l.match(/^\s*-\s*(.+)$/);
-        if (!item) continue;
-        const ver = mriVersionToken(item[1]);
-        if (ver) out.push(ver);
+    for (const step of job.steps) {
+      if (step.uses?.startsWith("./")) {
+        const local = readLocalActionRubyVersions(tree, step.uses);
+        for (const v of local.versions) addVer(v);
+        for (const u of local.unresolved) addUnresolved(u);
+        for (const b of local.bundlers) addBundler(b);
+      }
+      const rvRaw = step.with["ruby-version"];
+      if (rvRaw) {
+        const matrixRef = rvRaw.match(/\$\{\{\s*matrix\.([\w-]+)\s*\}\}/);
+        if (matrixRef) {
+          const vals = job.matrix[matrixRef[1]] ?? [];
+          let found = false;
+          for (const val of vals) {
+            const ver = mriVersionToken(val);
+            if (ver) {
+              addVer(ver);
+              found = true;
+            } else {
+              addUnresolved(val);
+            }
+          }
+          if (!found && vals.length === 0) addUnresolved(rvRaw);
+        } else {
+          const ver = mriVersionToken(rvRaw);
+          if (ver) addVer(ver);
+          else addUnresolved(rvRaw);
+        }
+      }
+      const rvf = step.with["ruby-version-file"];
+      if (rvf && !rvf.includes("$")) {
+        const rel = step.cwd && step.cwd !== "." && !exists(join(tree, rvf)) ? join(step.cwd, rvf) : rvf;
+        const content = exists(join(tree, rel)) ? readText(join(tree, rel)).trim() : "";
+        const ver = mriVersionToken(content);
+        if (ver) addVer(ver);
+        else if (content) addUnresolved(content);
+      }
+      const bundlerRaw = step.with["bundler"];
+      if (bundlerRaw) {
+        const clean = bundlerRaw.trim();
+        if (clean && clean.toLowerCase() !== "gemfile.lock" && clean.toLowerCase() !== "default") {
+          const matrixRef = clean.match(/\$\{\{\s*matrix\.([\w-]+)\s*\}\}/);
+          if (matrixRef) {
+            for (const val of job.matrix[matrixRef[1]] ?? []) addBundler(val);
+          } else {
+            addBundler(clean);
+          }
+        }
       }
     }
   }
-  return out;
+  return { versions, unresolvedVersions, bundlerPins };
 }
 
-// Concrete MRI Ruby versions declared by `ruby/setup-ruby` in primary Linux CI workflows.
+export function ciRubyPinInfo(tree: string, ciFiles?: string[], dir?: string): CiRubyPinInfo {
+  const jobs = parseWorkflowJobs(tree, ciFiles).filter((j) => workflowRank(j.file) <= 1 && !j.nonLinux);
+  if (dir && dir !== ".") {
+    const scoped = jobs.filter((j) =>
+      j.steps.some((s) => s.cwd === dir || s.run.some((r) => r.cwd === dir)),
+    );
+    if (scoped.length > 0) return extractRubyPinsFromJobs(tree, scoped);
+  }
+  return extractRubyPinsFromJobs(tree, jobs);
+}
+
+// Concrete MRI Ruby versions declared by `ruby/setup-ruby` or `container: ruby:...` in primary Linux CI workflows.
 export function ciRubyVersions(tree: string, ciFiles?: string[]): string[] {
-  const files = (
-    ciFiles
-      ? ciFiles.filter((f) => f.startsWith(".github/workflows/"))
-      : exists(join(tree, ".github", "workflows"))
-        ? listFiles(join(tree, ".github", "workflows")).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`)
-        : []
-  )
-    .filter((f) => workflowRank(f) <= 1)
-    .sort();
-  const out: string[] = [];
-  const add = (v: string) => {
-    if (!out.includes(v)) out.push(v);
-  };
-  for (const file of files) {
-    const full = join(tree, file);
-    if (!exists(full)) continue;
-    const lines = readText(full).split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const m = lines[i].match(/^\s*ruby-version:\s*(.+?)\s*$/);
-      if (!m) continue;
-      let job = i;
-      while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
-      let nonLinux = false;
-      for (let j = job + 1; j < i; j++) {
-        const ro = lines[j].match(/^ {4}runs-on:\s*(.+?)\s*$/);
-        if (!ro) continue;
-        const val = unquoteYaml(ro[1].replace(/\s+#.*$/, ""));
-        if (/\b(windows|macos)\b/i.test(val) && !/\b(ubuntu|linux)\b|\$\{\{/i.test(val)) nonLinux = true;
-        break;
-      }
-      if (nonLinux) continue;
-      const raw = m[1].replace(/\s+#.*$/, "").trim();
-      const matrixRef = raw.match(/\$\{\{\s*matrix\.([\w-]+)\s*\}\}/);
-      if (matrixRef) {
-        for (const v of extractMatrixRubyVersions(lines, job, i, matrixRef[1])) add(v);
-        continue;
-      }
-      const ver = mriVersionToken(raw);
-      if (ver) add(ver);
-    }
+  return ciRubyPinInfo(tree, ciFiles).versions;
+}
+
+function miseRubyVersion(tree: string, dir: string): { file: string; version: string } | null {
+  for (const name of [".mise.toml", "mise.toml"]) {
+    const text = read(tree, dir, name);
+    if (!text) continue;
+    const m = text.match(/^\s*ruby\s*=\s*["']([^"']+)["']/m);
+    if (m) return { file: dir === "." ? name : `${dir}/${name}`, version: m[1].trim() };
+  }
+  return null;
+}
+
+function gemspecRubyReqs(tree: string, dir: string): { file: string; reqs: string[] }[] {
+  const full = join(tree, dir);
+  if (!exists(full)) return [];
+  const out: { file: string; reqs: string[] }[] = [];
+  for (const f of readdirSync(full).filter((n) => n.endsWith(".gemspec")).sort()) {
+    const text = read(tree, dir, f);
+    const m = text.match(/required_ruby_version\s*=\s*([^\n#]+)/);
+    if (!m) continue;
+    const reqs = [...m[1].matchAll(/["']([^"']+)["']/g)].map((x) => x[1]).filter((s) => /\d+\.\d+/.test(s));
+    if (reqs.length) out.push({ file: dir === "." ? f : `${dir}/${f}`, reqs });
   }
   return out;
 }
@@ -155,6 +327,8 @@ function rubyPin(tree: string, dir: string): { file: string; version: string } |
     if (/^\d+\.\d+/.test(rv)) return { file: at(".ruby-version"), version: rv };
     const tv = read(tree, d, ".tool-versions").match(/^ruby\s+(\d+\.\d+\S*)/m)?.[1];
     if (tv) return { file: at(".tool-versions"), version: tv };
+    const mise = miseRubyVersion(tree, d);
+    if (mise && /^\d+\.\d+/.test(mise.version.replace(/^ruby-/, ""))) return { file: mise.file, version: mise.version.replace(/^ruby-/, "") };
     const gf = read(tree, d, "Gemfile").match(/^\s*ruby\s*\(?\s*["'][~>=<\s]*(\d+\.\d+[\d.]*)["']/m)?.[1];
     if (gf) return { file: at("Gemfile"), version: gf };
   }
@@ -168,15 +342,18 @@ function cmpRuby(a: RubyVersion, b: RubyVersion): number {
   return 0;
 }
 
-function satisfiesRubyConstraint(actual: RubyVersion, raw: string): boolean {
+function satisfiesRubyConstraint(actual: RubyVersion, raw: string, strictPatch = false): boolean {
   const m = raw.trim().match(/^(~>|>=|<=|!=|>|<|=)?\s*(\d+)\.(\d+)(?:\.(\d+))?/);
   if (!m) return true;
   const op = m[1] ?? "=";
   const req: RubyVersion = { major: Number(m[2]), minor: Number(m[3]), patch: m[4] !== undefined ? Number(m[4]) : null };
   switch (op) {
     case "=":
-      return actual.major === req.major && actual.minor === req.minor;
+      if (actual.major !== req.major || actual.minor !== req.minor) return false;
+      if (strictPatch && req.patch !== null && actual.patch !== null) return actual.patch === req.patch;
+      return true;
     case "!=":
+      if (req.patch !== null && actual.patch !== null) return actual.major !== req.major || actual.minor !== req.minor || actual.patch !== req.patch;
       return actual.major !== req.major || actual.minor !== req.minor;
     case ">=":
       return cmpRuby(actual, req) >= 0;
@@ -196,66 +373,474 @@ function satisfiesRubyConstraint(actual: RubyVersion, raw: string): boolean {
   }
 }
 
-// Checks whether the Ruby version actually running in the container drifted from what the repo or
-// its CI pins (.ruby-version, .tool-versions, Gemfile `ruby`, Gemfile.lock RUBY VERSION, or CI
-// ruby-version). Patch differences within the same major.minor are allowed.
-export function rubyVersionDrift(tree: string, dir: string, actualRuby: string | null | undefined, ciFiles?: string[]): string | null {
+export interface RubyVersionDriftOptions {
+  requirePin?: boolean;
+  strictPatch?: boolean;
+  lockfile?: string;
+}
+
+// Checks whether the Ruby version actually running in the container matches what the repo and its
+// CI pin (.ruby-version, .tool-versions, .mise.toml, Gemfile `ruby`, gemspec `required_ruby_version`,
+// Gemfile.lock RUBY VERSION, or CI `ruby-version` / `ruby-version-file` / `container: ruby:...`).
+// When CI pins minor-only (e.g. "4.0"), patch differences within that minor are allowed; when CI
+// or a standalone repo pins an exact patch (e.g. "3.4.2"), strictPatch requires an exact patch match.
+export function rubyVersionDrift(
+  tree: string,
+  dir: string,
+  actualRuby: string | null | undefined,
+  ciFiles?: string[],
+  opts: RubyVersionDriftOptions = {},
+): string | null {
+  const strictPatch = opts.strictPatch ?? true;
   const actual = parseRubyVersion(actualRuby);
-  if (!actual) return null;
+  if (!actual) return opts.requirePin ? "container Ruby version could not be verified against repo or CI pins" : null;
   const actualLabel = formatRubyVersion(actual);
+  const ciInfo = ciRubyPinInfo(tree, ciFiles, dir);
+  const ciVers = ciInfo.versions;
+  // A CI workflow that explicitly specifies a minor-only pin matching actual (e.g. matrix.ruby: ["4.0"])
+  // tests against the latest patch of that minor rather than a repo file's patch pin.
+  const ciAllowsMinorOnly = ciVers.some((v) => {
+    const cv = parseRubyVersion(v);
+    return cv !== null && cv.patch === null && actual.major === cv.major && actual.minor === cv.minor;
+  });
+  let sawPin = ciVers.length > 0;
+
   for (const d of [...new Set([dir, "."])]) {
     const at = (f: string) => (d === "." ? f : `${d}/${f}`);
     const rvRaw = read(tree, d, ".ruby-version").trim();
     if (rvRaw) {
+      sawPin = true;
       if (/^(jruby|truffleruby|mruby)/i.test(rvRaw)) {
         return `container ran MRI Ruby ${actualLabel}, but ${at(".ruby-version")} pins ${rvRaw}`;
       }
       const rv = parseRubyVersion(rvRaw.replace(/^ruby-/, ""));
-      if (rv && (actual.major !== rv.major || actual.minor !== rv.minor)) {
-        return `container ran Ruby ${actualLabel}, but ${at(".ruby-version")} pins Ruby ${rvRaw}`;
+      if (rv) {
+        if (actual.major !== rv.major || actual.minor !== rv.minor) {
+          return `container ran Ruby ${actualLabel}, but ${at(".ruby-version")} pins Ruby ${rvRaw}`;
+        }
+        if (strictPatch && !ciAllowsMinorOnly && rv.patch !== null && actual.patch !== null && actual.patch !== rv.patch) {
+          return `container ran Ruby ${actualLabel}, but ${at(".ruby-version")} pins exact Ruby ${rvRaw}`;
+        }
+        break;
       }
-      if (rv) break;
     }
     const tvRaw = read(tree, d, ".tool-versions").match(/^ruby\s+(\S+)/m)?.[1];
     if (tvRaw) {
+      sawPin = true;
       if (/^(jruby|truffleruby|mruby)/i.test(tvRaw)) {
         return `container ran MRI Ruby ${actualLabel}, but ${at(".tool-versions")} pins ${tvRaw}`;
       }
       const tv = parseRubyVersion(tvRaw.replace(/^ruby-/, ""));
-      if (tv && (actual.major !== tv.major || actual.minor !== tv.minor)) {
-        return `container ran Ruby ${actualLabel}, but ${at(".tool-versions")} pins Ruby ${tvRaw}`;
+      if (tv) {
+        if (actual.major !== tv.major || actual.minor !== tv.minor) {
+          return `container ran Ruby ${actualLabel}, but ${at(".tool-versions")} pins Ruby ${tvRaw}`;
+        }
+        if (strictPatch && !ciAllowsMinorOnly && tv.patch !== null && actual.patch !== null && actual.patch !== tv.patch) {
+          return `container ran Ruby ${actualLabel}, but ${at(".tool-versions")} pins exact Ruby ${tvRaw}`;
+        }
+        break;
       }
-      if (tv) break;
+    }
+    const mise = miseRubyVersion(tree, d);
+    if (mise) {
+      sawPin = true;
+      if (/^(jruby|truffleruby|mruby)/i.test(mise.version)) {
+        return `container ran MRI Ruby ${actualLabel}, but ${mise.file} pins ${mise.version}`;
+      }
+      const mv = parseRubyVersion(mise.version.replace(/^ruby-/, ""));
+      if (mv) {
+        if (actual.major !== mv.major || actual.minor !== mv.minor) {
+          return `container ran Ruby ${actualLabel}, but ${mise.file} pins Ruby ${mise.version}`;
+        }
+        if (strictPatch && !ciAllowsMinorOnly && mv.patch !== null && actual.patch !== null && actual.patch !== mv.patch) {
+          return `container ran Ruby ${actualLabel}, but ${mise.file} pins exact Ruby ${mise.version}`;
+        }
+        break;
+      }
     }
     const gfLine = read(tree, d, "Gemfile").match(/^\s*ruby\s*(?:\(\s*)?(["'][^"']+["'](?:\s*,\s*["'][^"']+["'])*)/m)?.[1];
     if (gfLine) {
       const reqs = [...gfLine.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]).filter((s) => /\d+\.\d+/.test(s));
+      if (reqs.length) sawPin = true;
       for (const req of reqs) {
-        if (!satisfiesRubyConstraint(actual, req)) {
+        if (!satisfiesRubyConstraint(actual, req, strictPatch && !ciAllowsMinorOnly)) {
           return `container ran Ruby ${actualLabel}, which does not satisfy ${at("Gemfile")}'s \`ruby "${req}"\``;
         }
       }
       if (reqs.length) break;
     }
-  }
-  const lockRaw = read(tree, dir, "Gemfile.lock").match(/^RUBY VERSION\s+ruby (\d+\.\d+(?:\.\d+)?)/m)?.[1];
-  if (lockRaw) {
-    const lv = parseRubyVersion(lockRaw);
-    if (lv && (actual.major !== lv.major || actual.minor !== lv.minor)) {
-      const lockFile = dir === "." ? "Gemfile.lock" : `${dir}/Gemfile.lock`;
-      return `container ran Ruby ${actualLabel}, but ${lockFile} was bundled with Ruby ${lockRaw}`;
+    for (const gs of gemspecRubyReqs(tree, d)) {
+      for (const req of gs.reqs) {
+        if (!satisfiesRubyConstraint(actual, req, false)) {
+          return `container ran Ruby ${actualLabel}, which does not satisfy ${gs.file}'s \`required_ruby_version\` (${req})`;
+        }
+      }
     }
   }
-  const ciVers = ciRubyVersions(tree, ciFiles);
+  const lockName = opts.lockfile ?? "Gemfile.lock";
+  const lockRaw = parseGemfileLock(read(tree, dir, lockName)).rubyVersion;
+  if (lockRaw) {
+    sawPin = true;
+    const lv = parseRubyVersion(lockRaw);
+    if (lv) {
+      const lockFile = dir === "." ? lockName : `${dir}/${lockName}`;
+      if (actual.major !== lv.major || actual.minor !== lv.minor) {
+        return `container ran Ruby ${actualLabel}, but ${lockFile} was bundled with Ruby ${lockRaw}`;
+      }
+      if (strictPatch && !ciAllowsMinorOnly && lv.patch !== null && actual.patch !== null && actual.patch !== lv.patch) {
+        return `container ran Ruby ${actualLabel}, but ${lockFile} was bundled with exact Ruby ${lockRaw}`;
+      }
+    }
+  }
   if (ciVers.length > 0) {
     const matchesAny = ciVers.some((v) => {
       const cv = parseRubyVersion(v);
-      return cv !== null && actual.major === cv.major && actual.minor === cv.minor;
+      if (!cv) return false;
+      if (actual.major !== cv.major || actual.minor !== cv.minor) return false;
+      if (strictPatch && cv.patch !== null && actual.patch !== null) return actual.patch === cv.patch;
+      return true;
     });
     if (!matchesAny) {
       return `container ran Ruby ${actualLabel}, but CI tests on Ruby ${ciVers.join(", ")}`;
     }
+  } else if (ciInfo.unresolvedVersions.length > 0) {
+    return `CI declares a non-MRI or dynamic Ruby version (${ciInfo.unresolvedVersions.join(", ")}) that container Ruby ${actualLabel} cannot verify`;
   }
+  if (opts.requirePin && !sawPin) {
+    return `no Ruby version pin exists in the repo or CI workflows, so container Ruby ${actualLabel} is not provably equivalent to CI`;
+  }
+  return null;
+}
+
+function normalizeRubyPlatform(platform: string): string {
+  const lower = platform.toLowerCase();
+  if (/^(?:aarch64|arm64)-linux/.test(lower)) return "aarch64-linux";
+  if (/^(?:x86_64|amd64)-linux/.test(lower)) return "x86_64-linux";
+  return lower;
+}
+
+export function rubyPlatformCompatible(platforms: string[], containerPlatform?: string | null): string | null {
+  if (platforms.length === 0) {
+    return "Gemfile.lock declares no PLATFORMS, so cross-platform gem resolution cannot be verified";
+  }
+  const hasRuby = platforms.some((p) => p === "ruby");
+  const hasLinuxX64 = platforms.some((p) => /^x86_64-linux(?:$|-)/.test(p));
+  if (!hasRuby && !hasLinuxX64) {
+    return `Gemfile.lock PLATFORMS (${platforms.join(", ")}) does not include x86_64-linux or ruby, so container resolution may not match Linux CI`;
+  }
+  if (containerPlatform) {
+    const norm = normalizeRubyPlatform(containerPlatform);
+    const matchesContainer = hasRuby || platforms.some((p) => normalizeRubyPlatform(p) === norm || p.startsWith(`${norm}-`));
+    if (!matchesContainer) {
+      return `container platform (${norm}) is not listed in Gemfile.lock PLATFORMS (${platforms.join(", ")}), so gem resolution may differ from CI`;
+    }
+  }
+  return null;
+}
+
+function dirHasEntries(path: string): boolean {
+  if (!exists(path)) return false;
+  try {
+    return readdirSync(path).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function rubyStaticHygieneGap(tree: string, dir: string): string | null {
+  for (const d of [...new Set([dir, "."])]) {
+    const at = (f: string) => (d === "." ? f : `${d}/${f}`);
+    if (dirHasEntries(join(tree, d, "vendor", "bundle"))) {
+      return `committed ${at("vendor/bundle")} exists in the checkout, so container gem state may differ from a clean CI install`;
+    }
+    if (dirHasEntries(join(tree, d, "vendor", "cache"))) {
+      return `committed ${at("vendor/cache")} exists in the checkout, so container gem installation may use cached gems rather than a clean CI resolution`;
+    }
+    if (exists(join(tree, d, ".bundle", "config"))) {
+      return `committed ${at(".bundle/config")} exists in the checkout; container isolation overrides Bundler app config so behavior may diverge from CI`;
+    }
+  }
+  return null;
+}
+
+const SERVICE_ACTION = /\b(postgres|postgresql|mysql|mariadb|redis|mongo|mongodb|memcached|elasticsearch|opensearch|rabbitmq|kafka|clickhouse|localstack|minio|docker\/setup-)\b/i;
+const UNMODELED_SETUP_RUN =
+  /\b(?:docker[\s-]+compose\b|service\s+\S+\s+start\b|systemctl\s+start\b|pg_ctl\b|redis-server\b|mysqld\b|mongod\b|memcached\b|(?:rails|rake)\s+db:(?:prepare|create|migrate|schema:load|structure:load|seed|reset|setup|test:prepare)\b|rake\s+(?:compile|build|test_app|dummy)\b|(?:^|\/)bin\/setup\b|apt(?:-get)?\s+install\b|apk\s+add\b|(?:yum|dnf)\s+install\b|psql\b|createdb\b|mysql\s|sqlite3\s|cmake\b|cargo\s+build\b|(?:yarn|npm|pnpm)\s+(?:run\s+)?build\b|bundle\s+config\s+(?:set\s+)?(?:--(?:local|global)\s+)?(?:without|with|path|gemfile|frozen|deployment|local)\b|bundle\s+install\b[^\n]*(?:--without|--with|--gemfile|--local|--path))|(?:^|\s)(?:cp|mv|ln\s+-s)\s+\S+\s+\S*config\//i;
+const IGNORED_CI_ENV = /^(?:CI|GITHUB_|ACTIONS_|RUNNER_|FORCE_COLOR|NO_COLOR|CLICOLOR|TERM|HOME|PATH)$/;
+const UNSUPPORTED_CI_CONFIGS = [
+  ".circleci/config.yml",
+  ".gitlab-ci.yml",
+  ".travis.yml",
+  ".buildkite/pipeline.yml",
+  ".buildkite/pipeline.yaml",
+  "Jenkinsfile",
+  "azure-pipelines.yml",
+];
+
+function jobMatchesRubyComponent(
+  job: WorkflowJobInfo,
+  dir: string,
+  testRuns: { command: string; source: string; tier?: string }[],
+): boolean {
+  for (const t of testRuns) {
+    if (t.tier !== "ci") continue;
+    const m = t.source.match(/^(.+):(\d+)$/);
+    if (!m) continue;
+    const line = Number(m[2]);
+    if (m[1] === job.file && line >= job.startLine && line <= job.endLine) return true;
+  }
+  return job.steps.some((s) =>
+    s.run.some((r) => r.cwd === dir && (isRubyTestCommand(r.text) || /\bbundle\s+(?:install|exec)\b/.test(r.text))),
+  );
+}
+
+function isTrivialMatrixGemfile(name: string, raw: string, job: WorkflowJobInfo, activeGemfile: string): boolean {
+  if (name !== "BUNDLE_GEMFILE") return false;
+  const m = raw.match(/^\$\{\{\s*matrix\.([\w-]+)\s*\}\}$/);
+  if (!m) return false;
+  const vals = job.matrix[m[1]] ?? [];
+  if (vals.length !== 1) return false;
+  const want = activeGemfile || "Gemfile";
+  return vals[0] === want;
+}
+
+export function ciRubyDivergence(
+  tree: string,
+  dir: string,
+  testRuns: { command: string; source: string; tier?: string; env?: Record<string, string> }[],
+  ciFiles?: string[],
+  activeGemfile = "",
+  actualBundler?: string | null,
+): string | null {
+  const jobs = parseWorkflowJobs(tree, ciFiles).filter((j) => workflowRank(j.file) <= 1 && !j.nonLinux);
+  if (jobs.length === 0) {
+    const otherCi = UNSUPPORTED_CI_CONFIGS.find((f) => exists(join(tree, f)));
+    if (otherCi) {
+      return `repo uses ${otherCi}, whose Ruby version, services, and setup steps the container cannot verify for CI equivalence`;
+    }
+    return null;
+  }
+  const matching = jobs.filter((j) => jobMatchesRubyComponent(j, dir, testRuns));
+  if (matching.length === 0) {
+    if (testRuns.every((t) => t.tier !== "ci")) {
+      const anyRubyCi = jobs.some((j) =>
+        j.steps.some(
+          (s) =>
+            (s.uses && /ruby\/setup-ruby/i.test(s.uses)) ||
+            s.run.some((r) => r.cwd === dir && /\b(bundle|rake|rspec|rails\s+test|minitest)\b/.test(r.text)),
+        ),
+      );
+      if (anyRubyCi) {
+        return `primary Linux CI runs Ruby steps for ${dir === "." ? "the repo" : dir}, but the container ran a convention fallback command instead of CI's test command`;
+      }
+    }
+    return null;
+  }
+
+  for (const job of matching) {
+    if (job.services.length > 0) {
+      return `CI job \`${job.job}\` (${job.file}:${job.startLine}) declares services (${job.services.join(", ")}) that the container does not run`;
+    }
+    if (job.containerImage && !/^(?:docker\.io\/)?(?:library\/)?ruby:/i.test(job.containerImage)) {
+      return `CI job \`${job.job}\` (${job.file}:${job.startLine}) runs in custom container image \`${job.containerImage}\`, which may differ from the audit's Ruby image`;
+    }
+    const jobPins = extractRubyPinsFromJobs(tree, [job]);
+    for (const bp of jobPins.bundlerPins) {
+      if (!actualBundler || bp !== actualBundler) {
+        return `CI job \`${job.job}\` (${job.file}:${job.startLine}) pins Bundler \`${bp}\` via setup-ruby, which does not match container Bundler ${actualBundler ?? "unknown"}`;
+      }
+    }
+    for (const [k, v] of Object.entries(job.env)) {
+      if (
+        /^BUNDLE_(?:WITHOUT|WITH|PATH|LOCAL__|CONFIG|MIRROR__)/.test(k) ||
+        /^GEM_(?:HOME|PATH|SPEC_CACHE)$/.test(k)
+      ) {
+        return `CI job \`${job.job}\` sets \`${k}=${v}\` (${job.file}:${job.startLine}), which changes Bundler/gem resolution compared to the container install`;
+      }
+    }
+    for (const dyn of job.dynamicEnv) {
+      if (isTrivialMatrixGemfile(dyn.name, dyn.raw, job, activeGemfile)) continue;
+      return `CI sets dynamic environment variable \`${dyn.name}\` (${job.file}:${dyn.line}) that the container cannot reproduce`;
+    }
+
+    // Find the latest test step in this job to inspect prior setup steps and step-level env/command fidelity.
+    let lastTestStepIdx = -1;
+    for (let si = 0; si < job.steps.length; si++) {
+      const step = job.steps[si];
+      const matchesTest = testRuns.some((t) => {
+        if (t.tier !== "ci") return false;
+        const m = t.source.match(/^(.+):(\d+)$/);
+        if (!m || m[1] !== job.file) return false;
+        const line = Number(m[2]);
+        return line >= step.line && line <= step.endLine;
+      });
+      if (matchesTest) {
+        lastTestStepIdx = si;
+        for (const dyn of step.dynamicEnv) {
+          if (isTrivialMatrixGemfile(dyn.name, dyn.raw, job, activeGemfile)) continue;
+          return `CI test step sets dynamic environment variable \`${dyn.name}\` (${job.file}:${dyn.line}) that the container cannot reproduce`;
+        }
+      }
+    }
+
+    // Check unmodeled prior setup steps before the test step.
+    const setupBound = lastTestStepIdx === -1 ? job.steps.length : lastTestStepIdx;
+    for (let si = 0; si < setupBound; si++) {
+      const step = job.steps[si];
+      if (step.uses && SERVICE_ACTION.test(step.uses)) {
+        return `CI job \`${job.job}\` runs service action \`${step.uses}\` (${job.file}:${step.line}) that the container does not reproduce`;
+      }
+      for (const r of step.run) {
+        if (r.cwd !== dir && r.cwd !== ".") continue;
+        if (UNMODELED_SETUP_RUN.test(r.text)) {
+          return `CI job \`${job.job}\` runs setup step \`${r.text}\` (${job.file}:${r.line}) before tests, which the container did not reproduce`;
+        }
+      }
+    }
+
+    // Check literal CI env vars and bare-command `bundle exec` rewriting on executed CI test runs.
+    for (const t of testRuns) {
+      if (t.tier !== "ci") continue;
+      const m = t.source.match(/^(.+):(\d+)$/);
+      if (!m || m[1] !== job.file) continue;
+      const line = Number(m[2]);
+      if (line < job.startLine || line > job.endLine) continue;
+      const step = job.steps.find((s) => line >= s.line && line <= s.endLine);
+      const expectedEnv = { ...job.env, ...(step?.env ?? {}) };
+      for (const [k, v] of Object.entries(expectedEnv)) {
+        if (IGNORED_CI_ENV.test(k)) continue;
+        if ((t.env?.[k] ?? undefined) !== v) {
+          return `CI sets \`${k}\` for \`${t.command}\` (${job.file}:${line}), which was not passed identically to the container test run`;
+        }
+      }
+      const origRun = step?.run.find((r) => r.line === line && r.cwd === dir) ?? step?.run.find((r) => r.line === line);
+      if (origRun) {
+        const origBody = splitLeadingEnv(origRun.text).body;
+        const execBody = splitLeadingEnv(t.command).body;
+        if (!/^bundle\s+exec\s+/.test(origBody) && /^bundle\s+exec\s+/.test(execBody)) {
+          return `CI runs bare \`${origRun.text}\` (${job.file}:${line}), but the container wrapped it with \`bundle exec\`, so resolution may differ from a clean CI run`;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function isFrozenRubyInstall(command: string | undefined, env?: Record<string, string>): boolean {
+  if (!command) return false;
+  if (/(?:^|\s)(?:BUNDLE_FROZEN|BUNDLE_DEPLOYMENT)=(?:true|1)(?:\s|$)/i.test(command)) return true;
+  if (/(?:^|\s)--(?:frozen|deployment)(?:\s|$)/.test(command)) return true;
+  const frozenEnv = env?.["BUNDLE_FROZEN"] ?? env?.["BUNDLE_DEPLOYMENT"] ?? "";
+  return /^(?:true|1)$/i.test(frozenEnv);
+}
+
+export interface RubyEquivalenceInput {
+  tree: string;
+  dir: string;
+  ciFiles?: string[];
+  actualRuby: string | null | undefined;
+  doctorOutput?: string | null;
+  probe?: RubyRuntimeProbe | null;
+  inheritEnv?: boolean;
+  installRun?: { command: string; env?: Record<string, string>; passed: boolean } | null;
+  testRuns: { command: string; source: string; tier?: string; env?: Record<string, string> }[];
+}
+
+// Structural equivalence rule for container-mode Ruby components: a Ruby component may only seal
+// a proven Level 1/2 in container mode when lockfile, Ruby version, Bundler version, gem isolation,
+// and CI job setup are all provably equivalent to a clean CI run; otherwise seal undetermined.
+export function rubyContainerEquivalenceGap(input: RubyEquivalenceInput): string | null {
+  const { tree, dir, ciFiles, probe, inheritEnv, installRun, testRuns } = input;
+  const primaryTest = testRuns[0];
+  const activeGemfile = primaryTest ? bundleGemfileOfCommand(primaryTest.command, primaryTest.env) : "";
+  const lockRel = rubyLockfileFor(tree, dir, activeGemfile || undefined);
+
+  // 1. Exact Ruby version pin matching CI / repo (unpinned or mismatched -> undetermined).
+  const actualRuby = probe?.ruby ?? input.actualRuby;
+  const drift = rubyVersionDrift(tree, dir, actualRuby, ciFiles, {
+    requirePin: true,
+    strictPatch: true,
+    lockfile: lockRel ?? undefined,
+  });
+  if (drift) return drift;
+
+  // 2. Frozen lockfile install against a committed Gemfile.lock (no unlocked/floating resolution).
+  const expectedLock = activeGemfile ? `${activeGemfile}.lock` : "Gemfile.lock";
+  if (!lockRel) {
+    return `no committed ${expectedLock} exists in ${dir === "." ? "the repo" : dir}, so container gem resolution is unlocked and not provably equivalent to CI`;
+  }
+  if (!installRun?.passed || !isFrozenRubyInstall(installRun.command, installRun.env)) {
+    return "the Ruby install did not run in frozen mode (`BUNDLE_FROZEN=true` / `--frozen`) against the committed lockfile, so resolved gems may differ from CI";
+  }
+
+  // 3. Lockfile PLATFORMS compatibility (e.g. Mac arm64 Docker vs Linux x86_64 CI).
+  const lock = parseGemfileLock(read(tree, dir, lockRel));
+  const platGap = rubyPlatformCompatible(lock.platforms, probe?.platform);
+  if (platGap) return platGap;
+
+  // 4. Exact Bundler version pin matching Gemfile.lock's BUNDLED WITH.
+  const actualBundler = probe?.bundler ?? parseBundlerVersion(input.doctorOutput);
+  if (!lock.bundledWith) {
+    return `${dir === "." ? lockRel : `${dir}/${lockRel}`} has no \`BUNDLED WITH\` version, so Bundler version equivalence to CI cannot be verified`;
+  }
+  if (!actualBundler) {
+    return `container Bundler version could not be verified against ${lockRel}'s \`BUNDLED WITH ${lock.bundledWith}\``;
+  }
+  if (actualBundler !== lock.bundledWith) {
+    return `container ran Bundler ${actualBundler}, but ${lockRel} specifies \`BUNDLED WITH ${lock.bundledWith}\``;
+  }
+
+  // 5. Clean gem state with no preexisting/shared/cached gem leakage.
+  if (inheritEnv) {
+    return "container ran with host environment inheritance enabled, which can leak host Ruby/Bundler state not present in CI";
+  }
+  const hygieneGap = rubyStaticHygieneGap(tree, dir);
+  if (hygieneGap) return hygieneGap;
+  if (probe) {
+    if (!probe.bundlePath || !probe.bundlePath.startsWith(`${RUBY_ISOLATION_ROOT}/`)) {
+      return `Bundler bundle path (${probe.bundlePath ?? "unset"}) was not isolated under ${RUBY_ISOLATION_ROOT}`;
+    }
+    if (!probe.outerGemHome || !probe.outerGemHome.startsWith(`${RUBY_ISOLATION_ROOT}/`)) {
+      return `container GEM_HOME (${probe.outerGemHome || "unset"}) was not isolated under ${RUBY_ISOLATION_ROOT}`;
+    }
+    if (probe.outerGemPath) {
+      const badGemPath = probe.outerGemPath
+        .split(":")
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .find((p) => !p.startsWith(`${RUBY_ISOLATION_ROOT}/`));
+      if (badGemPath) {
+        return `container GEM_PATH includes non-isolated directory (${badGemPath}), which can leak preexisting or shared gems`;
+      }
+    }
+    if (probe.outerBundlePath && !probe.outerBundlePath.startsWith(`${RUBY_ISOLATION_ROOT}/`)) {
+      return `container BUNDLE_PATH (${probe.outerBundlePath}) was not isolated under ${RUBY_ISOLATION_ROOT}`;
+    }
+    const isAllowedSpecDir = (d: string): boolean => {
+      if (/(?:^|\/)vendor\/(?:bundle|cache)(?:\/|$)/.test(d)) return false;
+      if (d === RUBY_ISOLATION_ROOT || d.startsWith(`${RUBY_ISOLATION_ROOT}/`)) return true;
+      if (probe.defaultDir && (d === probe.defaultDir || d.startsWith(`${probe.defaultDir}/`))) return true;
+      if (d === "/work" || d.startsWith("/work/")) return true;
+      return false;
+    };
+    const leakedSpec = probe.specDirs.find((d) => !isAllowedSpecDir(d));
+    if (leakedSpec) {
+      return `Bundler resolved gems from non-isolated path (${leakedSpec}), which may not exist in a clean CI run`;
+    }
+    const declaredRubyopt = testRuns.some((t) => Boolean(t.env?.["RUBYOPT"]));
+    if (probe.outerRubyopt && !declaredRubyopt) {
+      return `unexpected RUBYOPT (${probe.outerRubyopt}) leaked into the container environment`;
+    }
+    const declaredRubylib = testRuns.some((t) => Boolean(t.env?.["RUBYLIB"]));
+    if (probe.outerRubylib && !declaredRubylib) {
+      return `unexpected RUBYLIB (${probe.outerRubylib}) leaked into the container environment`;
+    }
+  }
+
+  // 6. No unmodeled CI services, custom containers, setup steps, dynamic/missing env, or rewritten bare commands.
+  const ciGap = ciRubyDivergence(tree, dir, testRuns, ciFiles, activeGemfile, actualBundler);
+  if (ciGap) return ciGap;
+
   return null;
 }
 
@@ -280,7 +865,7 @@ export function rubyImage(tree: string, dir: string): string {
 export function bundleGemfileOfCommand(command: string, env?: Record<string, string>): string {
   const inline = command.match(/(?:^|\s)BUNDLE_GEMFILE=(?:'([^']*)'|"([^"]*)"|(\S+))/);
   if (inline) return inline[1] ?? inline[2] ?? inline[3] ?? "";
-  return env?.BUNDLE_GEMFILE ?? "";
+  return env?.["BUNDLE_GEMFILE"] ?? "";
 }
 
 export function rubyLockfileFor(tree: string, dir: string, bundleGemfile?: string): string | null {

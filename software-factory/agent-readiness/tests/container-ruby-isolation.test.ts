@@ -390,7 +390,16 @@ describe("Container-mode Ruby isolation, drift, and count invariants (unit)", ()
       assert.equal(rubyVersionDrift(ciMatrix, ".", "ruby 3.4.12"), null);
 
       assert.match(rubyVersionDrift(jrubyPin, ".", "ruby 3.4.1") ?? "", /pins jruby-9\.4\.5\.0/);
-      assert.equal(rubyVersionDrift(patchDiff, ".", "ruby 4.0.10"), null, "same major.minor patch diff must be allowed");
+      assert.match(
+        rubyVersionDrift(patchDiff, ".", "ruby 4.0.10") ?? "",
+        /pins exact Ruby 4\.0\.3/,
+        "exact patch pin without minor-only CI must catch patch drift in container mode",
+      );
+      assert.equal(
+        rubyVersionDrift(patchDiff, ".", "ruby 4.0.10", undefined, { strictPatch: false }),
+        null,
+        "non-strict patch check allows same major.minor",
+      );
     } finally {
       for (const d of [oldPin, upperBound, lockPin, ciPin, ciMatrix, jrubyPin, patchDiff]) {
         rmSync(d, { recursive: true, force: true });
