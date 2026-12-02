@@ -309,12 +309,13 @@ export function phpTestCounts(output: string): { passed: number; failed: number;
     passed += Number(m[1]);
     total += Number(m[1]);
   }
-  for (const m of text.matchAll(/^Tests: (\d+), Assertions: \d+([^\n]*)/gm)) {
+  for (const m of text.matchAll(/^Tests: (\d+)(?:, Assertions: \d+)?([^\n]*)/gm)) {
+    if (!/Assertions:|Failures:|Errors:|Skipped:|Incomplete:/.test(m[0])) continue;
     seen = true;
     const n = (k: string) => Number(m[2].match(new RegExp(`${k}: (\\d+)`))?.[1] ?? 0);
     const bad = n("Failures") + n("Errors");
     const skipped = n("Skipped") + n("Incomplete");
-    passed += Number(m[1]) - bad - skipped;
+    passed += Math.max(0, Number(m[1]) - bad - skipped);
     failed += bad;
     total += Number(m[1]);
   }
@@ -325,6 +326,7 @@ export function phpTestCounts(output: string): { passed: number; failed: number;
     failed += n("failed");
     total += n("passed") + n("failed") + n("skipped") + n("incomplete") + n("todos?") + n("risky");
   }
+  if (!seen && /^No tests executed!\s*$/m.test(text)) return { passed: 0, failed: 0, total: 0 };
   return seen ? { passed, failed, total } : null;
 }
 

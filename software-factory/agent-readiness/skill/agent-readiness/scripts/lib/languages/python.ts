@@ -444,12 +444,20 @@ function pythonCommands(tree: string, c: Component, ctx: ContractContext): Contr
 // pytest and unittest.
 function pythonTestCounts(text: string): { passed: number; failed: number; total: number } | null {
   const num = (re: RegExp) => lastNumber(text, re);
-  const pytest = [...text.matchAll(/(?:(\d+) failed, )?(\d+) passed(?:, \d+ \w+)* in [\d.]+s/g)].pop();
-  if (pytest) return { passed: Number(pytest[2]), failed: Number(pytest[1] ?? 0), total: Number(pytest[2]) + Number(pytest[1] ?? 0) };
+  const pytest = [...text.matchAll(/((?:\d+\s+(?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)(?:,\s*)?)+)\s+in\s+[\d.]+s\b/g)].pop();
+  if (pytest) {
+    const part = (re: RegExp) => Number(pytest[1].match(re)?.[1] ?? 0);
+    const passed = part(/(\d+)\s+passed\b/);
+    const failed = part(/(\d+)\s+failed\b/) + part(/(\d+)\s+errors?\b/);
+    const skipped = part(/(\d+)\s+skipped\b/);
+    if (passed + failed + skipped > 0) return { passed, failed, total: passed + failed };
+  }
+  if (/\bno tests ran in [\d.]+s\b/i.test(text)) return { passed: 0, failed: 0, total: 0 };
   const ran = num(/^Ran (\d+) tests? in /m);
   if (ran !== null) {
     const failed = (num(/FAILED \((?:failures=(\d+))/m) ?? 0) + (num(/FAILED \([^)]*errors=(\d+)/m) ?? 0);
-    return { passed: ran - failed, failed, total: ran };
+    const skipped = num(/(?:OK|FAILED) \([^)]*skipped=(\d+)/m) ?? 0;
+    return { passed: Math.max(0, ran - failed - skipped), failed, total: ran };
   }
   return null;
 }

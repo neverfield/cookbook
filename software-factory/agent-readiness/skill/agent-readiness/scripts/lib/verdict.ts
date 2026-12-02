@@ -50,7 +50,19 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
   const blocked = blockedBy(ev);
   if (blocked) return { verdict: "blocked", reason: ev.where === "container" ? `${blocked}, a limit of the audit's environment rather than a repo defect` : `${blocked}, an environment limit rather than a repo defect; Level 1 needs a clean container` };
   if (ev.result === "not_run") return { verdict: "not_run", reason: ev.summary };
-  if (ev.result === "pass") return { verdict: "pass", reason: ev.summary };
+  if (ev.result === "pass") {
+    if (ev.kind === "test" && ev.tests !== undefined && ev.tests !== "unread") {
+      if (ev.tests.failed > 0 && (ev.exitCode === 0 || ev.exitCode === undefined)) {
+        const failed = `the test command exited 0, but its output reported ${ev.tests.failed} failed ${ev.tests.failed === 1 ? "test" : "tests"}`;
+        if (attributes(rubric) && belowProof(rubric, ev, check)) return placeFailure(rubric, { ...ev, summary: failed }, check);
+        return { verdict: "repo_fault", reason: failed };
+      }
+      if (attributes(rubric) && ev.tests.total > 0 && ev.tests.passed === 0) {
+        return { verdict: "undetermined", reason: `${UNDETERMINED}no test passed (every test was skipped)` };
+      }
+    }
+    return { verdict: "pass", reason: ev.summary };
+  }
   if (!attributes(rubric)) return { verdict: "repo_fault", reason: ev.summary };
   const a = attributionOf(ev);
   if (a?.verdict === "environment") return { verdict: "blocked", reason: `${a.detail}, a limit of the audit's environment rather than a repo defect` };

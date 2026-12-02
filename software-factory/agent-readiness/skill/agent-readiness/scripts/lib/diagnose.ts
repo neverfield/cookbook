@@ -41,7 +41,7 @@ export function serviceLabel(d: Diagnosis, unnamed: (port: string) => string): s
 export function testCounts(output: string): { passed: number; failed: number; total: number } | null {
   const text = output.replace(/\x1b\[[0-9;]*m/g, "");
   for (const l of LANGUAGES) {
-    const counts = l.output?.testCounts?.(text);
+    const counts = l.output?.testCounts?.(text) ?? l.replay?.testCounts?.(text);
     if (counts) return counts;
   }
   return null;
