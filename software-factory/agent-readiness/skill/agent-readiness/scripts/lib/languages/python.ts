@@ -1,5 +1,5 @@
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, normalize } from "node:path";
 import type { CiCommand } from "../plan/ci.ts";
 import type { Component, ContractCommand, Profile } from "../types.ts";
 import { exists, lastNumber, readText, shellQuote, workspaceDirs } from "../util.ts";
@@ -233,11 +233,337 @@ function uvDisablesDevGroup(dir: string): boolean {
   return /^default-groups\s*=\s*["']none["']/m.test(sec);
 }
 
-function declaredGroups(tree: string, dirs: string[]): Set<string> {
-  const groups = new Set<string>();
+export type DependencyGroupItem =
+  | { kind: "dep"; value: string }
+  | { kind: "include"; group: string };
+
+export interface ParsedDependencyGroup {
+  name: string;
+  items: DependencyGroupItem[];
+  unresolved: boolean;
+}
+
+export interface ResolvedDependencyGroups {
+  packages: string[];
+  missing: string[];
+  unresolved: boolean;
+}
+
+// PEP 735 / PEP 503 group name normalization.
+export function normalizeGroupName(name: string): string {
+  return name.trim().toLowerCase().replace(/[-_.]+/g, "-");
+}
+
+function decodeTomlEscape(text: string, slashIdx: number): { ch: string; next: number } {
+  const esc = text[slashIdx + 1];
+  switch (esc) {
+    case '"':
+      return { ch: '"', next: slashIdx + 2 };
+    case "\\":
+      return { ch: "\\", next: slashIdx + 2 };
+    case "n":
+      return { ch: "\n", next: slashIdx + 2 };
+    case "r":
+      return { ch: "\r", next: slashIdx + 2 };
+    case "t":
+      return { ch: "\t", next: slashIdx + 2 };
+    case "b":
+      return { ch: "\b", next: slashIdx + 2 };
+    case "f":
+      return { ch: "\f", next: slashIdx + 2 };
+    case "u": {
+      const hex = text.slice(slashIdx + 2, slashIdx + 6);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) return { ch: String.fromCharCode(parseInt(hex, 16)), next: slashIdx + 6 };
+      return { ch: esc, next: slashIdx + 2 };
+    }
+    case "U": {
+      const hex = text.slice(slashIdx + 2, slashIdx + 10);
+      if (/^[0-9a-fA-F]{8}$/.test(hex)) {
+        const cp = parseInt(hex, 16);
+        if (cp <= 0x10ffff) return { ch: String.fromCodePoint(cp), next: slashIdx + 10 };
+      }
+      return { ch: esc, next: slashIdx + 2 };
+    }
+    default:
+      return { ch: esc ?? "", next: Math.min(text.length, slashIdx + 2) };
+  }
+}
+
+function readTomlString(text: string, start: number): { value: string; end: number } | null {
+  const q = text[start];
+  if (q !== '"' && q !== "'") return null;
+  const triple = q + q + q;
+  if (text.startsWith(triple, start)) {
+    let i = start + 3;
+    if (text[i] === "\r" && text[i + 1] === "\n") i += 2;
+    else if (text[i] === "\n") i += 1;
+    let val = "";
+    while (i < text.length) {
+      if (q === '"' && text[i] === "\\") {
+        // Line-ending backslash trims trailing horizontal whitespace, newline, and subsequent whitespace.
+        const lineCont = text.slice(i + 1).match(/^[ \t]*\r?\n[ \t\r\n]*/);
+        if (lineCont) {
+          i += 1 + lineCont[0].length;
+          continue;
+        }
+        const dec = decodeTomlEscape(text, i);
+        val += dec.ch;
+        i = dec.next;
+        continue;
+      }
+      if (text.startsWith(triple, i)) {
+        let extra = 0;
+        while (extra < 2 && text[i + 3 + extra] === q) extra++;
+        if (extra > 0) val += q.repeat(extra);
+        return { value: val, end: i + 3 + extra };
+      }
+      val += text[i++];
+    }
+    return { value: val, end: text.length };
+  }
+  let i = start + 1;
+  let val = "";
+  while (i < text.length) {
+    const ch = text[i];
+    if (q === '"' && ch === "\\" && i + 1 < text.length) {
+      const dec = decodeTomlEscape(text, i);
+      val += dec.ch;
+      i = dec.next;
+      continue;
+    }
+    if (ch === q) return { value: val, end: i + 1 };
+    if (ch === "\n" || ch === "\r") return { value: val, end: i };
+    val += ch;
+    i++;
+  }
+  return { value: val, end: text.length };
+}
+
+function skipTomlWsAndComments(text: string, i: number, allowNewlines = true): number {
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === " " || ch === "\t" || (allowNewlines && (ch === "\n" || ch === "\r"))) {
+      i++;
+      continue;
+    }
+    if (ch === "#") {
+      const nl = text.indexOf("\n", i);
+      if (nl < 0) return text.length;
+      i = allowNewlines ? nl + 1 : nl;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function skipBalanced(text: string, start: number, open: string, close: string): number {
+  let depth = 1;
+  let i = start + 1;
+  while (i < text.length && depth > 0) {
+    const ch = text[i];
+    if (ch === "#") {
+      const nl = text.indexOf("\n", i);
+      i = nl < 0 ? text.length : nl + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const str = readTomlString(text, i);
+      i = str ? str.end : i + 1;
+      continue;
+    }
+    if (ch === open) depth++;
+    else if (ch === close) depth--;
+    i++;
+  }
+  return i;
+}
+
+function readInlineIncludeGroup(text: string, openBrace: number): { group: string | null; end: number; unresolved: boolean } {
+  const end = skipBalanced(text, openBrace, "{", "}");
+  const inner = text.slice(openBrace + 1, Math.max(openBrace + 1, end - 1));
+  let i = skipTomlWsAndComments(inner, 0, true);
+  let key: string | null = null;
+  if (inner[i] === '"' || inner[i] === "'") {
+    const ks = readTomlString(inner, i);
+    if (ks) {
+      key = ks.value;
+      i = ks.end;
+    }
+  } else {
+    const km = inner.slice(i).match(/^[A-Za-z0-9_-]+/);
+    if (km) {
+      key = km[0];
+      i += km[0].length;
+    }
+  }
+  if (key !== "include-group") return { group: null, end, unresolved: true };
+  i = skipTomlWsAndComments(inner, i, true);
+  if (inner[i] !== "=") return { group: null, end, unresolved: true };
+  i = skipTomlWsAndComments(inner, i + 1, true);
+  const vs = readTomlString(inner, i);
+  if (!vs) return { group: null, end, unresolved: true };
+  i = skipTomlWsAndComments(inner, vs.end, true);
+  if (inner[i] === ",") i = skipTomlWsAndComments(inner, i + 1, true);
+  if (i < inner.length) return { group: null, end, unresolved: true };
+  const target = vs.value.trim();
+  return target ? { group: target, end, unresolved: false } : { group: null, end, unresolved: true };
+}
+
+// Parses PEP 735 `[dependency-groups]` entries from `pyproject.toml`, preserving declaration order
+// of requirement strings and `{ include-group = "..." }` tables across multi-line arrays, comments,
+// quoted group keys, and nested brackets inside extras.
+export function parseDependencyGroups(tomlText: string): Map<string, ParsedDependencyGroup> {
+  const out = new Map<string, ParsedDependencyGroup>();
+  const header = tomlText.match(/^[ \t]*\[dependency-groups\][ \t]*(?:#[^\n]*)?(?:\r?\n|$)/m);
+  if (!header || header.index === undefined) return out;
+  let i = header.index + header[0].length;
+  while (i < tomlText.length) {
+    i = skipTomlWsAndComments(tomlText, i, true);
+    if (i >= tomlText.length) break;
+    if (tomlText[i] === "[") break;
+    let key: string | null = null;
+    if (tomlText[i] === '"' || tomlText[i] === "'") {
+      const ks = readTomlString(tomlText, i);
+      if (ks) {
+        key = ks.value.trim();
+        i = ks.end;
+      }
+    } else {
+      const km = tomlText.slice(i).match(/^[A-Za-z0-9_-]+/);
+      if (km) {
+        key = km[0];
+        i += km[0].length;
+      }
+    }
+    if (!key) {
+      const nl = tomlText.indexOf("\n", i);
+      i = nl < 0 ? tomlText.length : nl + 1;
+      continue;
+    }
+    i = skipTomlWsAndComments(tomlText, i, false);
+    if (tomlText[i] !== "=") {
+      const nl = tomlText.indexOf("\n", i);
+      i = nl < 0 ? tomlText.length : nl + 1;
+      continue;
+    }
+    i = skipTomlWsAndComments(tomlText, i + 1, true);
+    if (tomlText[i] !== "[") {
+      const nl = tomlText.indexOf("\n", i);
+      i = nl < 0 ? tomlText.length : nl + 1;
+      continue;
+    }
+    i++;
+    const items: DependencyGroupItem[] = [];
+    let unresolved = false;
+    while (i < tomlText.length) {
+      i = skipTomlWsAndComments(tomlText, i, true);
+      if (i >= tomlText.length) {
+        unresolved = true;
+        break;
+      }
+      const ch = tomlText[i];
+      if (ch === ",") {
+        i++;
+        continue;
+      }
+      if (ch === "]") {
+        i++;
+        break;
+      }
+      if (ch === '"' || ch === "'") {
+        const str = readTomlString(tomlText, i);
+        if (str) {
+          items.push({ kind: "dep", value: str.value });
+          i = str.end;
+        } else {
+          unresolved = true;
+          i++;
+        }
+        continue;
+      }
+      if (ch === "{") {
+        const inc = readInlineIncludeGroup(tomlText, i);
+        if (inc.group) items.push({ kind: "include", group: inc.group });
+        if (inc.unresolved) unresolved = true;
+        i = inc.end;
+        continue;
+      }
+      if (ch === "[") {
+        unresolved = true;
+        i = skipBalanced(tomlText, i, "[", "]");
+        continue;
+      }
+      unresolved = true;
+      while (i < tomlText.length && tomlText[i] !== "," && tomlText[i] !== "]" && tomlText[i] !== "\n") i++;
+    }
+    const norm = normalizeGroupName(key);
+    if (norm) out.set(norm, { name: key, items, unresolved });
+  }
+  return out;
+}
+
+function sanitizePep508Requirement(raw: string): string | null {
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(raw)) return null;
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned) return null;
+  // Valid PEP 508 requirements begin with a distribution name ([A-Za-z0-9]), never a `-` CLI flag.
+  if (!/^[A-Za-z0-9]/.test(cleaned)) return null;
+  return cleaned;
+}
+
+// Resolves one or more PEP 735 dependency groups from `pyproject.toml`, expanding nested
+// `{ include-group = "..." }` references with cycle protection and PEP 503 name normalization.
+export function resolveDependencyGroups(tomlText: string, groupNames: string[]): ResolvedDependencyGroups {
+  const parsed = parseDependencyGroups(tomlText);
+  const packages: string[] = [];
+  const seenPkg = new Set<string>();
+  const missing: string[] = [];
+  const seenMissing = new Set<string>();
+  const visited = new Set<string>();
+  let unresolved = false;
+
+  const visit = (rawName: string) => {
+    const norm = normalizeGroupName(rawName);
+    if (visited.has(norm)) return;
+    const entry = parsed.get(norm);
+    if (!entry) {
+      if (!seenMissing.has(norm)) {
+        seenMissing.add(norm);
+        missing.push(rawName);
+      }
+      unresolved = true;
+      return;
+    }
+    visited.add(norm);
+    if (entry.unresolved) unresolved = true;
+    for (const item of entry.items) {
+      if (item.kind === "include") {
+        visit(item.group);
+      } else {
+        const spec = sanitizePep508Requirement(item.value);
+        if (!spec) {
+          unresolved = true;
+          continue;
+        }
+        if (!seenPkg.has(spec)) {
+          seenPkg.add(spec);
+          packages.push(spec);
+        }
+      }
+    }
+  };
+
+  for (const name of groupNames) visit(name);
+  return { packages, missing, unresolved };
+}
+
+function declaredGroupMap(tree: string, dirs: string[]): Map<string, string> {
+  const groups = new Map<string, string>();
   for (const d of dirs) {
-    const section = tomlSection(pyproject(join(tree, d)), "dependency-groups");
-    for (const m of section.matchAll(/^([\w.-]+)\s*=/gm)) groups.add(m[1]);
+    for (const [norm, entry] of parseDependencyGroups(pyproject(join(tree, d)))) {
+      if (!groups.has(norm)) groups.set(norm, entry.name);
+    }
   }
   return groups;
 }
@@ -269,11 +595,10 @@ function poetryGroups(dir: string): { all: Set<string>; optionalTests: string[] 
     all.add(m[1]);
     if (/^\s*pytest(?:-[\w-]+)?\s*=/m.test(m[2])) hasPytest.add(m[1]);
   }
-  const pep735 = tomlSection(text, "dependency-groups");
-  for (const { key, items } of tomlArrayEntries(pep735)) {
-    all.add(key);
-    optional.add(key);
-    if (items.some((i) => PYTEST_PKG_SPEC.test(i))) hasPytest.add(key);
+  for (const entry of parseDependencyGroups(text).values()) {
+    all.add(entry.name);
+    optional.add(entry.name);
+    if (entry.items.some((it) => it.kind === "dep" && PYTEST_PKG_SPEC.test(it.value))) hasPytest.add(entry.name);
   }
   const optionalTests = [...optional].filter((g) => TEST_GROUP.test(g) || hasPytest.has(g)).sort();
   return { all, optionalTests };
@@ -282,11 +607,10 @@ function poetryGroups(dir: string): { all: Set<string>; optionalTests: string[] 
 export function testGroups(tree: string, dirs: string[]): string[] {
   const groups = new Set<string>();
   for (const d of dirs) {
-    const section = tomlSection(pyproject(join(tree, d)), "dependency-groups");
-    for (const { key: name, items } of tomlArrayEntries(section)) {
-      if (TEST_GROUP.test(name) || (name !== "dev" && items.some((i) => PYTEST_PKG_SPEC.test(i)))) groups.add(name);
+    for (const [norm, entry] of parseDependencyGroups(pyproject(join(tree, d)))) {
+      const directPytest = entry.items.some((it) => it.kind === "dep" && PYTEST_PKG_SPEC.test(it.value));
+      if (TEST_GROUP.test(entry.name) || (norm !== "dev" && directPytest)) groups.add(entry.name);
     }
-    for (const m of section.matchAll(/^([\w.-]+)\s*=/gm)) if (TEST_GROUP.test(m[1])) groups.add(m[1]);
   }
   return [...groups].sort();
 }
@@ -294,19 +618,27 @@ export function testGroups(tree: string, dirs: string[]): string[] {
 // Unlike uv, pip does not install PEP 735's `dev` dependency group by default.
 function pipTestGroups(tree: string, dirs: string[]): string[] {
   const groups = new Set<string>();
-  let hasDev = false;
+  let devName: string | null = null;
+  const perDir: { text: string; parsed: Map<string, ParsedDependencyGroup> }[] = [];
   for (const d of dirs) {
-    const section = tomlSection(pyproject(join(tree, d)), "dependency-groups");
-    for (const { key: name, items } of tomlArrayEntries(section)) {
-      if (name === "dev") hasDev = true;
-      if (TEST_GROUP.test(name) || items.some((i) => PYTEST_PKG_SPEC.test(i))) groups.add(name);
-    }
-    for (const m of section.matchAll(/^([\w.-]+)\s*=/gm)) {
-      if (m[1] === "dev") hasDev = true;
-      if (TEST_GROUP.test(m[1])) groups.add(m[1]);
+    const text = pyproject(join(tree, d));
+    const parsed = parseDependencyGroups(text);
+    perDir.push({ text, parsed });
+    for (const [norm, entry] of parsed) {
+      if (norm === "dev" && devName === null) devName = entry.name;
+      const directPytest = entry.items.some((it) => it.kind === "dep" && PYTEST_PKG_SPEC.test(it.value));
+      if (TEST_GROUP.test(entry.name) || directPytest) groups.add(entry.name);
     }
   }
-  if (groups.size === 0 && hasDev) groups.add("dev");
+  if (groups.size === 0) {
+    for (const { text, parsed } of perDir) {
+      for (const entry of parsed.values()) {
+        if (DOCS_GROUP.test(entry.name)) continue;
+        if (resolveDependencyGroups(text, [entry.name]).packages.some((p) => PYTEST_PKG_SPEC.test(p))) groups.add(entry.name);
+      }
+    }
+  }
+  if (groups.size === 0 && devName) groups.add(devName);
   return [...groups].sort();
 }
 
@@ -434,6 +766,17 @@ function addLocalProjectSpec(arg: string, hints: CiInstallHints): boolean {
   return false;
 }
 
+function parseGroupSpec(raw: string): { filePath: string; group: string } | null {
+  const colon = raw.lastIndexOf(":");
+  if (colon >= 0) {
+    const file = raw.slice(0, colon).replace(/^\.\//, "");
+    const group = raw.slice(colon + 1);
+    if (!group || !SAFE_NAME.test(group)) return null;
+    return { filePath: file || "pyproject.toml", group };
+  }
+  return SAFE_NAME.test(raw) ? { filePath: "pyproject.toml", group: raw } : null;
+}
+
 function parsePipInstallWords(words: string[], startIdx: number, dir: string, reqSeen: Set<string>, hints: CiInstallHints): void {
   const addReqFile = (raw: string) => {
     const f = raw.replace(/^\.\//, "");
@@ -441,6 +784,11 @@ function parsePipInstallWords(words: string[], startIdx: number, dir: string, re
       reqSeen.add(f);
       hints.reqFiles.push(f);
     }
+  };
+  const addGroup = (raw: string | undefined) => {
+    if (!raw) return;
+    const parsed = parseGroupSpec(raw);
+    if (parsed && parsed.filePath === "pyproject.toml") hints.groups.add(parsed.group);
   };
   for (let i = startIdx; i < words.length; i++) {
     const w = words[i];
@@ -469,14 +817,16 @@ function parsePipInstallWords(words: string[], startIdx: number, dir: string, re
       addReqFile(w.slice(2));
       continue;
     }
-    if (w === "--group") {
-      const g = words[++i];
-      if (g && SAFE_NAME.test(g)) hints.groups.add(g);
+    if (w === "--group" || w === "--only-group") {
+      addGroup(words[++i]);
       continue;
     }
-    if (w.startsWith("--group=")) {
-      const g = w.slice("--group=".length);
-      if (SAFE_NAME.test(g)) hints.groups.add(g);
+    if (w.startsWith("--group=") || w.startsWith("--only-group=")) {
+      addGroup(w.slice(w.indexOf("=") + 1));
+      continue;
+    }
+    if (w === "--all-groups") {
+      hints.allGroups = true;
       continue;
     }
     if (PIP_VALUE_FLAGS.has(w)) {
@@ -685,7 +1035,7 @@ const pip: Ecosystem = {
     const hasSetupCfg = hasInstallableSetupCfg(dir);
     const hasPackage = hasPyproject || hasSetupPy || hasSetupCfg;
     const knownExtras = hasPackage ? declaredExtras(tree, [path]) : new Set<string>();
-    const knownGroups = hasPyproject ? declaredGroups(tree, [path]) : new Set<string>();
+    const knownGroupMap = hasPyproject ? declaredGroupMap(tree, [path]) : new Map<string, string>();
     const hatch = hasPyproject ? hatchTestDeps(dir) : { features: [], packages: [] };
     const setupPy = hasSetupPy ? setupPyExtras(dir) : { extras: new Map(), testsRequire: [] };
     const allExtrasList = hints.allExtras ? [...knownExtras].filter((e) => !DOCS_GROUP.test(e)) : [];
@@ -697,8 +1047,8 @@ const pip: Ecosystem = {
         ...[...hints.extras].filter((e) => !hasPackage || knownExtras.size === 0 || knownExtras.has(e)),
       ]),
     ].sort();
-    const ciGroups = [...hints.groups].filter((g) => knownGroups.has(g)).sort();
-    const allGroupsList = hints.allGroups ? [...knownGroups].filter((g) => !DOCS_GROUP.test(g)) : [];
+    const ciGroups = [...hints.groups].map((g) => knownGroupMap.get(normalizeGroupName(g))).filter((g): g is string => g !== undefined).sort();
+    const allGroupsList = hints.allGroups ? [...knownGroupMap.values()].filter((g) => !DOCS_GROUP.test(g)) : [];
     const groups = [...new Set([...ciGroups, ...allGroupsList, ...(ciGroups.length || allGroupsList.length ? [] : pipTestGroups(tree, [path]))])].sort();
     const reqList: string[] = [];
     const addReq = (f: string) => {
@@ -708,11 +1058,11 @@ const pip: Ecosystem = {
     for (const f of STANDARD_DEV_REQS) addReq(f);
     for (const f of hints.reqFiles) addReq(f);
     const reqFlags = reqList.map((f) => ` -r ${/[^\w./-]/.test(f) ? shellQuote(f) : f}`).join("");
+    const installableProject = hasSetupPy || hasSetupCfg || (hasPyproject && isInstallablePyproject(dir));
     const hasSrcLayout = exists(join(dir, "src")) && hasPyDir(join(dir, "src"));
-    const needProject = hasPackage && (!exists(join(dir, "requirements.txt")) || extras.length > 0 || hints.installsProject || (hasSrcLayout && (hasSetupPy || hasSetupCfg || isInstallablePyproject(dir))));
+    const needProject = hasPackage && (groups.length === 0 || installableProject) && (!exists(join(dir, "requirements.txt")) || extras.length > 0 || hints.installsProject || (hasSrcLayout && installableProject));
     const project = needProject ? (extras.length ? ` -e '.[${extras.join(",")}]'` : " -e .") : "";
-    const groupFlags = groups.map((g) => ` --group ${g}`).join("");
-    const req = exists(join(dir, "requirements.txt")) ? `${reqFlags}${project}${groupFlags}` : `${project}${reqFlags}${groupFlags}`;
+    const baseReq = exists(join(dir, "requirements.txt")) ? `${reqFlags}${project}` : `${project}${reqFlags}`;
 
     const ciTest = ciPythonTest(ciForPath(ci, tree, path), tree, path, `${VENV}/bin/python`, `${VENV}/bin`);
     const extraPkgSet = new Set<string>([
@@ -729,13 +1079,33 @@ const pip: Ecosystem = {
     if (needNox && ![...extraPkgSet].some((p) => basePkgName(p) === "nox")) extraPkgSet.add("nox");
     const extraPkgs = [...extraPkgSet].sort();
     const extraFlags = extraPkgs.map((p) => ` ${formatPipPkg(p)}`).join("");
+    const pipBase = `${VENV}/bin/pip install -q --disable-pip-version-check`;
+
+    let command: string;
+    if (groups.length === 0) {
+      command = `python3 -m venv ${VENV} && ${pipBase}${baseReq}${extraFlags}`;
+    } else {
+      // pip added PEP 735 `--group` in 25.1; probe support in the venv so older pip (such as
+      // ensurepip in python:3.9..3.13 images) falls back cleanly to resolved packages or a pip upgrade.
+      const groupFlags = groups.map((g) => ` --group ${formatPipPkg(g)}`).join("");
+      const nativeInstall = `${pipBase}${baseReq}${groupFlags}${extraFlags}`;
+      const resolved = resolveDependencyGroups(pyproject(dir), groups);
+      const fallbackPkgs = [...new Set([...extraPkgs, ...resolved.packages])];
+      const fallbackExtraFlags = fallbackPkgs.map((p) => ` ${formatPipPkg(p)}`).join("");
+      const resolvedInstall = baseReq || fallbackExtraFlags ? `${pipBase}${baseReq}${fallbackExtraFlags}` : "true";
+      const upgradeAndInstall = `${pipBase} --upgrade 'pip>=25.1' && ${nativeInstall}`;
+      const fallbackInstall = resolved.unresolved
+        ? (resolved.packages.length > 0 ? `(${upgradeAndInstall}) || ${resolvedInstall}` : upgradeAndInstall)
+        : resolvedInstall;
+      command = `python3 -m venv ${VENV} && case "$(${VENV}/bin/pip install --help 2>/dev/null)" in *"--group "*|*"--group="*) ${nativeInstall} ;; *) ${fallbackInstall} ;; esac`;
+    }
 
     const why = [
       extras.length ? `with the ${extras.join(" and ")} ${extras.length > 1 ? "extras" : "extra"}` : "",
       groups.length ? `with the ${groups.join(" and ")} ${groups.length > 1 ? "groups" : "group"}` : "",
       needTox ? "with tox, which runs the tests" : "",
     ].filter(Boolean).join(", ");
-    return { command: `python3 -m venv ${VENV} && ${VENV}/bin/pip install -q --disable-pip-version-check${req}${extraFlags}`, reason: `virtualenv install from requirements${why ? `, ${why}` : ""}`, frozen: true };
+    return { command, reason: `virtualenv install from requirements${why ? `, ${why}` : ""}`, frozen: true };
   },
   unpinned: (tree, path) => {
     const req = join(tree, path, "requirements.txt");
@@ -758,16 +1128,19 @@ const uv: Ecosystem = {
     const dirs = [".", ...members];
     const ciPaths = path === "." ? dirs : [path, ...members.map((m) => `${path}/${m}`)];
     const hints = ciPythonInstall(ci, tree, ciPaths);
-    const knownGroups = declaredGroups(dir, dirs);
+    const knownGroupMap = declaredGroupMap(dir, dirs);
     const knownExtras = declaredExtras(dir, dirs);
     const autoGroups = testGroups(dir, dirs);
-    const devDisabled = knownGroups.has("dev") && dirs.some((d) => uvDisablesDevGroup(join(dir, d)));
-    const ciGroups = [...hints.groups].filter((g) => (g !== "dev" || devDisabled) && knownGroups.has(g));
-    const names = [...new Set([...autoGroups, ...(devDisabled ? ["dev"] : []), ...ciGroups])].sort();
+    const devDisabled = knownGroupMap.has("dev") && dirs.some((d) => uvDisablesDevGroup(join(dir, d)));
+    const devGroupName = knownGroupMap.get("dev") ?? "dev";
+    const ciGroups = [...hints.groups]
+      .map((g) => knownGroupMap.get(normalizeGroupName(g)))
+      .filter((g): g is string => g !== undefined && (normalizeGroupName(g) !== "dev" || devDisabled));
+    const names = [...new Set([...autoGroups, ...(devDisabled ? [devGroupName] : []), ...ciGroups])].sort();
     const autoExtras = [...new Set(dirs.flatMap((d) => testExtras(join(dir, d))))];
     const ciExtras = [...hints.extras].filter((e) => knownExtras.has(e));
     const extras = [...new Set([...autoExtras, ...ciExtras])].sort();
-    const useAllGroups = hints.allGroups && knownGroups.size > 0;
+    const useAllGroups = hints.allGroups && knownGroupMap.size > 0;
     const useAllExtras = hints.allExtras && knownExtras.size > 0;
     const groupFlags = useAllGroups ? " --all-groups" : names.map((g) => ` --group ${g}`).join("");
     const extraFlags = useAllExtras ? " --all-extras" : extras.map((e) => ` --extra ${e}`).join("");
@@ -798,10 +1171,15 @@ const poetry: Ecosystem = {
     const dir = join(tree, path);
     const hints = ciPythonInstall(ci, tree, [path]);
     const pg = poetryGroups(dir);
+    const pgByNorm = new Map([...pg.all].map((g) => [normalizeGroupName(g), g]));
     const knownExtras = declaredExtras(tree, [path]);
-    const withGroups = [...new Set([...pg.optionalTests, ...[...hints.groups].filter((g) => pg.all.has(g))])].sort();
+    const withGroups = [...new Set([...pg.optionalTests, ...[...hints.groups].map((g) => pgByNorm.get(normalizeGroupName(g))).filter((g): g is string => g !== undefined)])].sort();
     const extras = [...new Set([...testExtras(dir), ...hints.extras])].filter((e) => knownExtras.has(e)).sort();
-    const groupFlag = hints.allGroups && pg.all.size > 0 ? " --all-groups" : withGroups.length ? ` --with ${withGroups.join(",")}` : "";
+    const major = Number(poetryVersion(dir)?.split(".")[0] ?? 2);
+    const nonDocsAll = [...pg.all].filter((g) => !DOCS_GROUP.test(g)).sort();
+    const groupFlag = hints.allGroups && pg.all.size > 0
+      ? (major >= 2 ? " --all-groups" : nonDocsAll.length ? ` --with ${nonDocsAll.join(",")}` : "")
+      : withGroups.length ? ` --with ${withGroups.join(",")}` : "";
     const extraFlag = hints.allExtras && knownExtras.size > 0 ? " --all-extras" : extras.map((e) => ` --extras ${e}`).join("");
     const poetryCfg = exists(join(dir, "poetry.toml")) ? readText(join(dir, "poetry.toml")) : "";
     const poetryEnv = /^\s*create\s*=\s*false\b/m.test(poetryCfg) ? `${POETRY_ENV} POETRY_VIRTUALENVS_CREATE=true` : POETRY_ENV;
@@ -810,7 +1188,6 @@ const poetry: Ecosystem = {
     if (!exists(join(dir, "poetry.lock"))) return { command: `${poetryEnv} poetry install${groupFlag}${extraFlag} --no-interaction -v${extraPip}`, reason: "no poetry.lock, so the install can't be frozen", frozen: false };
     // Both refuse a poetry.lock that no longer matches pyproject.toml; Poetry 2 renamed install --sync to sync.
     // -v prints the cause behind "All attempts to connect to pypi.org failed", such as a PermissionError.
-    const major = Number(poetryVersion(dir)?.split(".")[0] ?? 2);
     return { command: `${poetryEnv} poetry ${major >= 2 ? "sync" : "install --sync"}${groupFlag}${extraFlag} --no-interaction -v${extraPip}`, reason: "frozen install from poetry.lock, with every non-optional group", frozen: true };
   },
   unpinned: (tree, path) => (exists(join(tree, path, "poetry.lock")) ? null : NO_LOCKFILE),
@@ -837,6 +1214,408 @@ export function withVenvPath(command: string): string {
   const venvBin = m[2];
   const venvRoot = venvBin.replace(/\/bin$/, "");
   return `export PATH="$PWD/${venvBin}:$PATH" VIRTUAL_ENV="$PWD/${venvRoot}"; ${command}`;
+}
+
+const UNSUPPORTED_GROUP_OPTION =
+  /(?:no such option|unrecognized (?:arguments?|options?)|unexpected argument|unknown (?:option|flag)|invalid option)\s*:?\s*['"]?--(?:all-groups|(?:only-)?group)(?:=[^\s'"]*)?['"]?|the\s+['"]--(?:all-groups|(?:only-)?group)['"]\s+option does not exist|['"]--(?:all-groups|(?:only-)?group)['"]\s+(?:is not|isn't)\s+(?:a\s+)?(?:valid|supported|recognized)\s+(?:option|flag|argument)/i;
+
+// Whether an installer's output indicates it rejected a PEP 735 group flag (`--group`,
+// `--only-group`, or `--all-groups`) as an unsupported CLI option (e.g., pip < 25.1).
+export function isUnsupportedGroupOption(output: string): boolean {
+  return UNSUPPORTED_GROUP_OPTION.test(output);
+}
+
+interface ShellToken {
+  raw: string;
+  value: string;
+}
+
+function tokenizeShellRaw(segment: string): ShellToken[] {
+  const tokens: ShellToken[] = [];
+  let i = 0;
+  while (i < segment.length) {
+    while (i < segment.length && /\s/.test(segment[i])) i++;
+    if (i >= segment.length) break;
+    const start = i;
+    let value = "";
+    let quote: "'" | '"' | null = null;
+    while (i < segment.length) {
+      const ch = segment[i];
+      if (quote === "'") {
+        if (ch === "'") quote = null;
+        else value += ch;
+        i++;
+      } else if (quote === '"') {
+        if (ch === "\\" && i + 1 < segment.length) {
+          value += segment[i + 1];
+          i += 2;
+        } else if (ch === '"') {
+          quote = null;
+          i++;
+        } else {
+          value += ch;
+          i++;
+        }
+      } else if (ch === "'" || ch === '"') {
+        quote = ch;
+        i++;
+      } else if (ch === "\\" && i + 1 < segment.length) {
+        value += segment[i + 1];
+        i += 2;
+      } else if (/\s/.test(ch)) {
+        break;
+      } else {
+        value += ch;
+        i++;
+      }
+    }
+    tokens.push({ raw: segment.slice(start, i), value });
+  }
+  return tokens;
+}
+
+function splitShellSegments(command: string): { text: string; sep: string }[] {
+  const out: { text: string; sep: string }[] = [];
+  let segStart = 0;
+  let quote: "'" | '"' | null = null;
+  let parenDepth = 0;
+  let caseDepth = 0;
+  let atCmdStart = true;
+
+  const isBoundary = (idx: number) => idx < 0 || idx >= command.length || /[\s;&|()]/.test(command[idx]);
+
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\" && i + 1 < command.length) {
+        i++;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < command.length) {
+      i++;
+      atCmdStart = false;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      atCmdStart = false;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth++;
+      atCmdStart = true;
+      continue;
+    }
+    if (ch === ")" && parenDepth > 0) {
+      parenDepth--;
+      atCmdStart = false;
+      continue;
+    }
+    if (parenDepth === 0) {
+      if (atCmdStart && command.startsWith("case", i) && isBoundary(i - 1) && /\s/.test(command[i + 4] ?? "")) {
+        caseDepth++;
+        atCmdStart = false;
+        i += 3;
+        continue;
+      }
+      if (caseDepth > 0 && command.startsWith("esac", i) && isBoundary(i - 1) && isBoundary(i + 4)) {
+        caseDepth--;
+        atCmdStart = false;
+        i += 3;
+        continue;
+      }
+    }
+    if (parenDepth === 0 && caseDepth === 0) {
+      if (command.startsWith("&&", i) || command.startsWith("||", i)) {
+        out.push({ text: command.slice(segStart, i).trim(), sep: ` ${command.slice(i, i + 2)} ` });
+        i += 1;
+        segStart = i + 1;
+        atCmdStart = true;
+        continue;
+      }
+      if (ch === ";") {
+        out.push({ text: command.slice(segStart, i).trim(), sep: "; " });
+        segStart = i + 1;
+        atCmdStart = true;
+        continue;
+      }
+    }
+    if (!/\s/.test(ch)) atCmdStart = false;
+  }
+  const tail = command.slice(segStart).trim();
+  if (tail || out.length === 0) out.push({ text: tail, sep: "" });
+  return out;
+}
+
+function safeRelativeToml(workDir: string, filePath: string): string | null {
+  const norm = normalize(filePath);
+  if (isAbsolute(norm) || norm === ".." || norm.split(/[\\/]/).includes("..")) return null;
+  const full = join(workDir, norm);
+  return exists(full) ? readText(full) : null;
+}
+
+const PROACTIVE_GROUP_CASE = /^case\s+"\$\([^)]*pip[^)]*\s+install\s+--help[^)]*\)"\s+in\s+\*"--group "\*\|\*"--group="\*\)\s+[\s\S]+?\s+;;\s+\*\)\s+([\s\S]+?)\s+;;\s+esac$/;
+const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const VENV_PIP_BIN = /^(?:\.\/)?(?:\.\.\/)*[\w.-]+\/bin\/pip(?:3(?:\.\d+)?)?$/;
+const VENV_PY_BIN = /^(?:\.\/)?(?:\.\.\/)*[\w.-]+\/bin\/python(?:3(?:\.\d+)?)?$/;
+
+export interface GroupInstallFallback {
+  command: string;
+  upgradeCommand?: string;
+  groups: string[];
+  resolvedPackages: string[];
+  unresolved: boolean;
+}
+
+// Rewrites an install command whose installer rejected `--group` / `--only-group` / `--all-groups`
+// by resolving the requested PEP 735 `[dependency-groups]` from `pyproject.toml` into explicit
+// package arguments (and offering an in-venv `pip>=25.1` upgrade fallback if any group is unresolved).
+export function rewriteUnsupportedGroupInstall(command: string, workDir: string): GroupInstallFallback | null {
+  const segments = splitShellSegments(command);
+  const rewrittenSegs: { text: string; sep: string }[] = [];
+  const upgradeSegs: { text: string; sep: string }[] = [];
+  const allGroups: string[] = [];
+  const allResolved: string[] = [];
+  const seenResolved = new Set<string>();
+  let anyChanged = false;
+  let anyUpgrade = false;
+  let anyUnresolved = false;
+  let curDir = workDir;
+
+  for (const seg of segments) {
+    const caseMatch = seg.text.match(PROACTIVE_GROUP_CASE);
+    if (caseMatch) {
+      anyChanged = true;
+      rewrittenSegs.push({ text: caseMatch[1].trim(), sep: seg.sep });
+      upgradeSegs.push({ text: caseMatch[1].trim(), sep: seg.sep });
+      continue;
+    }
+
+    const tokens = tokenizeShellRaw(seg.text);
+    let idx = 0;
+    const envRaw: string[] = [];
+    while (idx < tokens.length && ENV_ASSIGN.test(tokens[idx].value)) {
+      envRaw.push(tokens[idx].raw);
+      idx++;
+    }
+    const rest = tokens.slice(idx);
+    if (rest.length === 2 && rest[0].value === "cd") {
+      const target = normalize(rest[1].value);
+      if (!isAbsolute(target) && target !== ".." && !target.split(/[\\/]/).includes("..")) {
+        curDir = join(curDir, target);
+      }
+    }
+    type InstallerKind = "pip" | "uv-sync" | "poetry";
+    let kind: InstallerKind | null = null;
+    let argsStart = -1;
+    let venvPipUpgrade: string | null = null;
+
+    if (rest.length >= 2 && /^(?:[\w./-]*\/)?pip(?:3(?:\.\d+)?)?$/.test(rest[0].value) && rest[1].value === "install") {
+      kind = "pip";
+      argsStart = 2;
+      if (VENV_PIP_BIN.test(rest[0].value)) venvPipUpgrade = `${rest[0].raw} install -q --disable-pip-version-check --upgrade 'pip>=25.1'`;
+    } else if (rest.length >= 3 && rest[0].value === "uv" && rest[1].value === "pip" && rest[2].value === "install") {
+      kind = "pip";
+      argsStart = 3;
+    } else if (rest.length >= 4 && /^(?:[\w./-]*\/)?python(?:3(?:\.\d+)?)?$/.test(rest[0].value)) {
+      const mIdx = rest.findIndex((t) => t.value === "-m");
+      if (mIdx > 0 && mIdx + 2 < rest.length && /^pip(?:3(?:\.\d+)?)?$/.test(rest[mIdx + 1].value) && rest[mIdx + 2].value === "install") {
+        kind = "pip";
+        argsStart = mIdx + 3;
+        if (VENV_PY_BIN.test(rest[0].value)) venvPipUpgrade = `${rest[0].raw} -m pip install -q --disable-pip-version-check --upgrade 'pip>=25.1'`;
+      }
+    } else if (rest.length >= 4 && rest[0].value === "poetry" && rest[1].value === "run" && /^pip(?:3(?:\.\d+)?)?$/.test(rest[2].value) && rest[3].value === "install") {
+      kind = "pip";
+      argsStart = 4;
+    } else if (rest.length >= 2 && rest[0].value === "uv" && rest[1].value === "sync") {
+      kind = "uv-sync";
+      argsStart = 2;
+    } else if (rest.length >= 2 && rest[0].value === "poetry" && (rest[1].value === "install" || rest[1].value === "sync")) {
+      kind = "poetry";
+      argsStart = 2;
+    }
+
+    if (!kind || argsStart < 0) {
+      rewrittenSegs.push(seg);
+      upgradeSegs.push(seg);
+      continue;
+    }
+
+    const prefixTokens = [...envRaw, ...rest.slice(0, argsStart).map((t) => t.raw)];
+    const kept: string[] = [];
+    const keptValues = new Set<string>();
+    const requestedByFile = new Map<string, string[]>();
+    let wantAllGroups = false;
+    let sawGroupFlag = false;
+    let segUnresolved = false;
+    let hasKeptTarget = false;
+    let afterDoubleDash = false;
+
+    const addGroupRequest = (raw: string | undefined) => {
+      if (!raw) {
+        segUnresolved = true;
+        return;
+      }
+      const parsed = parseGroupSpec(raw);
+      if (!parsed) {
+        segUnresolved = true;
+        return;
+      }
+      const list = requestedByFile.get(parsed.filePath) ?? [];
+      if (!list.includes(parsed.group)) list.push(parsed.group);
+      requestedByFile.set(parsed.filePath, list);
+      if (!allGroups.includes(parsed.group)) allGroups.push(parsed.group);
+    };
+
+    for (let i = argsStart; i < rest.length; i++) {
+      const t = rest[i];
+      const w = t.value;
+      if (afterDoubleDash) {
+        kept.push(t.raw);
+        keptValues.add(w);
+        hasKeptTarget = true;
+        continue;
+      }
+      if (w === "--") {
+        afterDoubleDash = true;
+        kept.push(t.raw);
+        continue;
+      }
+      if (w === "--group" || w === "--only-group") {
+        sawGroupFlag = true;
+        addGroupRequest(rest[++i]?.value);
+        continue;
+      }
+      if (w.startsWith("--group=") || w.startsWith("--only-group=")) {
+        sawGroupFlag = true;
+        addGroupRequest(w.slice(w.indexOf("=") + 1));
+        continue;
+      }
+      if (w === "--all-groups") {
+        sawGroupFlag = true;
+        wantAllGroups = true;
+        continue;
+      }
+      kept.push(t.raw);
+      keptValues.add(w);
+      if (kind === "pip") {
+        if (w === "-e" || w === "--editable" || w === "-r" || w === "--requirement") {
+          hasKeptTarget = true;
+          if (i + 1 < rest.length) {
+            kept.push(rest[++i].raw);
+            keptValues.add(rest[i].value);
+          }
+        } else if (w.startsWith("--editable=") || w.startsWith("--requirement=") || (w.startsWith("-e") && w.length > 2) || (w.startsWith("-r") && w.length > 2)) {
+          hasKeptTarget = true;
+        } else if (PIP_VALUE_FLAGS.has(w)) {
+          if (i + 1 < rest.length) kept.push(rest[++i].raw);
+        } else if (!w.startsWith("-")) {
+          hasKeptTarget = true;
+        }
+      }
+    }
+
+    if (!sawGroupFlag) {
+      rewrittenSegs.push(seg);
+      upgradeSegs.push(seg);
+      continue;
+    }
+
+    anyChanged = true;
+    const segPkgs: string[] = [];
+    const segPkgSeen = new Set<string>();
+
+    if (wantAllGroups) {
+      const text = safeRelativeToml(curDir, "pyproject.toml");
+      if (text === null) {
+        segUnresolved = true;
+      } else {
+        const names = [...parseDependencyGroups(text).values()].map((g) => g.name);
+        if (names.length === 0) segUnresolved = true;
+        const list = requestedByFile.get("pyproject.toml") ?? [];
+        for (const n of names) {
+          if (!list.includes(n)) list.push(n);
+          if (!allGroups.includes(n)) allGroups.push(n);
+        }
+        requestedByFile.set("pyproject.toml", list);
+      }
+    }
+
+    for (const [filePath, groupNames] of requestedByFile) {
+      const text = safeRelativeToml(curDir, filePath);
+      if (text === null) {
+        segUnresolved = true;
+        continue;
+      }
+      const res = resolveDependencyGroups(text, groupNames);
+      if (res.unresolved) segUnresolved = true;
+      for (const pkg of res.packages) {
+        if (!segPkgSeen.has(pkg)) {
+          segPkgSeen.add(pkg);
+          segPkgs.push(pkg);
+        }
+        if (!seenResolved.has(pkg)) {
+          seenResolved.add(pkg);
+          allResolved.push(pkg);
+        }
+      }
+    }
+
+    if (segUnresolved) anyUnresolved = true;
+    const pkgArgs = segPkgs.filter((p) => !keptValues.has(p)).map(formatPipPkg);
+
+    let rewrittenText: string;
+    switch (kind) {
+      case "pip": {
+        if (!hasKeptTarget && pkgArgs.length === 0) {
+          rewrittenText = "true";
+        } else {
+          rewrittenText = [...prefixTokens, ...kept, ...pkgArgs].join(" ");
+        }
+        break;
+      }
+      case "uv-sync": {
+        const base = [...prefixTokens, ...kept].join(" ");
+        rewrittenText = pkgArgs.length ? `${base} && uv pip install --python .venv/bin/python ${pkgArgs.join(" ")}` : base;
+        break;
+      }
+      case "poetry": {
+        const base = [...prefixTokens, ...kept].join(" ");
+        rewrittenText = pkgArgs.length ? `${base} && .venv/bin/pip install -q --disable-pip-version-check ${pkgArgs.join(" ")}` : base;
+        break;
+      }
+      default: {
+        const _exhaustive: never = kind;
+        rewrittenText = _exhaustive;
+      }
+    }
+
+    rewrittenSegs.push({ text: rewrittenText, sep: seg.sep });
+    if (venvPipUpgrade) {
+      anyUpgrade = true;
+      const prefix = envRaw.length ? `${envRaw.join(" ")} ` : "";
+      upgradeSegs.push({ text: `${prefix}${venvPipUpgrade} && ${seg.text}`, sep: seg.sep });
+    } else {
+      upgradeSegs.push({ text: rewrittenText, sep: seg.sep });
+    }
+  }
+
+  if (!anyChanged) return null;
+  const joinSegs = (segs: { text: string; sep: string }[]) => segs.map((s) => `${s.text}${s.sep}`).join("").trim();
+  return {
+    command: joinSegs(rewrittenSegs),
+    ...(anyUpgrade ? { upgradeCommand: joinSegs(upgradeSegs) } : {}),
+    groups: allGroups,
+    resolvedPackages: allResolved,
+    unresolved: anyUnresolved,
+  };
 }
 
 function hasPyDir(p: string): boolean {
