@@ -15,6 +15,16 @@ export function workflowRank(file: string): number {
   return 1;
 }
 
+const NON_HERMETIC_SCRIPT = /(?:^|[:._-])(e2e|integration|int|browser|playwright|cypress|wdio|selenium|docker|compose|smoke|system|acceptance|compat|canary|live|real|remote|bench|benchmark|perf|load|visual|storybook)(?:$|[:._-])/i;
+
+export function isNonHermeticScript(script: string): boolean {
+  return NON_HERMETIC_SCRIPT.test(script);
+}
+
+export function isSecondaryCiTestSource(source: string): boolean {
+  return workflowRank(source.replace(/:\d+$/, "")) >= 2;
+}
+
 const SHELL_CONTROL = /^(if|then|elif|else|fi|for|while|until|do|done|case|esac|export|set|unset|echo|printf|mkdir|rm|cp|mv|ln|chmod|chown|curl|wget|apt|apt-get|brew|sudo|true|false|exit|:)\b/;
 const LEADING_ENV = /^((?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)+)/;
 

@@ -232,7 +232,7 @@ export function dotnetTestCounts(output: string): { passed: number; failed: numb
   return null;
 }
 
-const isTest = (f: string) => /\.cs$/.test(f) && (/(^|\/)[^/]*Tests?(\/|$)/.test(dirname(f)) || /Tests?\.cs$/.test(f));
+const isTest = (f: string) => /\.cs$/.test(f) && (/(^|\/)[^/]*tests?(\/|$)/i.test(dirname(f)) || /Tests?\.cs$/.test(f));
 const isSource = (f: string) => /\.cs$/.test(f) && !isTest(f) && !OUTPUT.test(f) && !/(\.Designer|\.g|\.g\.i|AssemblyInfo|GlobalUsings)\.cs$/.test(f) && !/(^|\/)Migrations\//.test(f);
 
 // A project `dotnet test` runs: one with the test SDK, a test framework or the testing platform.
@@ -263,9 +263,23 @@ function usesArcade(tree: string, path: string): boolean {
   return dirs.some((d) => ["global.json", "Directory.Build.props"].some((f) => exists(join(tree, d, f)) && ARCADE.test(readText(join(tree, d, f)))));
 }
 
+function hasTestProps(tree: string, path: string, proj: string): boolean {
+  const root = join(tree, path);
+  let cur = dirname(proj);
+  while (true) {
+    const props = join(root, cur === "." ? "" : cur, "Directory.Build.props");
+    if (exists(props) && TEST_PROJECT.test(readText(props))) return true;
+    if (cur === "." || cur === "") break;
+    const next = dirname(cur);
+    if (next === cur) break;
+    cur = next;
+  }
+  return false;
+}
+
 function testProjects(tree: string, path: string): string[] {
   const arcade = usesArcade(tree, path);
-  return portable(tree, path).filter((f) => TEST_PROJECT.test(readText(join(tree, path, f))) || (arcade && ARCADE_TEST_NAME.test(f)));
+  return portable(tree, path).filter((f) => TEST_PROJECT.test(readText(join(tree, path, f))) || hasTestProps(tree, path, f) || (arcade && ARCADE_TEST_NAME.test(f)));
 }
 
 const DOTNET_TEST_CI = /^dotnet\s+test(?:\s|$)/;

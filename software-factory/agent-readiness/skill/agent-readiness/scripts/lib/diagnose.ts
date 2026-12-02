@@ -258,7 +258,7 @@ const MISSING_MODULE = [
 ];
 
 // Check marks as escapes: U+2714 is an emoji code point, which the skill's files never contain.
-const PASSED_LINE = /^\s*(ok \d+\b|[\u2713\u2714\u221a]|PASS\s|PASSED\b|test [^\n]* \.\.\. ok$)/;
+const PASSED_LINE = /^\s*(ok \d+\b|[\u2713\u2714\u221a]|PASS\s|PASSED\b|--- PASS:|test [^\n]* \.\.\. ok$)/;
 
 // The part of the output that explains the failure: the TAP `not ok` blocks, the first failing
 // jest, vitest or pytest section, or else the output without the lines of tests that passed, so a
@@ -280,7 +280,7 @@ export function failingPart(output: string): string {
     blocks.push(block.join("\n"));
   }
   if (blocks.length) return blocks.join("\n");
-  const section = lines.findIndex((l) => /^\s*(FAIL\s|\u25cf\s|[\u00d7\u2717\u2715]\s|=+ (FAILURES|ERRORS) =+$)/.test(l));
+  const section = lines.findIndex((l) => /^\s*(FAIL |\u25cf\s|[\u00d7\u2717\u2715]\s|=+ (FAILURES|ERRORS) =+$)/.test(l));
   const kept = (section >= 0 ? lines.slice(section) : lines).filter((l) => !PASSED_LINE.test(l));
   return kept.join("\n");
 }
@@ -293,6 +293,8 @@ function unwrap(text: string): string {
 
 export const BUNDLE_GAP = "is not installed by bundle install";
 
+const DATA_EXT = /\.(?:py|js|ts|json|ya?ml|toml|txt|csv|xml|html|md|ini|cfg|env|lock|log|sql)$/i;
+
 // A tool or setting this machine lacks, as package managers, Node and git say it.
 function toolchainGap(text: string): string | null {
   const env = text.match(/env: ['‘"]?([\w.+-]+)['’"]?: No such file or directory/);
@@ -303,6 +305,14 @@ function toolchainGap(text: string): string | null {
   // file reads the same, so only one whose backtrace starts a process counts.
   const rubySpawn = text.match(/(?:Errno::ENOENT: )?No such file or directory - ([A-Za-z][\w+-]*)(?: \(Errno::ENOENT\))?[ \t]*\n(?:[^\n]*\n){0,2}?[^\n]*in '(?:Process\.spawn|Kernel#(?:spawn|system|exec|`)|Open3\.\w+|IO\.popen)'/);
   if (rubySpawn) return `${rubySpawn[1]} is not installed`;
+  const pySpawn = text.match(/(?:subprocess\.py[^\n]*|in _execute_child\b)[\s\S]{0,600}?\bFileNotFoundError:\s*\[Errno 2\]\s*No such file or directory:\s*['"]([A-Za-z][\w.+-]*)['"]/);
+  if (pySpawn && !DATA_EXT.test(pySpawn[1])) return `${pySpawn[1]} is not installed`;
+  const goExec = text.match(/\bexec:\s*"([A-Za-z][\w.+-]*)":\s*executable file not found in \$PATH/);
+  if (goExec) return `${goExec[1]} is not installed`;
+  const javaExec = text.match(/\bCannot run program "([A-Za-z][\w.+-]*)"[^\n]*?:\s*error=2,\s*No such file or directory/);
+  if (javaExec) return `${javaExec[1]} is not installed`;
+  const dotnetExec = text.match(/\bAn error occurred trying to start process '([A-Za-z][\w.+-]*)'[^\n]*?No such file or directory/);
+  if (dotnetExec) return `${dotnetExec[1]} is not installed`;
   // `bundle exec` for a gem the install left out: Bundler is there, the gem isn't in the bundle.
   const notBundled = text.match(/\bbundler: command not found: ([\w.+-]+)/);
   if (notBundled) return `${notBundled[1]} ${BUNDLE_GAP}`;
@@ -516,11 +526,15 @@ export function architectureGap(output: string): { needs: string | null; detail:
   }
   const apphost = output.match(/NETSDK1084: There is no application host available for the specified RuntimeIdentifier '([\w.-]+)'/);
   if (apphost && archOf(apphost[1].split("-").pop()!)) return { needs: archOf(apphost[1].split("-").pop()!), detail: `NETSDK1084: there is no .NET app host for ${apphost[1]}` };
-  const native = output.match(/this platform\s+needs the "(@[\w.-]+\/[\w.-]*?(?:linux|darwin|win32|freebsd|android)-(\w+?)(?:-(?:gnu|musl|msvc|gnueabihf|eabi))?)" package/) ?? output.match(/Cannot find (?:module|package) ['"]?(@[\w.-]+\/[\w.-]*?(?:linux|darwin|win32|freebsd|android)-(arm64|x64|arm|ia32|riscv64|s390x|ppc64)(?:-(?:gnu|musl|msvc|gnueabihf|eabi))?)\b/);
+  const native =
+    output.match(/this platform\s+needs the "((?:@[\w.-]+\/)?[\w.-]*?(?:linux|darwin|win32|freebsd|android)-(\w+?)(?:-(?:gnu|musl|msvc|gnueabihf|eabi))?)" package/) ??
+    output.match(/Cannot find (?:module|package) ['"]?((?:@[\w.-]+\/)?[\w.-]*?(?:linux|darwin|win32|freebsd|android)-(arm64|x64|arm|ia32|riscv64|s390x|ppc64)(?:-(?:gnu|musl|msvc|gnueabihf|eabi))?)\b/);
   if (native && archOf(native[2])) return { needs: archOf(native[2]), detail: `${native[1]}, the native package for this machine, is not installed` };
   const jvm = output.match(/can't load ([A-Za-z0-9 ]+?)(?:-bit)? \.so on a ([A-Za-z0-9 ]+?)(?:-bit)? platform/);
   if (jvm && archOf(jvm[2])) return { needs: archOf(jvm[2]), detail: `a native library built for ${jvm[1]} can't load on ${jvm[2]}` };
-  if (/cannot execute binary file: Exec format error/.test(output)) return { needs: null, detail: "a program built for another CPU architecture couldn't start: exec format error" };
+  const unsupArch = output.match(/(?:unsupported (?:cpu )?(?:architecture|platform)|no prebuilt binaries? (?:found|available) for|prebuilt binary not found for)[^\n]{0,40}?\b(arm64|aarch64|x64|amd64|x86_64|arm|armhf|ia32|riscv64|s390x|ppc64le)\b/i);
+  if (unsupArch && archOf(unsupArch[1])) return { needs: archOf(unsupArch[1]), detail: `no build or binary is available for ${unsupArch[1]}` };
+  if (/cannot execute binary file: Exec format error|\bwrong ELF class: ELFCLASS\d+\b/.test(output)) return { needs: null, detail: "a program built for another CPU architecture couldn't start: exec format error" };
   return null;
 }
 
@@ -555,9 +569,9 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const python = pythonMismatch(output);
   if (python) return { cause: "missing_tool", detail: python };
   if (PLAYWRIGHT.test(output)) return { cause: "missing_tool", detail: "Playwright's browsers are not installed" };
-  const refused = output.match(/ECONNREFUSED (?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d+)|connect(?:ion)? refused[^\n]*?:(\d{2,5})/i);
+  const refused = output.match(/ECONNREFUSED (?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d+)|connect(?:ion)? refused[^\n]*?:(\d{2,5})|(?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d{2,5})[^\n]*?connect(?:ion)? refused/i);
   if (refused) {
-    const port = refused[1] ?? refused[2];
+    const port = refused[1] ?? refused[2] ?? refused[3];
     const service = PORTS[port] ?? `a service on port ${port}`;
     if (PORTS[port] && NAMED[port]?.test(output)) return { cause: "service", detail: `connection refused on port ${port}; the output names ${service}`, service, serviceNamed: true };
     return { cause: "service", detail: `connection refused on port ${port}`, service };
@@ -600,6 +614,8 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if (aot) return { cause: "missing_tool", detail: aot };
   const lib = output.match(/\b(lib[\w.+-]*?\.so(?:\.[\d.]+)?): cannot open shared object file/);
   if (lib) return { cause: "missing_library", detail: `the system library ${lib[1]} is missing` };
+  const pkgConfig = output.match(/Package ([\w.+-]+) was not found in the pkg-config search path/);
+  if (pkgConfig) return { cause: "missing_library", detail: `the system library ${pkgConfig[1]} is missing` };
   const mod = MISSING_MODULE.map((re) => output.match(re)).filter((m): m is RegExpMatchArray => m !== null).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))[0];
   if (mod) return { cause: "missing_module", detail: `module ${mod[1]} is missing` };
   const network = networkFailure(output);

@@ -320,11 +320,14 @@ function matchCiPython(c: CiCommand, pythonBin: string): string | null {
   return null;
 }
 
+const NON_HERMETIC_PY = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmark|bench)(?:$|[\s/:._=-])/i;
+
 function ciPythonTest(steps: CiCommand[], tree: string, path: string, pythonBin: string, venvBinDir: string): { command: string; source: string; env: Record<string, string> } | null {
-  for (const c of steps) {
-    const cmd = matchCiPython(c, pythonBin);
-    if (cmd) return { command: cmd, source: `${c.file}:${c.line}`, env: c.env };
-  }
+  const hits = steps
+    .map((c, index) => ({ c, index, cmd: matchCiPython(c, pythonBin) }))
+    .filter((x): x is { c: CiCommand; index: number; cmd: string } => x.cmd !== null)
+    .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(NON_HERMETIC_PY.test(a.cmd)) - Number(NON_HERMETIC_PY.test(b.cmd)) || a.index - b.index);
+  if (hits[0]) return { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}`, env: hits[0].c.env };
   const make = ciMakeTest(steps, tree, path, /\b(pytest|unittest|manage\.py\s+test|tox|nox|python3?\s+-m\s+[\w.]+\.tests?)\b/);
   if (make) {
     return { command: `PATH="$PWD/${venvBinDir}:$PATH" ${make.command}`, source: make.source, env: make.env };
@@ -391,12 +394,17 @@ function djangoProject(dir: string): string | null {
 }
 
 const DEFAULT_PYTHON = "3.12";
+const PYTHON_VERSIONS = ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"];
+
+function pythonSpec(dir: string): string | null {
+  const text = pyproject(dir);
+  const poetry = text.match(/^\[tool\.poetry\.dependencies\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1] ?? "";
+  return text.match(/^requires-python\s*=\s*["']([^"']+)["']/m)?.[1] ?? poetry.match(/^python\s*=\s*["']([^"']+)["']/m)?.[1] ?? null;
+}
 
 // The lowest Python a project's requires-python, or Poetry's python dependency, allows.
 export function requiredPython(dir: string): string | null {
-  const text = pyproject(dir);
-  const poetry = text.match(/^\[tool\.poetry\.dependencies\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1] ?? "";
-  const spec = text.match(/^requires-python\s*=\s*["']([^"']+)["']/m)?.[1] ?? poetry.match(/^python\s*=\s*["']([^"']+)["']/m)?.[1];
+  const spec = pythonSpec(dir);
   const m = spec?.match(/(?:>=|\^|~=|==|~)\s*(\d+)\.(\d+)/);
   return m ? `${m[1]}.${m[2]}` : null;
 }
@@ -406,8 +414,69 @@ const newer = (a: string, b: string) => {
   return x[0] !== y[0] ? x[0] > y[0] : x[1] > y[1];
 };
 
-// The default Python, or a newer one when a project needs it, so the image satisfies requires-python.
+function cmpMinor(a: [number, number], b: [number, number]): number {
+  return a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1];
+}
+
+// Whether a pinned Python major.minor satisfies a PEP 440 / Poetry constraint such as ">=3.9,<3.12"
+// or "~=3.11.0". Unrecognized clauses are ignored so they never falsely exclude the default image.
+function pythonAllows(spec: string, version: string): boolean {
+  const [vmaj, vmin] = version.split(".").map(Number);
+  const v: [number, number] = [vmaj, vmin];
+  for (const raw of spec.split(",")) {
+    const clause = raw.trim();
+    if (!clause) continue;
+    const m = clause.match(/^(>=|<=|!=|==|~=|~|\^|>|<)\s*(\d+)\.(\d+)(?:\.(\d+|\*))?/);
+    if (!m) continue;
+    const op = m[1];
+    const t: [number, number] = [Number(m[2]), Number(m[3])];
+    const patch = m[4];
+    const c = cmpMinor(v, t);
+    switch (op) {
+      case ">=":
+        if (c < 0) return false;
+        break;
+      case ">":
+        if (patch && patch !== "*" && Number(patch) >= 0 ? c < 0 : c <= 0) return false;
+        break;
+      case "<=":
+        if (c > 0) return false;
+        break;
+      case "<":
+        if (patch && patch !== "*" && Number(patch) > 0 ? c > 0 : c >= 0) return false;
+        break;
+      case "==":
+        if (c !== 0) return false;
+        break;
+      case "!=":
+        if ((!patch || patch === "*") && c === 0) return false;
+        break;
+      case "~=":
+      case "~":
+        if (patch && patch !== "*" ? c !== 0 : v[0] !== t[0] || c < 0) return false;
+        break;
+      case "^":
+        if (v[0] !== t[0] || c < 0) return false;
+        break;
+      default:
+        break;
+    }
+  }
+  return true;
+}
+
+// The default Python when compatible, else the closest pinned Python that satisfies every
+// project's requires-python constraint (including upper bounds such as "<3.12").
 function pythonFor(dirs: string[]): string {
+  const specs = dirs.map(pythonSpec).filter((s): s is string => s !== null);
+  if (specs.length) {
+    const compat = PYTHON_VERSIONS.filter((v) => specs.every((s) => pythonAllows(s, v)));
+    if (compat.includes(DEFAULT_PYTHON)) return DEFAULT_PYTHON;
+    if (compat.length) {
+      const below = compat.filter((v) => newer(DEFAULT_PYTHON, v));
+      return below.length ? below[below.length - 1] : compat[0];
+    }
+  }
   return dirs.map(requiredPython).filter((v): v is string => v !== null).reduce((best, v) => (newer(v, best) ? v : best), DEFAULT_PYTHON);
 }
 
@@ -441,24 +510,34 @@ function pythonCommands(tree: string, c: Component, ctx: ContractContext): Contr
     : [];
 }
 
-// pytest and unittest.
-function pythonTestCounts(text: string): { passed: number; failed: number; total: number } | null {
-  const num = (re: RegExp) => lastNumber(text, re);
-  const pytest = [...text.matchAll(/((?:\d+\s+(?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)(?:,\s*)?)+)\s+in\s+[\d.]+s\b/g)].pop();
-  if (pytest) {
-    const part = (re: RegExp) => Number(pytest[1].match(re)?.[1] ?? 0);
+// pytest and unittest. Picks whichever summary appears last in stdout and reads unittest's FAILED
+// status only after that final `Ran N tests in` line.
+function pythonTestCounts(raw: string): { passed: number; failed: number; total: number } | null {
+  const text = raw.replace(/\x1b\[[0-9;]*m/g, "");
+  const candidates: { index: number; counts: { passed: number; failed: number; total: number } }[] = [];
+  const pytestMatches = [...text.matchAll(/((?:\d+\s+(?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)(?:,\s*)?)+)\s+in\s+[\d.]+s\b/g)];
+  for (let i = pytestMatches.length - 1; i >= 0; i--) {
+    const m = pytestMatches[i];
+    const part = (re: RegExp) => Number(m[1].match(re)?.[1] ?? 0);
     const passed = part(/(\d+)\s+passed\b/);
     const failed = part(/(\d+)\s+failed\b/) + part(/(\d+)\s+errors?\b/);
     const skipped = part(/(\d+)\s+skipped\b/);
-    if (passed + failed + skipped > 0) return { passed, failed, total: passed + failed };
+    if (passed + failed + skipped > 0) {
+      candidates.push({ index: m.index!, counts: { passed, failed, total: passed + failed } });
+      break;
+    }
   }
+  const ranMatch = [...text.matchAll(/^Ran (\d+) tests? in /gm)].pop();
+  if (ranMatch) {
+    const idx = ranMatch.index!;
+    const ran = Number(ranMatch[1]);
+    const tail = text.slice(idx + ranMatch[0].length);
+    const failed = (lastNumber(tail, /FAILED \((?:failures=(\d+))/m) ?? 0) + (lastNumber(tail, /FAILED \([^)]*errors=(\d+)/m) ?? 0);
+    const skipped = lastNumber(tail, /(?:OK|FAILED) \([^)]*skipped=(\d+)/m) ?? 0;
+    candidates.push({ index: idx, counts: { passed: Math.max(0, ran - failed - skipped), failed, total: ran } });
+  }
+  if (candidates.length) return candidates.reduce((best, cur) => (cur.index > best.index ? cur : best)).counts;
   if (/\bno tests ran in [\d.]+s\b/i.test(text)) return { passed: 0, failed: 0, total: 0 };
-  const ran = num(/^Ran (\d+) tests? in /m);
-  if (ran !== null) {
-    const failed = (num(/FAILED \((?:failures=(\d+))/m) ?? 0) + (num(/FAILED \([^)]*errors=(\d+)/m) ?? 0);
-    const skipped = num(/(?:OK|FAILED) \([^)]*skipped=(\d+)/m) ?? 0;
-    return { passed: Math.max(0, ran - failed - skipped), failed, total: ran };
-  }
   return null;
 }
 
