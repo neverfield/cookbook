@@ -1,4 +1,6 @@
 import { attributes, attributionOf } from "./attribute.ts";
+import { PYTHON_MISSING_MODULE, missingModuleName } from "./diagnose.ts";
+import { isPythonCommand } from "./languages/python.ts";
 import type { Rubric } from "./rubric.ts";
 import { provingPlace, strengthRank } from "./rubric.ts";
 import type { Evidence } from "./types.ts";
@@ -22,9 +24,26 @@ export function hostToolMissing(ev: Evidence): boolean {
   return ev.result === "fail" && ev.where !== "container" && ev.where !== "static" && ev.diagnosis?.cause === "missing_tool";
 }
 
+function isOwnModuleEvidence(ev: Evidence, mod: string): boolean {
+  if (/^(?:\/work\/|\.\.?\/)/.test(mod)) return true;
+  return Boolean(ev.attribution?.grounds?.some((g) => g.kind === "faithful_run" && g.signature.startsWith("a file of the repo's own that is missing:")));
+}
+
+// Outside a container, a missing third-party Python module is a limit of this machine's Python
+// environment rather than a repo defect.
+export function hostPythonModuleMissing(ev: Evidence): string | null {
+  if (ev.result === "pass" || ev.result === "not_run") return null;
+  if (ev.where === "container" || ev.where === "static") return null;
+  const mod = missingModuleName(ev.diagnosis);
+  if (!mod || isOwnModuleEvidence(ev, mod)) return null;
+  if (!isPythonCommand(ev.command) && !PYTHON_MISSING_MODULE.test(`${ev.summary}\n${ev.outputTail ?? ""}`)) return null;
+  return `Python module ${mod} is not installed on this machine`;
+}
+
 export function blockedBy(ev: Evidence): string | null {
   if (ev.blocked) return ev.blocked;
-  return hostToolMissing(ev) ? `${ev.diagnosis!.detail} on this machine` : null;
+  if (hostToolMissing(ev)) return `${ev.diagnosis!.detail} on this machine`;
+  return hostPythonModuleMissing(ev);
 }
 
 function needsContainer(rubric: Rubric, check: string): boolean {

@@ -246,9 +246,17 @@ export function mirrorRefused(output: string): string | null {
 
 // Node, TypeScript and Python name a missing module one way; bundlers and Vite another. The first
 // group that matched is the module.
+export const PYTHON_MISSING_MODULE = /(?:ModuleNotFoundError|ImportError): No module named ['"]?[\w.-]+['"]?|python[\d.]*: No module named [\w.-]+/;
+
+export function missingModuleName(d: Diagnosis | null | undefined): string | null {
+  if (d?.cause !== "missing_module") return null;
+  return d.detail.match(/^module (.+) is missing$/)?.[1] ?? null;
+}
+
 const MISSING_MODULE = [
   /Cannot find (?:module|package) '([^'\n]+)'/,
-  /ModuleNotFoundError: No module named '([^'\n]+)'/,
+  /(?:ModuleNotFoundError|ImportError): No module named ['"]([^'"\n]+)['"]/,
+  /(?:ModuleNotFoundError|ImportError): No module named ([\w.-]+)/,
   /python[\d.]*: No module named ([\w.-]+)/,
   /ERR_MODULE_NOT_FOUND[^\n']*'([^'\n]+)'/,
   /Could not resolve ["']([^"'\n]+)["']/,

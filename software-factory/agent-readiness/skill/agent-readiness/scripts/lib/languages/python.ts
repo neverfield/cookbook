@@ -297,6 +297,49 @@ const UV_RUN_PREFIX = /^uv\s+run(?:\s+(?:--(?:frozen|locked|no-sync|all-extras|a
 const POETRY_RUN_PREFIX = /^poetry\s+run\s+/;
 const TOX_LINT_ONLY = /(?:^|\s)(?:-e|-s|--session)(?:=|\s+)['"]?(?:lint|flake8|mypy|ruff|black|isort|format|fmt|docs?|typecheck|typing|style|pre-commit)['"]?(?=\s|$)/i;
 const IGNORED_PY_DIRS = new Set(["tests", "test", "docs", "doc", "scripts", "examples", "benchmarks", "build", "dist", "node_modules", "venv", ".venv", ".readiness-venv"]);
+const NON_SOURCE_PY_DIRS = new Set(["node_modules", "venv", ".venv", ".readiness-venv", "__pycache__", "build", "dist", ".git", ".tox", ".nox", ".pytest_cache"]);
+const PYTHON_COMMAND = /(?:^|[\s/])(?:python(?:3(?:\.\d+)?)?|pytest|tox|nox|uv|poetry)\b|\bmanage\.py\b/i;
+
+export function isPythonCommand(command: string | undefined): boolean {
+  return Boolean(command && PYTHON_COMMAND.test(command));
+}
+
+function hasPyDir(p: string): boolean {
+  if (!exists(p)) return false;
+  try {
+    return readdirSync(p, { withFileTypes: true }).some((e) => (e.isFile() && e.name.endsWith(".py")) || (e.isDirectory() && !e.name.startsWith(".") && exists(join(p, e.name, "__init__.py"))));
+  } catch {
+    return false;
+  }
+}
+
+// Whether a missing Python module refers to the repo's own code rather than an uninstalled
+// third-party package: a file path in the work tree, a missing submodule of a package or source
+// directory present in the tree, or the project's own declared package name when absent on disk.
+export function isRepoLocalPythonModule(root: string | undefined, cwd: string | undefined, mod: string): boolean {
+  if (/^(?:\/work\/|\.\.?\/)/.test(mod)) return true;
+  if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(mod)) return false;
+  if (!root) return false;
+  const parts = mod.split(".");
+  const top = parts[0];
+  if (NON_SOURCE_PY_DIRS.has(top)) return false;
+  const dir = join(root, cwd ?? ".");
+  const bases = [dir, join(dir, "src"), join(dir, "lib")];
+  if (cwd && cwd !== ".") bases.push(root, join(root, "src"), join(root, "lib"));
+  const topExistsIn = (base: string) => exists(join(base, top, "__init__.py")) || exists(join(base, `${top}.py`)) || hasPyDir(join(base, top));
+  if (parts.length > 1) {
+    for (const base of bases) {
+      if (!topExistsIn(base)) continue;
+      const target = join(base, ...parts);
+      if (!exists(`${target}.py`) && !exists(join(target, "__init__.py"))) return true;
+    }
+    return false;
+  }
+  const text = pyproject(dir);
+  const projectName = (tomlSection(text, "project").match(/^name\s*=\s*["']([^"']+)["']/m)?.[1] ?? tomlSection(text, "tool.poetry").match(/^name\s*=\s*["']([^"']+)["']/m)?.[1])?.replace(/-/g, "_");
+  if (projectName && projectName === top && !bases.some(topExistsIn)) return true;
+  return false;
+}
 
 function matchCiPython(c: CiCommand, pythonBin: string): string | null {
   if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) return null;
