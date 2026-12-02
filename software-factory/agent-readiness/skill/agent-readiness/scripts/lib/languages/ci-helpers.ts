@@ -156,6 +156,13 @@ function stepDir(lines: string[], at: number, keyCol: number): string | null {
   return ".";
 }
 
+function jobName(lines: string[], at: number, keyCol: number): string | undefined {
+  const start = stepStart(lines, at, keyCol);
+  let job = start;
+  while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
+  return lines[job]?.match(/^ {2}([\w-]+):\s*$/)?.[1];
+}
+
 function jobNonLinux(lines: string[], at: number, keyCol: number): boolean {
   const start = stepStart(lines, at, keyCol);
   let job = start;
@@ -261,6 +268,7 @@ export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[
       const env = stepEnv(lines, i, keyCol);
       const nonLinux = jobNonLinux(lines, i, keyCol);
       const stepLine = i + 1;
+      const job = jobName(lines, i, keyCol);
       let stepCwd: string | null = dir;
       for (const c of stepCommands(lines, i, keyCol, m[3])) {
         if (stepCwd === null) break;
@@ -279,7 +287,7 @@ export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[
             if (!subshell) stepCwd = next;
             continue;
           }
-          out.push({ file, line: c.line, stepLine, cwd, command: part, env, ...(nonLinux ? { nonLinux: true } : {}) });
+          out.push({ file, line: c.line, stepLine, cwd, command: part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}) });
         }
       }
     });
@@ -358,6 +366,27 @@ function targetRuns(rules: Map<string, MakeRule>, target: string, runnerRe: RegE
   if (rule.recipe.some((r) => runnerRe.test(r))) return true;
   const called = rule.recipe.flatMap((r) => [...r.matchAll(MAKE_CALL)].map((m) => m[1]));
   return [...rule.deps, ...called].some((t) => targetRuns(rules, t, runnerRe, seen));
+}
+
+// Recipe lines of a Makefile target (following prerequisite targets once), split on `&&` and `;`.
+export function makefileTargetCommands(tree: string, path: string, target: string): string[] {
+  const mf = makefilePath(tree, path);
+  if (!mf) return [];
+  const rules = parseMakefileRules(readText(mf));
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const visit = (t: string) => {
+    if (seen.has(t)) return;
+    seen.add(t);
+    const rule = rules.get(t);
+    if (!rule) return;
+    for (const dep of rule.deps) visit(dep);
+    for (const line of rule.recipe) {
+      for (const part of line.split(/\s*(?:&&|;)\s*/).map((s) => s.trim()).filter(Boolean)) out.push(part);
+    }
+  };
+  visit(target);
+  return out;
 }
 
 const TEST_TARGET_NAME = /(^|[-_/:.])(test|tests|spec|specs|check|verify|unit|ci)([-_/:.]|$)/i;

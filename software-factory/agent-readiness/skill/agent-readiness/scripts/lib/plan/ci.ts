@@ -16,6 +16,8 @@ export interface CiCommand {
   env: Record<string, string>;
   // True when the enclosing job's `runs-on` targets only Windows or macOS, not Linux.
   nonLinux?: boolean;
+  // The enclosing GitHub Actions job key when present.
+  job?: string;
 }
 
 // Every command the workflows' run steps run, split at `&&` and `;`, with `cd dir` applied.
