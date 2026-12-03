@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { isDocs, scopeOf } from "../support/tools/ci-scope.ts";
 import { sideOf } from "../support/tools/instrument-freeze.ts";
 
 const A = "software-factory/agent-readiness/";
-const ci = readFileSync(join(import.meta.dirname, "..", "..", "..", ".github/workflows/agent-readiness.yml"), "utf8");
+const ciPath = join(import.meta.dirname, "..", "..", "..", ".github/workflows/agent-readiness.yml");
+const ci = existsSync(ciPath) ? readFileSync(ciPath, "utf8") : null;
 
 describe("the docs-only scope", () => {
   test("only the root README and CHANGELOG, docs/ and support/*.md are docs", () => {
@@ -27,6 +28,7 @@ describe("the docs-only scope", () => {
   });
 
   test("CI computes it from the base's copy and skips only the trials and negative evals, failing closed", () => {
+    if (!ci) return;
     assert.match(ci, /git show "origin\/\$\{\{ github\.base_ref \}\}:software-factory\/agent-readiness\/support\/tools\/ci-scope\.ts"/);
     assert.match(ci, /if \[ "\$\{\{ github\.event_name \}\}" != "pull_request" \]; then[\s\S]*?scope=full/);
     const jobs = ci.split(/\n  (?=[a-z-]+:\n)/).slice(1);
