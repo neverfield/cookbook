@@ -168,7 +168,7 @@ jobs:
         run: |
           # Only a push run on the base branch at the base tip, never a pull request's own run.
           run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/agent-readiness.yml/runs?event=push&branch=$BASE_REF&head_sha=$BASE_SHA&status=completed" \
-            --jq "[.workflow_runs[] | select(.event == \"push\" and .head_branch == \"$BASE_REF\" and .head_sha == \"$BASE_SHA\")][0].id // empty")
+            --jq "[.workflow_runs[] | select(.event == \"push\" and .head_branch == \"$BASE_REF\" and .head_sha == \"$BASE_SHA\")][0].id // empty" 2>/dev/null) || run_id=""
           if [ -z "$run_id" ]; then echo "No push run of $BASE_REF at ${BASE_SHA:0:7}: every trial runs live."; exit 0; fi
           dir="$RUNNER_TEMP/trial-evidence"
           if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --pattern 'trial-evidence-*' --dir "$RUNNER_TEMP/evidence-artifacts"; then
