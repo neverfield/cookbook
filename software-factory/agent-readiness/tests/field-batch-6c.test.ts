@@ -5,15 +5,19 @@ import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { structuralArtifacts } from "../skill/agent-readiness/scripts/lib/discover/inventory.ts";
 import { addEvidence } from "../skill/agent-readiness/scripts/lib/evidence.ts";
+import { componentPolicy } from "../skill/agent-readiness/scripts/lib/policy.ts";
 import { buildProfile, classifyProfileArchetypes } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { effectiveCommandTimeoutSec, failFastMutantCommand } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import {
   checkApiBreakingDiff,
+  checkExternalApiFidelity,
   checkMigrationsAndContracts,
   componentMigrationFiles,
   discoverApiSpecs,
+  hasRootMigratingSibling,
+  isHttpApiService,
 } from "../skill/agent-readiness/scripts/lib/service-checks.ts";
 import { staticSignals } from "../skill/agent-readiness/scripts/lib/signals.ts";
 import { instructionItems } from "../skill/agent-readiness/scripts/lib/static.ts";
@@ -197,6 +201,154 @@ describe("Wave 6c Item 1: shared root migrations across DB subfolders & root API
     });
     assert.equal(appDiff.outcome, "exempt");
   });
+
+  test("Wave 6c R2 P2-1: sibling with local migrations does not claim root migrations away from non-migrating DB api", async () => {
+    const files = [
+      "prisma/migrations/001_init.sql",
+      "auth/migrations/001_auth.sql",
+      "auth/package.json",
+      "api/package.json",
+      "api/src/index.ts",
+    ];
+    const tree = makeTree({
+      "prisma/migrations/001_init.sql": "CREATE TABLE users (id INT PRIMARY KEY);\n",
+      "auth/migrations/001_auth.sql": "CREATE TABLE sessions (id INT PRIMARY KEY);\n",
+      "auth/package.json": JSON.stringify({ name: "auth", scripts: { "db:migrate": "prisma migrate deploy" } }),
+      "api/package.json": JSON.stringify({ name: "api", dependencies: { express: "^4.19.0", pg: "^8.0.0" } }),
+    });
+    const comps = [
+      { id: "auth", path: "auth" },
+      { id: "api", path: "api" },
+    ];
+    const cmds = new Map<string, string | null>([
+      ["auth", "npm run db:migrate"],
+      ["api", null],
+    ]);
+
+    // auth migrates its own local auth/migrations/, so it does NOT own root prisma/migrations/.
+    const siblingOwnsRoot = hasRootMigratingSibling(files, comps, "api", cmds, tree);
+    assert.equal(siblingOwnsRoot, false);
+    assert.deepEqual(
+      componentMigrationFiles(files, "api", {
+        allowRootFallback: true,
+        otherComponentPaths: ["auth"],
+        hasMigrationCommand: false,
+        siblingHasMigrationCommand: siblingOwnsRoot,
+      }),
+      ["prisma/migrations/001_init.sql"],
+    );
+
+    const apiMig = await checkMigrationsAndContracts({
+      classification: serviceCls("api", "api"),
+      tree,
+      files,
+      migrationCommand: null,
+      otherComponentPaths: ["auth"],
+      siblingHasMigrationCommand: siblingOwnsRoot,
+    });
+    assert.equal(apiMig.outcome, "not_met");
+    assert.match(apiMig.summary, /prisma\/migrations\/001_init\.sql/);
+
+    // Contrast: when auth has NO local migrations, its db:migrate command owns root migrations.
+    const rootOnlyFiles = files.filter((f) => f !== "auth/migrations/001_auth.sql");
+    assert.equal(hasRootMigratingSibling(rootOnlyFiles, comps, "api", cmds, tree), true);
+  });
+
+  test("Wave 6c R2 P2-2: root OpenAPI spec inherits onto HTTP API service only, not background workers or unrelated multi-HTTP siblings", async () => {
+    const openapi = "openapi: 3.0.3\ninfo:\n  title: Demo API\n  version: 1.0.0\npaths:\n  /health:\n    get:\n      responses:\n        '200':\n          description: ok\n";
+    const files = [
+      "docs/api/openapi.yml",
+      "api/package.json",
+      "api/src/index.ts",
+      "worker/package.json",
+      "worker/src/worker.ts",
+    ];
+    const tree = makeTree({
+      "docs/api/openapi.yml": openapi,
+      "api/package.json": JSON.stringify({ name: "api", dependencies: { express: "^4.19.0" } }),
+      "worker/package.json": JSON.stringify({ name: "worker", dependencies: { bullmq: "^5.0.0", pg: "^8.0.0" } }),
+    });
+
+    const apiCls = serviceCls("api", "api", { signals: ["runtime server dependency (express)"], backingStores: [] });
+    const workerCls = serviceCls("worker", "worker", {
+      signals: ["runtime server dependency (bullmq)", "package.json start script"],
+      backingStores: ["postgres"],
+      externalApis: ["stripe"],
+    });
+    assert.equal(isHttpApiService(apiCls), true);
+    assert.equal(isHttpApiService(workerCls), false);
+
+    // api is the sole HTTP API service -> inherits docs/api/openapi.yml; worker does NOT.
+    const apiMig = await checkMigrationsAndContracts({
+      classification: apiCls,
+      tree,
+      files,
+      otherComponentPaths: ["worker"],
+      siblingHttpServicePaths: [],
+    });
+    assert.equal(apiMig.outcome, "pass");
+    assert.equal(apiMig.details?.specsChecked, 1);
+
+    const workerMig = await checkMigrationsAndContracts({
+      classification: workerCls,
+      tree,
+      files,
+      otherComponentPaths: ["api"],
+      siblingHttpServicePaths: ["api"],
+    });
+    assert.equal(workerMig.outcome, "pass");
+    assert.equal(workerMig.details?.specsChecked, 0);
+
+    const workerDiff = checkApiBreakingDiff({
+      classification: workerCls,
+      repo: tree,
+      tree,
+      files,
+      otherComponentPaths: ["api"],
+      siblingHttpServicePaths: ["api"],
+      baseTexts: {
+        "docs/api/openapi.yml": `${openapi}  /users:\n    get:\n      responses:\n        '200':\n          description: ok\n`,
+      },
+    });
+    assert.equal(workerDiff.outcome, "exempt");
+
+    // External API fidelity on worker must not silently borrow root HTTP OpenAPI spec as its vendor contract.
+    const workerFidelity = checkExternalApiFidelity({
+      classification: workerCls,
+      policy: componentPolicy(null, "worker"),
+      tree,
+      files,
+      otherComponentPaths: ["api"],
+      siblingHttpServicePaths: ["api"],
+    });
+    assert.equal(workerFidelity.outcome, "not_met");
+    assert.equal(workerFidelity.details?.contractPath, null);
+
+    // Multiple unrelated HTTP services without local specs do NOT blindly fan out a generic root spec,
+    // while a component-named root spec still attributes to that component only.
+    const multiFiles = [
+      "docs/openapi.yml",
+      "docs/openapi-billing.yml",
+      "orders/package.json",
+      "billing/package.json",
+    ];
+    assert.deepEqual(
+      discoverApiSpecs(multiFiles, "orders", {
+        allowRootFallback: true,
+        otherComponentPaths: ["billing"],
+        siblingHttpServicePaths: ["billing"],
+      }),
+      [],
+    );
+    assert.deepEqual(
+      discoverApiSpecs(multiFiles, "billing", {
+        allowRootFallback: true,
+        otherComponentPaths: ["orders"],
+        siblingHttpServicePaths: ["orders"],
+      }),
+      [{ path: "docs/openapi-billing.yml", kind: "openapi" }],
+    );
+  });
 });
 
 describe("Wave 6c Item 2: Rust build.rs compile-time env reads & assessed-only otherComponentPaths", () => {
@@ -304,13 +456,15 @@ describe("Wave 6c Item 3: failFastMutantCommand wrappers & test-timeout scaling 
     assert.equal(failFastMutantCommand("coverage run -m pytest -x"), "coverage run -m pytest -x");
   });
 
-  test("caps test-command timeout scaling at 50% of component budget while preserving cmd.timeoutSec floor", () => {
-    // 15 min component budget (900s) with standard 600s command timeout -> stays 600s (not 765s = 85%).
-    assert.equal(effectiveCommandTimeoutSec({ kind: "test", timeoutSec: 600 }, 15 * 60_000), 600);
-    // 30 min component budget (1800s) with 600s command timeout -> scales to 900s (50%, not 1530s = 85%).
-    assert.equal(effectiveCommandTimeoutSec({ kind: "test", timeoutSec: 600 }, 30 * 60_000), 900);
-    // 15 min budget with smaller 60s timeout -> scales to 450s (50%).
-    assert.equal(effectiveCommandTimeoutSec({ kind: "test", timeoutSec: 60 }, 15 * 60_000), 450);
+  test("caps test-command timeout scaling at 70% of component budget while preserving cmd.timeoutSec floor", () => {
+    // 15 min component budget (900s) with standard 600s command timeout -> scales to 630s (70%, below old 765s = 85%).
+    assert.equal(effectiveCommandTimeoutSec({ kind: "test", timeoutSec: 600 }, 15 * 60_000), 630);
+    // 30 min component budget (1800s) with 600s command timeout -> scales to 1260s (70%, reserving 9m for faults/service checks).
+    assert.equal(effectiveCommandTimeoutSec({ kind: "test", timeoutSec: 600 }, 30 * 60_000), 1260);
+    // 45 min JVM/.NET component budget (2700s) with 1200s floor -> scales to 1890s (70%, letting 25-30m suites finish).
+    assert.equal(effectiveCommandTimeoutSec({ kind: "test", timeoutSec: 1200 }, 45 * 60_000), 1890);
+    // Floor preservation when 70% of budget is below cmd.timeoutSec (e.g. 10 min budget = 600s, 70% = 420s < 600s).
+    assert.equal(effectiveCommandTimeoutSec({ kind: "test", timeoutSec: 600 }, 10 * 60_000), 600);
     // Non-test commands always keep cmd.timeoutSec untouched.
     assert.equal(effectiveCommandTimeoutSec({ kind: "build", timeoutSec: 300 }, 30 * 60_000), 300);
   });
@@ -325,6 +479,7 @@ describe("Wave 6c Item 4: LONG_RUNNING path-argument precision & tests/ compose 
       }),
       "Makefile": "html:\n\techo built\nserve:\n\tpython3 -m http.server\n",
       "tests/serve/test_ok.py": "def test_ok(): assert True\n",
+      "tests/dev/test_ok.py": "def test_dev(): assert True\n",
       "docs/dev/Makefile": "html:\n\techo docs\n",
       "bin/dev": "#!/bin/sh\necho dev\n",
       "scripts/serve": "#!/bin/sh\necho serve\n",
@@ -332,10 +487,15 @@ describe("Wave 6c Item 4: LONG_RUNNING path-argument precision & tests/ compose 
         "# Dev",
         "```bash",
         "pytest tests/serve",
+        "pytest tests/dev/test_ok.py",
         "cd docs/dev && make html",
         "bin/dev",
         "./bin/dev",
         "./scripts/serve",
+        "bundle exec bin/dev",
+        "bundle exec ./bin/dev",
+        "poetry run scripts/serve",
+        "uv run scripts/dev",
         "npm run dev",
         "npm run build:watch",
         "make serve",
@@ -362,17 +522,23 @@ describe("Wave 6c Item 4: LONG_RUNNING path-argument precision & tests/ compose 
     const byCmd = new Map(items.filter((i) => i.kind === "command").map((i) => [i.text, i.category]));
 
     assert.equal(byCmd.get("pytest tests/serve"), "replay");
+    assert.equal(byCmd.get("pytest tests/dev/test_ok.py"), "replay");
     assert.equal(byCmd.get("cd docs/dev && make html"), "replay");
     assert.equal(byCmd.get("bin/dev"), "long_running");
     assert.equal(byCmd.get("./bin/dev"), "long_running");
     assert.equal(byCmd.get("./scripts/serve"), "long_running");
+    assert.equal(byCmd.get("bundle exec bin/dev"), "long_running");
+    assert.equal(byCmd.get("bundle exec ./bin/dev"), "long_running");
+    assert.equal(byCmd.get("poetry run scripts/serve"), "long_running");
+    assert.equal(byCmd.get("uv run scripts/dev"), "long_running");
     assert.equal(byCmd.get("npm run dev"), "long_running");
     assert.equal(byCmd.get("npm run build:watch"), "long_running");
     assert.equal(byCmd.get("make serve"), "long_running");
   });
 
-  test("discovers compose files under test/ and tests/ while keeping test fixture manifests/dockerfiles/examples excluded", () => {
+  test("Wave 6c R2 P1-1: keeps tests/ compose files in testComposeFiles (for emulation only) so Go/Rust/Python/npm libraries stay libraries", () => {
     const files = [
+      "docker-compose.yml",
       "tests/docker-compose.yml",
       "test/compose.yaml",
       "tests/Dockerfile",
@@ -383,10 +549,72 @@ describe("Wave 6c Item 4: LONG_RUNNING path-argument precision & tests/ compose 
       "fixtures/docker-compose.yml",
     ];
     const artifacts = structuralArtifacts(files, ".");
-    assert.deepEqual(artifacts.composeFiles.sort(), ["test/compose.yaml", "tests/docker-compose.yml"]);
+    assert.deepEqual(artifacts.composeFiles, ["docker-compose.yml"]);
+    assert.deepEqual(artifacts.testComposeFiles.sort(), ["test/compose.yaml", "tests/docker-compose.yml"]);
     assert.deepEqual(artifacts.dockerfiles, []);
     assert.deepEqual(artifacts.migrations, []);
     assert.deepEqual(artifacts.apiSpecs, []);
+
+    const rubric = loadRubric("2027-01");
+    const redisCompose = "services:\n  redis:\n    image: redis:7-alpine\n    ports:\n      - '6379:6379'\n";
+
+    // 1. Go client library with tests/docker-compose.yml -> stays library (not service).
+    const goLib = makeTree({
+      "go.mod": "module example.com/redisclient\n\ngo 1.22\n",
+      "client.go": "package redisclient\n\nfunc Ping() string { return \"PONG\" }\n",
+      "tests/docker-compose.yml": redisCompose,
+    });
+    const goFiles = listFiles(goLib, { includeHidden: true });
+    const goProf = buildProfile(goLib, goLib, rubric);
+    const goCls = classifyProfileArchetypes(goLib, goProf, goFiles)[goProf.components[0].id];
+    assert.equal(goCls.archetype, "library", `Go library misclassified: ${JSON.stringify(goCls)}`);
+    assert.equal(goCls.requiresServiceGates, false);
+    assert.deepEqual(structuralArtifacts(goFiles, ".", [], [], goLib).testComposeFiles, ["tests/docker-compose.yml"]);
+
+    // 2. Rust library crate with tests/docker-compose.yml -> stays library (not service).
+    const rsLib = makeTree({
+      "Cargo.toml": '[package]\nname = "redis-client"\nversion = "0.1.0"\nedition = "2021"\n',
+      "src/lib.rs": "pub fn ping() -> &'static str { \"PONG\" }\n",
+      "tests/docker-compose.yml": redisCompose,
+    });
+    const rsFiles = listFiles(rsLib, { includeHidden: true });
+    const rsProf = buildProfile(rsLib, rsLib, rubric);
+    const rsCls = classifyProfileArchetypes(rsLib, rsProf, rsFiles)[rsProf.components[0].id];
+    assert.equal(rsCls.archetype, "library", `Rust library misclassified: ${JSON.stringify(rsCls)}`);
+    assert.equal(rsCls.requiresServiceGates, false);
+    assert.deepEqual(structuralArtifacts(rsFiles, ".", [], [], rsLib).testComposeFiles, ["tests/docker-compose.yml"]);
+
+    // 3. Python library package with tests/docker-compose.yml -> stays library (not undetermined/service).
+    const pyLib = makeTree({
+      "pyproject.toml": '[build-system]\nrequires = ["hatchling"]\nbuild-backend = "hatchling.build"\n\n[project]\nname = "redis-client"\nversion = "0.1.0"\n',
+      "src/redis_client/__init__.py": "def ping():\n    return 'PONG'\n",
+      "tests/docker-compose.yml": redisCompose,
+    });
+    const pyFiles = listFiles(pyLib, { includeHidden: true });
+    const pyProf = buildProfile(pyLib, pyLib, rubric);
+    const pyCls = classifyProfileArchetypes(pyLib, pyProf, pyFiles)[pyProf.components[0].id];
+    assert.equal(pyCls.archetype, "library", `Python library misclassified: ${JSON.stringify(pyCls)}`);
+    assert.equal(pyCls.requiresServiceGates, false);
+    assert.deepEqual(structuralArtifacts(pyFiles, ".", [], [], pyLib).testComposeFiles, ["tests/docker-compose.yml"]);
+
+    // 4. npm library package with tests/docker-compose.yml -> stays library (not undetermined/service).
+    const npmLib = makeTree({
+      "package.json": JSON.stringify({
+        name: "redis-client",
+        version: "0.1.0",
+        main: "./dist/index.js",
+        types: "./dist/index.d.ts",
+        exports: { ".": "./dist/index.js" },
+      }),
+      "src/index.ts": "export const ping = () => 'PONG';\n",
+      "tests/docker-compose.yml": redisCompose,
+    });
+    const npmFiles = listFiles(npmLib, { includeHidden: true });
+    const npmProf = buildProfile(npmLib, npmLib, rubric);
+    const npmCls = classifyProfileArchetypes(npmLib, npmProf, npmFiles)[npmProf.components[0].id];
+    assert.equal(npmCls.archetype, "library", `npm library misclassified: ${JSON.stringify(npmCls)}`);
+    assert.equal(npmCls.requiresServiceGates, false);
+    assert.deepEqual(structuralArtifacts(npmFiles, ".", [], [], npmLib).testComposeFiles, ["tests/docker-compose.yml"]);
   });
 });
 
@@ -434,6 +662,20 @@ describe("Wave 6c Item 5 & Item 7: byte-budgeted hasWsServer, Go .ListenAndServe
     const mcpCls = classifyProfileArchetypes(mcpTree, mcpProfile, listFiles(mcpTree, { includeHidden: true }))[mcpProfile.components[0].id];
     assert.equal(mcpCls.archetype, "cli");
     assert.ok(!mcpCls.signals.some((s) => /runtime server dependency \(ws\)/.test(s)));
+
+    // 3. Wave 6c R2 Nit 2: `$`-containing alias in `import $ws from "ws"` is regex-escaped safely.
+    const dollarTree = makeTree({
+      "package.json": JSON.stringify({
+        name: "dollar-ws-svc",
+        bin: { cli: "./bin/cli.js" },
+        dependencies: { ws: "^8.18.0" },
+      }),
+      "src/index.ts": 'import $ws from "ws";\nexport const wss = new $ws.Server({ port: 8080 });\n',
+    });
+    const dollarProfile = buildProfile(dollarTree, dollarTree, rubric);
+    const dollarCls = classifyProfileArchetypes(dollarTree, dollarProfile, listFiles(dollarTree, { includeHidden: true }))[dollarProfile.components[0].id];
+    assert.equal(dollarCls.archetype, "service");
+    assert.ok(dollarCls.signals.some((s) => /ws/.test(s)));
   });
 
   test("detects Go *http.Server .ListenAndServe() and .ListenAndServeTLS() without matching arbitrary .Serve()", () => {
