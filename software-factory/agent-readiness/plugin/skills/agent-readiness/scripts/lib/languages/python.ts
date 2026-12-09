@@ -1098,10 +1098,12 @@ const pip: Ecosystem = {
     const extraPkgs = [...extraPkgSet].sort();
     const extraFlags = extraPkgs.map((p) => ` ${formatPipPkg(p)}`).join("");
     const pipBase = `${VENV}/bin/pip install -q --disable-pip-version-check`;
+    // Fall back to `virtualenv` or `uv venv` when the host Python lacks `ensurepip`/`python3-venv`.
+    const makeVenv = `(python3 -m venv ${VENV} || (command -v virtualenv >/dev/null 2>&1 && virtualenv -q ${VENV}) || (command -v uv >/dev/null 2>&1 && uv venv -q ${VENV}))`;
 
     let command: string;
     if (groups.length === 0) {
-      command = `python3 -m venv ${VENV} && ${pipBase}${baseReq}${extraFlags}`;
+      command = `${makeVenv} && ${pipBase}${baseReq}${extraFlags}`;
     } else {
       // pip added PEP 735 `--group` in 25.1; probe support in the venv so older pip (such as
       // ensurepip in python:3.9..3.13 images) falls back cleanly to resolved packages or a pip upgrade.
@@ -1115,7 +1117,7 @@ const pip: Ecosystem = {
       const fallbackInstall = resolved.unresolved
         ? (resolved.packages.length > 0 ? `(${upgradeAndInstall}) || ${resolvedInstall}` : upgradeAndInstall)
         : resolvedInstall;
-      command = `python3 -m venv ${VENV} && case "$(${VENV}/bin/pip install --help 2>/dev/null)" in *"--group "*|*"--group="*) ${nativeInstall} ;; *) ${fallbackInstall} ;; esac`;
+      command = `${makeVenv} && case "$(${VENV}/bin/pip install --help 2>/dev/null)" in *"--group "*|*"--group="*) ${nativeInstall} ;; *) ${fallbackInstall} ;; esac`;
     }
 
     const why = [
@@ -1127,10 +1129,23 @@ const pip: Ecosystem = {
   },
   unpinned: (tree, path) => {
     const req = join(tree, path, "requirements.txt");
-    const lines = exists(req) ? readText(req).split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("-")) : [];
+    const rawLines = exists(req) ? readText(req).split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")) : [];
+    const editableLines = rawLines.filter((l) => /^(?:-e|--editable)(?:\s|=|$)/.test(l));
+    const lines = rawLines.filter((l) => !l.startsWith("-"));
     const loose = lines.filter((l) => !l.includes("=="));
     if (lines.length === 0) return exists(join(tree, path, "pyproject.toml")) ? "pyproject.toml doesn't pin exact versions, and no pinned requirements.txt or lockfile is committed" : "no requirements file or lockfile";
     if (loose.length > 0) return `requirements.txt doesn't pin exact versions for ${loose.length} of ${lines.length} packages`;
+    // `-e .` / `-e .[extra]` alongside pyproject.toml installs the project's own declared
+    // dependencies, which are unpinned unless every declared runtime dependency uses `==`.
+    if (editableLines.length > 0 && exists(join(tree, path, "pyproject.toml"))) {
+      const py = pyproject(join(tree, path));
+      const depsBlock = py.match(/^dependencies\s*=\s*\[([\s\S]*?)\]/m)?.[1] ?? "";
+      const projectDeps = [...depsBlock.matchAll(/["']([^"']+)["']/g)].map((m) => m[1].trim()).filter(Boolean);
+      const hasEditableExtras = editableLines.some((l) => /\[[^\]]+\]/.test(l));
+      if (projectDeps.some((d) => !d.includes("==")) || (hasEditableExtras && projectDeps.length === 0)) {
+        return "requirements.txt installs an editable project (-e) whose dependencies are not pinned with ==";
+      }
+    }
     return null;
   },
 };
@@ -2123,27 +2138,48 @@ function pythonCiChecks(tree: string, c: Component, ctx: ContractContext): Contr
           hasLint = true;
         }
       } else {
-        const scriptMatch = unwrapped.match(/^(?:(?:bash|sh)\s+)?((?:\.\/)?[\w./-]*lint[\w./-]*\.sh)$/);
+        const scriptMatch = unwrapped.match(/^(?:(?:bash|sh)\s+)?((?:\.\/)?[\w./-]*(?:lint|check|typecheck|typing)[\w./-]*(?:\.sh)?)$/);
         if (scriptMatch) {
           try {
             const full = containedPath(tree, [step.cwd ?? c.path, scriptMatch[1]], step.file);
             const scriptText = exists(full) ? readText(full) : "";
             const scriptTools = [...new Set([...scriptText.matchAll(/\b(ruff|flake8|mypy|pyright|basedpyright)\b/g)].map((m) => m[1]))];
+            const hasLintTool = scriptTools.some((t) => t === "ruff" || t === "flake8");
+            const hasTypeTool = scriptTools.some((t) => t === "mypy" || t === "pyright" || t === "basedpyright");
             if (scriptTools.length > 0 && !/--fix\b/.test(scriptText) && scriptTools.every((t) => installed.has(t))) {
-              out.push({
-                id: `cmd-${c.id}-lint`,
-                kind: "lint",
-                component: c.id,
-                cwd: c.path,
-                command: `export PATH="$PWD/${venvBinDir}:$PATH" VIRTUAL_ENV="$PWD/${venvDir}"; ${withEnv(unwrapped)}`,
-                source: `${step.file}:${step.line}`,
-                reason: "the lint script CI runs",
-                timeoutSec: ctx.timeoutSec,
-                tier: "ci",
-                confidence: "declared",
-                ...(Object.keys(step.env).length ? { env: step.env } : {}),
-              });
-              hasLint = true;
+              const wrappedCmd = `export PATH="$PWD/${venvBinDir}:$PATH" VIRTUAL_ENV="$PWD/${venvDir}"; ${withEnv(unwrapped)}`;
+              if (hasLintTool && !hasLint) {
+                out.push({
+                  id: `cmd-${c.id}-lint`,
+                  kind: "lint",
+                  component: c.id,
+                  cwd: c.path,
+                  command: wrappedCmd,
+                  source: `${step.file}:${step.line}`,
+                  reason: "the lint script CI runs",
+                  timeoutSec: ctx.timeoutSec,
+                  tier: "ci",
+                  confidence: "declared",
+                  ...(Object.keys(step.env).length ? { env: step.env } : {}),
+                });
+                hasLint = true;
+              }
+              if (hasTypeTool && !hasTypecheck) {
+                out.push({
+                  id: `cmd-${c.id}-typecheck`,
+                  kind: "typecheck",
+                  component: c.id,
+                  cwd: c.path,
+                  command: wrappedCmd,
+                  source: `${step.file}:${step.line}`,
+                  reason: "the type-check script CI runs",
+                  timeoutSec: ctx.timeoutSec,
+                  tier: "ci",
+                  confidence: "declared",
+                  ...(Object.keys(step.env).length ? { env: step.env } : {}),
+                });
+                hasTypecheck = true;
+              }
             }
           } catch {
             // Outside repo; skip.

@@ -190,7 +190,8 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     const s = r.scale[L];
     const state = here !== null && here >= L ? "reached" : (here ?? -1) + 1 === L ? "next" : "later";
     const needs = L === 1 ? r.details.levelRules.level1 : L === 2 ? r.details.levelRules.level2 : `Level ${L} means: ${s.meaning.charAt(0).toLowerCase()}${s.meaning.slice(1).replace(/\.$/, "")}`;
-    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L, r) ? ", experimental" : ""})`, "", `${needs}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : ""}`, "");
+    const yardstick = L === 3 && r.details.levelRules.levels3and4 ? ` ${r.details.levelRules.levels3and4}.` : "";
+    out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L, r) ? ", experimental" : ""})`, "", `${needs}.${yardstick}`, "");
     const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
     if (items.length) out.push(...items.map(step), "");
     else if (state !== "reached") out.push(state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached.", "");
@@ -244,7 +245,25 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     out.push(`| \`${c.id}\`${c.active ? "" : " (under 10%)"} | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${Math.round(c.changeShare * 100)}% | ${levelCell(c.level, c.couldBe, c.unproven, c.status)} |`);
     for (const s of c.scenarios) out.push(`| \`${c.id}\` › ${s.label} | | | | | | ${levelCell(s.level, s.couldBe, s.unproven)} |`);
   }
-  for (const c of comps.excluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${c.reason.startsWith("not a component") ? "n/a" : `${Math.round(c.changeShare * 100)}%`} | not assessed: ${c.reason} |`);
+  const nonSatExcluded = comps.excluded.filter((c) => !c.reason.startsWith("not a component"));
+  const satExcluded = comps.excluded.filter((c) => c.reason.startsWith("not a component"));
+  for (const c of nonSatExcluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${Math.round(c.changeShare * 100)}% | not assessed: ${c.reason} |`);
+  if (satExcluded.length <= 10) {
+    for (const c of satExcluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | n/a | not assessed: ${c.reason} |`);
+  } else {
+    // Group large satellite lists by parent directory to keep report.md concise.
+    const groups = new Map<string, typeof satExcluded>();
+    for (const c of satExcluded) {
+      const top = c.path.includes("/") ? `${c.path.split("/")[0]}/*` : c.path;
+      groups.set(top, [...(groups.get(top) ?? []), c]);
+    }
+    for (const [prefix, items] of [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))) {
+      const toolchains = [...new Set(items.map((x) => x.toolchain))].join(", ");
+      const sample = items.slice(0, 3).map((x) => `\`${x.id}\``).join(", ");
+      const suffix = items.length > 3 ? ` and ${items.length - 3} more` : "";
+      out.push(`| ${prefix} (${items.length} satellites) | \`${prefix}\` | ${toolchains} | various | none | n/a | not assessed: satellites (${sample}${suffix}) |`);
+    }
+  }
   out.push("", `Repo level: ${levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => levelWord(rubric, l))}. ${r.maturity.rule}`, "");
   if (unowned) out.push(`Unowned code share: ${unowned}.`, "");
   const kinds = archetypeLine(r);

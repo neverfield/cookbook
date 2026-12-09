@@ -3,6 +3,7 @@ import { join, normalize } from "node:path";
 import { inComponent } from "./languages/coverage.ts";
 import { FILE_STRATA, fileStratum, pickSentinelSite, quotedLines, sitesForLine, stratifySites } from "./languages/fault-sites.ts";
 import type { FileStratum } from "./languages/fault-sites.ts";
+import { isCurrentPlatformGoFile } from "./languages/go.ts";
 import { languageOf } from "./languages/index.ts";
 import { DEFAULT_TYPE_CANARY_DIRS, LINT_CANARIES, TYPE_CANARIES, lintCanaryLineFor, selectDistinctDirSites, typeCanaryLineFor, withCanary } from "./languages/probes.ts";
 import type { CanarySite } from "./languages/probes.ts";
@@ -85,7 +86,7 @@ export function sourceFiles(tree: string, comp: Component): string[] {
   const ext = sourceExtFor(comp.language);
   if (!hooks || !ext) return [];
   return inComponent(listFiles(tree), comp.path)
-    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f))
+    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f) && (comp.language !== "go" || isCurrentPlatformGoFile(tree, f)))
     .sort();
 }
 

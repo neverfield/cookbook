@@ -30,10 +30,11 @@ export function registryValuesOf(audit: Pick<Audit, "environment">): string[] {
 // command, run the same way. A replay result and a later diagnostic run on the host stay separate,
 // since a replay outranks a host run (score.ts). A row with no command and no condition, such as a
 // recorded observation, is a result of its own and has no key.
-export function evidenceKey(e: Pick<Evidence, "checkId" | "condition" | "component" | "contractId" | "command" | "cwd" | "where">): string | null {
+export function evidenceKey(e: Pick<Evidence, "checkId" | "condition" | "component" | "contractId" | "command" | "cwd" | "where" | "canary">): string | null {
   if (!e.contractId && !e.command && !e.condition) return null;
   const lane = e.where === "container" || e.where === "fresh_copy" || e.where === "disposable_vm" ? "replay" : e.where;
-  return [e.checkId, e.condition ?? "", e.component ?? "*", e.contractId ?? e.command ?? "", e.contractId ? "" : (e.cwd ?? ""), lane].join("\u0000");
+  const canaryKind = e.canary ? `canary:${e.canary.kind ?? "typecheck"}` : "";
+  return [e.checkId, e.condition ?? "", e.component ?? "*", e.contractId ?? e.command ?? "", e.contractId ? "" : (e.cwd ?? ""), lane, canaryKind].join("\u0000");
 }
 
 // A new result for a key supersedes the one before it, so scoring, counts and the report read only

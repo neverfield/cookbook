@@ -195,6 +195,57 @@ export function proxyPasswords(env: Record<string, string | undefined>, names: s
   });
 }
 
+// Extracts Go `--- FAIL:` failure blocks (header + indented assertion lines) so trailing passing
+// output in verbose `go test -v` runs never pushes the actual failure assertions out of `tail()`.
+function extractGoFailBlocks(text: string, maxBudget: number): string {
+  const lines = text.split("\n");
+  const blocks: string[] = [];
+  let used = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)--- FAIL: (\S+)/);
+    if (!m) continue;
+    const indent = m[1].length;
+    const testName = m[2];
+    const pre: string[] = [];
+    for (let k = i - 1; k >= Math.max(0, i - 12); k--) {
+      const prev = lines[k];
+      if (/^\s*--- (?:PASS|FAIL|SKIP)/.test(prev)) break;
+      if (/^\s*=== (?:RUN|PAUSE|CONT|NAME)/.test(prev)) {
+        if (prev.includes(testName)) pre.unshift(prev);
+        break;
+      }
+      if (!prev.trim() || (prev.match(/^\s*/)?.[0].length ?? 0) > indent) {
+        pre.unshift(prev);
+      } else {
+        break;
+      }
+    }
+    const chunk: string[] = [...pre, lines[i]];
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (/^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)|--- (?:PASS|FAIL|SKIP))/.test(l)) break;
+      if (l.trim() && (l.match(/^\s*/)?.[0].length ?? 0) <= indent && !/^\s*FAIL\b/.test(l)) break;
+      chunk.push(l);
+      if (chunk.length >= 25) break;
+    }
+    const block = chunk.join("\n");
+    if (used + block.length + 1 > maxBudget) break;
+    blocks.push(block);
+    used += block.length + 1;
+  }
+  return blocks.join("\n");
+}
+
 export function tail(text: string, maxChars = 4000): string {
-  return text.length <= maxChars ? text : "…" + text.slice(text.length - maxChars);
+  if (text.length <= maxChars) return text;
+  if (/^\s*--- FAIL: /m.test(text)) {
+    const failBudget = Math.floor(maxChars * 0.6);
+    const failBlocks = extractGoFailBlocks(text, failBudget);
+    const tailSlice = text.slice(text.length - maxChars);
+    if (failBlocks && !tailSlice.includes(failBlocks.split("\n")[0])) {
+      const rem = Math.max(0, maxChars - failBlocks.length - 6);
+      return rem > 0 ? `${failBlocks}\n…\n${text.slice(text.length - rem)}` : failBlocks.slice(0, maxChars);
+    }
+  }
+  return "…" + text.slice(text.length - maxChars);
 }

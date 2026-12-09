@@ -801,8 +801,13 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const lines = stripTapStacks(focus.trim() ? focus : clean).split("\n").map((l) => l.trim()).filter(Boolean);
   // node --test's TAP block lists code, failureType and the like after the error itself; Ruby lists
   // its backtrace as "from /path/x.rb:12:in ...".
-  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|\d+(?:\.\d+)?(?:ms|s)\s+\S+|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$)/i;
+  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|\d+(?:\.\d+)?(?:ms|s)\s+\S+|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$|=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|SKIP):|ok\s+\S+|\S*\s*(?:postinstall|preinstall|install|prepare|build|test):\s+Failed$)/i;
   const meaningful = lines.filter((l) => !noise.test(l));
-  const errLine = [...meaningful].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected/i.test(l)) ?? meaningful[meaningful.length - 1] ?? lines[lines.length - 1] ?? "no output";
+  const errLine =
+    [...meaningful].reverse().find((l) => /\b(?:DOMException|TypeError|ReferenceError|RangeError|SyntaxError|NotSupportedError|Error:|Exception:|FATAL)\b/.test(l)) ??
+    [...meaningful].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected/i.test(l)) ??
+    meaningful[meaningful.length - 1] ??
+    lines[lines.length - 1] ??
+    "no output";
   return { cause: "unknown", detail: errLine.replace(/^error: '(.*)'$/, "$1").slice(0, 160) };
 }

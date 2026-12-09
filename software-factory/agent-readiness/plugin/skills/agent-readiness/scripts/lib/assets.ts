@@ -6,7 +6,7 @@ import { addDays, git, inTreePath, lastChanged, listFiles, ownSkillPath, readTex
 
 const KINDS: { re: RegExp; kind: Asset["kind"] }[] = [
   { re: /(^|\/)(AGENTS|CLAUDE)\.md$/, kind: "agents_md" },
-  { re: /^\.(cursor|claude|agents)\/skills\/[^/]+\/SKILL\.md$/, kind: "skill" },
+  { re: /^(?:\.(?:cursor|claude|agents|github)\/)?skills\/[^/]+\/SKILL\.md$/, kind: "skill" },
   { re: /^\.cursor\/rules\/.+\.(mdc|md)$/, kind: "rules" },
   { re: /^\.cursorrules$/, kind: "rules" },
   { re: /^\.cursor\/hooks\.json$|^\.claude\/settings\.json$/, kind: "hooks" },
@@ -16,7 +16,7 @@ const KINDS: { re: RegExp; kind: Asset["kind"] }[] = [
   { re: /(^|\/)\.cursor-plugin\/(plugin|marketplace)\.json$/, kind: "plugin" },
 ];
 
-const VERIFY_SKILL = /^(\.(?:cursor|claude|agents)\/skills\/verify-[^/]+)\/SKILL\.md$/;
+const VERIFY_SKILL = /^((?:\.(?:cursor|claude|agents|github)\/)?skills\/verify-[^/]+)\/SKILL\.md$/;
 
 // Skills named verify-<app> that drive a running app, and the feature map beside each: one file per
 // feature under features/, saying how a user reaches it and what proves it works.
@@ -83,7 +83,7 @@ export function refreshAssetStatus(assets: Asset[], items: InstructionItem[]): v
 // Each asset's authors and last change come from git history, which `--follow` makes slow on a
 // large repo. Past the scan's time bound an asset is still listed and checked, without its history.
 export function inventory(repo: string, tree: string, items: InstructionItem[], bound?: ScanBound): Asset[] {
-  const files = listFiles(tree, { includeHidden: true }).filter((f) => !ownSkillPath(f));
+  const files = listFiles(tree, { includeHidden: true }).filter((f) => !ownSkillPath(f) && !/(^|\/)vendor\//.test(f));
   const assets: Asset[] = [];
   const listed = new Set(files);
   const dates = lastChanged(repo, files.filter((f) => KINDS.some((k) => k.re.test(f))), bound ? { timeoutMs: Math.max(1000, bound.until - Date.now()) } : {});

@@ -189,7 +189,7 @@ const PLACEHOLDER_TEST = /no test specified|^\s*(true|:|\/bin\/true|exit(\s+0)?|
 const SCRIPT_ALIASES: Record<"build" | "lint" | "typecheck" | "test", string[]> = {
   build: ["build"],
   lint: ["lint"],
-  typecheck: ["typecheck", "type-check", "check-types", "tsc"],
+  typecheck: ["typecheck", "type-check", "check-types", "test:types", "tsc"],
   test: ["test"],
 };
 
@@ -281,7 +281,8 @@ function nodeCommands(tree: string, c: Component, ctx: ContractContext): Contrac
   const pm = ctx.profile.packageManager;
   const timeout = ctx.timeoutSec;
   for (const kind of ["build", "lint", "typecheck", "test"] as const) {
-    const script = SCRIPT_ALIASES[kind].find((s) => c.scripts[s] && !(kind === "test" && PLACEHOLDER_TEST.test(c.scripts[s])));
+    let script = SCRIPT_ALIASES[kind].find((s) => c.scripts[s] && !(kind === "test" && PLACEHOLDER_TEST.test(c.scripts[s])));
+    if (!script && kind === "typecheck" && c.scripts.check && /\btsc\b/.test(c.scripts.check)) script = "check";
     const fromCi = kind === "test" && ctx.rubric.attribution ? ciTest(c, ctx) : null;
     const secondaryCi = fromCi !== null && (isNonHermeticScript(fromCi.script) || isNonHermeticScript(fromCi.called) || isSecondaryCiTestSource(fromCi.source));
     if (fromCi && fromCi.script !== script && !(script && secondaryCi)) {

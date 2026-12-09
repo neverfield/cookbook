@@ -8,7 +8,7 @@ import type { CommandKind, Component, ContractCommand, PackageManager, Profile, 
 import { fail } from "./util.ts";
 import { ciCommands, ciEnvFor, ciTestScript, scriptCalled } from "./plan/ci.ts";
 import type { CiCommand } from "./plan/ci.ts";
-import { DELEGATES } from "./profile.ts";
+import { DELEGATES, readPackageJson } from "./profile.ts";
 import { HOME_DIR } from "./container.ts";
 
 export { POETRY_ENV, VENV, poetryVersion, testGroups };
@@ -184,9 +184,9 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   // and each other image proves its own component's.
   const plan = imagePlan(profile, tree);
   const inRepoImage = assessed.filter((c) => plan[0].components.includes(c.id));
-  if (inRepoImage.length) cmds.push({ id: "cmd-repo-doctor", kind: "doctor", component: "*", cwd: ".", command: doctorCommand(profile, inRepoImage), source: "readiness", reason: "the toolchains the assessed components use are present", timeoutSec: 60 });
+  if (inRepoImage.length) cmds.push({ id: "cmd-repo-doctor", kind: "doctor", component: "*", cwd: inRepoImage.length === 1 ? inRepoImage[0].path : ".", command: doctorCommand(profile, inRepoImage), source: "readiness", reason: "the toolchains the assessed components use are present", timeoutSec: 60 });
   for (const g of plan.slice(1)) {
-    for (const c of assessed.filter((x) => g.components.includes(x.id))) cmds.push({ id: `cmd-${c.id}-doctor`, kind: "doctor", component: c.id, cwd: ".", command: doctorCommand(profile, [c]), source: "readiness", reason: `the toolchain ${c.id} uses is present in ${g.image}`, timeoutSec: 60 });
+    for (const c of assessed.filter((x) => g.components.includes(x.id))) cmds.push({ id: `cmd-${c.id}-doctor`, kind: "doctor", component: c.id, cwd: c.path, command: doctorCommand(profile, [c]), source: "readiness", reason: `the toolchain ${c.id} uses is present in ${g.image}`, timeoutSec: 60 });
   }
   let ciRead: ReturnType<typeof ciCommands> | null = null;
   const ci = () => (ciRead ??= ciCommands(tree, profile.ciFiles ?? []));
@@ -304,10 +304,50 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
     }
   }
   // A component below the root with no test command may be tested by the root's run, scoped to it.
-  const rootScripts = profile.components.find((x) => x.path === ".")?.scripts ?? {};
+  const rootPkgScripts = readPackageJson(tree)?.scripts ?? {};
+  const rootScripts = profile.components.find((x) => x.path === ".")?.scripts ?? rootPkgScripts;
   for (const c of assessed.filter((x) => x.path !== "." && !cmds.some((k) => k.component === x.id && k.kind === "test"))) {
     const scoped = sharedOf(c)?.scopedTest?.(tree, c, ctx);
     if (scoped && keepDiscovered(scoped, rootScripts)) cmds.push(scoped);
+  }
+  // In a JS/TS workspace monorepo where members define no per-package scripts (all orchestration
+  // lives in root package.json), discover root workspace build/lint/typecheck/test scripts.
+  const assessedNodeMembers = assessed.filter((c) => (c.language === "js" || c.language === "ts") && c.path !== ".");
+  const hasRootNodeComp = assessed.some((c) => (c.language === "js" || c.language === "ts") && c.path === ".");
+  if (assessedNodeMembers.length > 0 && !hasRootNodeComp && Object.keys(rootPkgScripts).length > 0 && (pm === "npm" || pm === "pnpm" || pm === "yarn" || pm === "bun")) {
+    const runRoot = (script: string) => (pm === "pnpm" ? `corepack pnpm run ${script}` : pm === "yarn" ? `corepack yarn run ${script}` : pm === "bun" ? `bun run ${script}` : `npm run ${script}`);
+    const aliases: Record<"build" | "lint" | "typecheck" | "test", string[]> = {
+      build: ["build"],
+      lint: ["lint"],
+      typecheck: ["typecheck", "type-check", "check-types", "test:types", "tsc"],
+      test: ["test"],
+    };
+    const placeholderTest = /no test specified|^\s*(true|:|\/bin\/true|exit(\s+0)?|echo\b.*|printf\b.*)\s*$/;
+    for (const kind of ["build", "lint", "typecheck", "test"] as const) {
+      if (cmds.some((k) => k.kind === kind && (k.component === "*" || assessedNodeMembers.some((m) => m.id === k.component)))) continue;
+      let script = aliases[kind].find((s) => rootPkgScripts[s] && !(kind === "test" && placeholderTest.test(rootPkgScripts[s])));
+      let source = script ? `package.json scripts.${script}` : "";
+      let reason = `discovered root workspace ${kind} script`;
+      if (!script && kind === "typecheck" && rootPkgScripts.check && /\btsc\b/.test(rootPkgScripts.check)) {
+        script = "check";
+        source = "package.json scripts.check";
+      }
+      if (!script && kind === "test" && rubric.attribution) {
+        const fromCi = ciTestScript(ci(), ".", rootPkgScripts, DELEGATES);
+        if (fromCi && rootPkgScripts[fromCi.script] && !placeholderTest.test(rootPkgScripts[fromCi.script])) {
+          script = fromCi.script;
+          source = fromCi.source;
+          reason = "the root workspace test script CI runs";
+        }
+      }
+      if (!script) continue;
+      const candidate = checkOnlyCommand(
+        { id: `cmd-repo-${kind}`, kind, component: "*", cwd: ".", command: runRoot(script), source, reason, timeoutSec: timeout, tier: source.startsWith("package.json") ? "manifest" : "ci", confidence: "declared" },
+        rootPkgScripts,
+        pm,
+      );
+      if (keepDiscovered(candidate, rootPkgScripts)) cmds.push(candidate);
+    }
   }
   return cmds;
 }
@@ -473,31 +513,95 @@ function refuseTrivial(raw: string, scripts: Record<string, string> = {}): void 
 
 // A bare script call, with nothing after the script name that could change what it checks.
 const BARE_SCRIPT = /^(corepack\s+)?(npm|pnpm|yarn|bun)\s+(run(-script)?\s+)?[\w:.-]+$/;
+const LEADING_ENV = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/;
+
+function stripLeadingEnvAssignments(cmd: string): string {
+  return cmd.trim().replace(LEADING_ENV, "").trim();
+}
+
+// Extracts commands from a YAML folded/literal block scalar (`run: >-`, `run: |`, etc.) when the
+// cited line is either the scalar header or the first line inside a folded block.
+function yamlBlockCommands(lines: string[], idx: number): string[] {
+  const line = lines[idx] ?? "";
+  const header = line.match(/^(\s*)(?:-\s+)?(?:run|entry|cmd|command|script):\s*([>|])[-+]?\s*(?:#.*)?$/);
+  const out: string[] = [];
+  if (header) {
+    const baseIndent = header[1].length;
+    const folded = header[2] === ">";
+    const block: string[] = [];
+    for (let i = idx + 1; i < lines.length; i++) {
+      const l = lines[i];
+      if (!l.trim()) {
+        if (block.length) block.push("");
+        continue;
+      }
+      const indent = l.match(/^\s*/)![0].length;
+      if (indent <= baseIndent) break;
+      block.push(l.trim());
+    }
+    const nonEmpty = block.filter(Boolean);
+    if (nonEmpty.length) {
+      if (folded) out.push(nonEmpty.join(" ").replace(/\s+/g, " ").trim());
+      else {
+        out.push(...nonEmpty);
+        const joined = nonEmpty.map((l) => l.replace(/\\$/, "").trim()).join(" ").replace(/\s+/g, " ").trim();
+        if (joined) out.push(joined);
+      }
+    }
+    return out;
+  }
+  // Citing a line inside a folded `run: >-` block: walk up to see if the parent key is a folded scalar,
+  // and include the full folded block as well as the single line.
+  const myIndent = line.match(/^\s*/)![0].length;
+  for (let i = idx - 1; i >= 0; i--) {
+    const prev = lines[i];
+    if (!prev.trim()) continue;
+    const prevIndent = prev.match(/^\s*/)![0].length;
+    if (prevIndent < myIndent) {
+      if (/^\s*(?:-\s+)?(?:run|entry|cmd|command|script):\s*[>|][-+]?\s*(?:#.*)?$/.test(prev)) {
+        return yamlBlockCommands(lines, i);
+      }
+      break;
+    }
+  }
+  return out;
+}
 
 // The repo has to define a command before it joins the contract: the cited line of the audited
 // commit names it, or it runs a manifest script or Make target. Otherwise anything, even `true`,
 // could stand in for the tests.
 function checkSource(read: CommitReader, profile: Profile, input: { component: string; cwd: string; command: string; source: string }): void {
   const command = input.command.trim();
-  const script = scriptOf(command);
+  const cmdNoEnv = stripLeadingEnvAssignments(command);
+  const script = scriptOf(cmdNoEnv);
   const cited = input.source.match(/^(.+):(\d+)$/);
   if (cited) {
     if (escapes(cited[1])) fail(`--source ${input.source} points outside the repository.`);
     const text = read(cited[1]);
     if (text === null) fail(`--source ${input.source}: ${cited[1]} isn't in the audited commit.`);
-    const line = text.split("\n")[Number(cited[2]) - 1] ?? "";
-    const on = commandsOn(line);
+    const lines = text.split("\n");
+    const idx = Number(cited[2]) - 1;
+    const line = lines[idx] ?? "";
+    const yamlExtra = /\.ya?ml$/i.test(cited[1]) ? yamlBlockCommands(lines, idx) : [];
+    const on = [...commandsOn(line), ...yamlExtra.flatMap((c) => commandsOn(c))];
+    const onNormalized = on.map((c) => c.replace(/\s+/g, " ").trim());
+    const onNoEnv = onNormalized.map(stripLeadingEnvAssignments);
+    const normCmd = command.replace(/\s+/g, " ").trim();
+    const normCmdNoEnv = cmdNoEnv.replace(/\s+/g, " ").trim();
     // Exactly what the line says, or the same bare script call: extra arguments or a pipe could
     // turn the check into one that always passes.
-    const exact = on.includes(command);
+    const exact = onNormalized.includes(normCmd) || (normCmdNoEnv !== normCmd && onNormalized.includes(normCmdNoEnv)) || onNoEnv.includes(normCmdNoEnv);
     if (!exact && CHAINED.test(command)) fail(`\`${command}\` chains commands; add each one the repo defines on its own, citing where with --source file:line.`);
+    // package.json script entry line (e.g. `"typecheck": "tsc --noEmit"` for `--cmd "npm run typecheck" --source package.json:8`).
+    const pkgScriptKey = /(?:^|\/)package\.json$/i.test(cited[1]) ? line.match(/^\s*"([\w:.-]+)"\s*:\s*"/)?.[1] : null;
+    const pkgScriptMatch = Boolean(pkgScriptKey && script !== null && BARE_SCRIPT.test(cmdNoEnv) && pkgScriptKey === script);
     // Makefile target definition line (e.g. `test:` or `unit-test: deps` for `--cmd "make test"`).
-    const makeCited = /(?:^|\/)(?:GNUmakefile|makefile|Makefile)$/.test(cited[1]) ? command.match(/^make\s+([\w./-]+)$/) : null;
+    const makeCited = /(?:^|\/)(?:GNUmakefile|makefile|Makefile)$/.test(cited[1]) ? cmdNoEnv.match(/^make\s+([\w./-]+)$/) : null;
     const makeTargetMatch = Boolean(makeCited && makeRuleFor(makeTargets(line), makeCited[1]));
     // pyproject.toml tool config (`[tool.pytest...]`, `[tool.mypy]`, or TOML string-array command like `["pytest", "-v", "--tb=short"]` / `["mypy"]`).
     let tomlRunnerMatch = false;
     if (/(?:^|\/)pyproject\.toml$/i.test(cited[1]) && !CHAINED.test(command)) {
-      const stripped = command.replace(/^(?:(?:\.?\/)?\.venv\/bin\/)?(?:python3?\s+-m\s+|uv\s+run\s+(?:--[\w-]+(?:\s+\S+)?\s+)*)?/, "").trim();
+      const stripped = cmdNoEnv.replace(/^(?:(?:\.?\/)?\.venv\/bin\/)?(?:python3?\s+-m\s+|uv\s+run\s+(?:--[\w-]+(?:\s+\S+)?\s+)*)?/, "").trim();
       const runner = stripped.split(/\s+/)[0] ?? "";
       if (/^(?:pytest|mypy|ruff|pyright|flake8|tox|nox|unittest|black|isort)$/.test(runner)) {
         const quotedTokens = [...line.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
@@ -510,14 +614,19 @@ function checkSource(read: CommitReader, profile: Profile, input: { component: s
         else if (quotedTokens.includes(runner) && stripped === runner) tomlRunnerMatch = true;
       }
     }
-    const named = exact || makeTargetMatch || tomlRunnerMatch || (script !== null && BARE_SCRIPT.test(command) && on.some((c) => scriptOf(c) === script));
+    const named =
+      exact ||
+      pkgScriptMatch ||
+      makeTargetMatch ||
+      tomlRunnerMatch ||
+      (script !== null && BARE_SCRIPT.test(cmdNoEnv) && onNoEnv.some((c) => scriptOf(c) === script));
     if (!named) fail(`--source ${input.source} doesn't name \`${command}\`. Cite the line where the repo documents or runs it.`);
     return;
   }
   if (CHAINED.test(command)) fail(`\`${command}\` chains commands; add each one the repo defines on its own, citing where with --source file:line.`);
-  if (script && !BARE_SCRIPT.test(command)) fail(`\`${command}\` passes extra arguments to the ${script} script; add the script as the repo defines it.`);
+  if (script && !BARE_SCRIPT.test(cmdNoEnv)) fail(`\`${command}\` passes extra arguments to the ${script} script; add the script as the repo defines it.`);
   const comp = profile.components.find((c) => c.id === input.component);
-  const make = command.match(/^make\s+([\w./-]+)$/);
+  const make = cmdNoEnv.match(/^make\s+([\w./-]+)$/);
   if (script && (comp?.scripts[script] || profile.components.some((c) => c.path === input.cwd && c.scripts[script]))) return;
   if (make && makeRuleFor(makeTargets(read(join(input.cwd, "Makefile"))), make[1])) return;
   fail(`\`${command}\` doesn't run a script or Make target the repo defines. Add only commands the repo defines, and cite where with --source file:line.`);
@@ -553,7 +662,7 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
       .trim()
       .replace(/^export\s+PATH="\$PWD\/[^"]*:\$PATH"(?:\s+VIRTUAL_ENV="\$PWD\/[^"]*")?;\s+/, "")
       .replace(/^PATH="\$PWD\/[^"]*:\$PATH"\s+/, "");
-  const same = cmds.find((c) => c.component === input.component && dir(c.cwd) === dir(input.cwd) && (bare(c.command) === bare(input.command) || (script !== null && scriptOf(c.command) === script)));
+  const same = cmds.find((c) => c.component === input.component && c.kind === input.kind && dir(c.cwd) === dir(input.cwd) && (bare(c.command) === bare(input.command) || (script !== null && scriptOf(c.command) === script)));
   if (same) fail(`${same.id} already runs ${script ? `the ${script} script` : "this command"} for ${input.component === "*" ? "the repo" : input.component} (\`${same.command}\`), so it would run twice. Leave it out of the contract.`);
   const comp = profile?.components.find((c) => c.id === input.component) ?? profile?.components.find((c) => dir(c.path) === dir(input.cwd));
   refuseTrivial(input.command, comp?.scripts ?? {});

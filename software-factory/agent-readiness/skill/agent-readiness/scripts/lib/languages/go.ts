@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Site } from "../mutate.ts";
@@ -19,7 +20,7 @@ const vendored = (tree: string, path: string) => exists(join(tree, path, "vendor
 const goModules: Ecosystem = {
   id: "go",
   label: "Go modules",
-  lockfiles: ["go.mod", "go.sum"],
+  lockfiles: ["go.sum", "go.mod"],
   rule: "`go mod download` with `-mod=readonly`, from a committed `go.sum` that covers every module `go.mod` requires; a committed `vendor/modules.txt` counts as the lock",
   install: (tree, path) => {
     if (vendored(tree, path)) return { command: "go mod verify && go list -mod=vendor ./... >/dev/null", reason: "vendored modules in vendor/, checked against go.sum", frozen: true };
@@ -212,6 +213,136 @@ export function goMinor(tree: string, dir: string): number | null {
   return uni ? Number(uni) : null;
 }
 
+let cachedHostGoMinor: number | null | undefined;
+function hostGoMinor(): number | null {
+  if (cachedHostGoMinor !== undefined) return cachedHostGoMinor;
+  try {
+    const out = execFileSync("go", ["version"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+    const m = out.match(/\bgo1\.(\d+)/);
+    cachedHostGoMinor = m ? Number(m[1]) : null;
+  } catch {
+    cachedHostGoMinor = null;
+  }
+  return cachedHostGoMinor;
+}
+
+// Go 1.22 fails with `download go1.24: toolchain not available` when a go.mod specifies a
+// two-component `go 1.X` directive (with no explicit `toolchain` line) newer than the host Go
+// binary. Setting `GOTOOLCHAIN=go1.X.0` lets Go resolve the `.0` release cleanly.
+export function goToolchainEnv(tree: string, dir: string, hostMinorOverride?: number | null): Record<string, string> | undefined {
+  const text = goMod(tree, dir);
+  if (!text || /^toolchain\s+/m.test(text)) return undefined;
+  const twoComp = text.match(/^go\s+(1\.(\d+))\s*$/m);
+  if (!twoComp) return undefined;
+  const modMinor = Number(twoComp[2]);
+  const hostMinor = hostMinorOverride !== undefined ? hostMinorOverride : hostGoMinor();
+  if (hostMinor !== null && hostMinor >= modMinor) return undefined;
+  return { GOTOOLCHAIN: `go${twoComp[1]}.0` };
+}
+
+const NODE_PLATFORM_TO_GOOS: Record<string, string> = {
+  linux: "linux",
+  darwin: "darwin",
+  win32: "windows",
+  freebsd: "freebsd",
+  openbsd: "openbsd",
+  netbsd: "netbsd",
+  sunos: "solaris",
+  aix: "aix",
+};
+
+const KNOWN_GOOS = new Set([
+  "aix",
+  "android",
+  "darwin",
+  "dragonfly",
+  "freebsd",
+  "hurd",
+  "illumos",
+  "ios",
+  "js",
+  "linux",
+  "nacl",
+  "netbsd",
+  "openbsd",
+  "plan9",
+  "solaris",
+  "wasip1",
+  "windows",
+  "zos",
+]);
+
+const KNOWN_GOARCH = new Set([
+  "386",
+  "amd64",
+  "amd64p32",
+  "arm",
+  "arm64",
+  "arm64be",
+  "armbe",
+  "loong64",
+  "mips",
+  "mips64",
+  "mips64le",
+  "mips64p32",
+  "mips64p32le",
+  "mipsle",
+  "ppc",
+  "ppc64",
+  "ppc64le",
+  "riscv",
+  "riscv64",
+  "s390",
+  "s390x",
+  "sparc",
+  "sparc64",
+  "wasm",
+]);
+
+// Whether a Go file compiles on the given host platform, checking GOOS filename suffixes
+// (`*_windows.go`, `*_darwin_arm64.go`) and top-of-file `//go:build` / `// +build` constraints.
+export function isCurrentPlatformGoFile(tree: string, file: string, platform: string = process.platform): boolean {
+  const goos = NODE_PLATFORM_TO_GOOS[platform] ?? platform;
+  const stem = file.split("/").pop()!.replace(/(?:_test)?\.go$/, "");
+  const parts = stem.split("_");
+  if (parts.length >= 2) {
+    const last = parts[parts.length - 1];
+    const prev = parts.length >= 3 ? parts[parts.length - 2] : "";
+    if (KNOWN_GOOS.has(last) && last !== goos) return false;
+    if (KNOWN_GOARCH.has(last) && KNOWN_GOOS.has(prev) && prev !== goos) return false;
+  }
+  const full = join(tree, file);
+  if (!exists(full)) return true;
+  const header = readText(full).split("\n").slice(0, 30);
+  for (const raw of header) {
+    const line = raw.trim();
+    if (/^package\s+/.test(line)) break;
+    const goBuild = line.match(/^\/\/go:build\s+(.+)$/);
+    if (goBuild) {
+      const expr = goBuild[1].trim();
+      // Handle simple positive OS tags (`windows`, `darwin || freebsd`) and negated current OS (`!linux`).
+      if (new RegExp(`(^|[\\s(&|])!${goos}\\b`).test(expr) && !expr.includes("||")) return false;
+      const clauses = expr.split("||").map((c) => c.trim());
+      const allClausesForeignOs = clauses.every((clause) => {
+        const terms = clause.replace(/[()]/g, " ").split(/&&|\s+/).map((t) => t.trim()).filter(Boolean);
+        return terms.some((t) => !t.startsWith("!") && KNOWN_GOOS.has(t) && t !== goos);
+      });
+      if (allClausesForeignOs) return false;
+      break;
+    }
+    const legacyBuild = line.match(/^\/\/\s*\+build\s+(.+)$/);
+    if (legacyBuild) {
+      const groups = legacyBuild[1].trim().split(/\s+/);
+      const allGroupsForeignOs = groups.every((group) => {
+        const terms = group.split(",");
+        return terms.some((t) => (!t.startsWith("!") && KNOWN_GOOS.has(t) && t !== goos) || t === `!${goos}`);
+      });
+      if (allGroupsForeignOs) return false;
+    }
+  }
+  return true;
+}
+
 // The image's Go never fetches a newer toolchain (GOTOOLCHAIN=local), so the image is the first
 // pinned Go at or above the module's: the one it names when pinned, else the closest newer one.
 export function goImage(tree: string, dir: string): string {
@@ -292,7 +423,8 @@ export const go: LanguageDef = {
   mutation: {
     isTest: isGoTest,
     isSource: isGoSource,
-    covered: (tree, comp, tests, files) => sameFolder(tests, ownedFiles(tree, files, "go.mod", (d) => d === comp.path), isGoSource),
+    covered: (tree, comp, tests, files) =>
+      sameFolder(tests, ownedFiles(tree, files, "go.mod", (d) => d === comp.path), isGoSource).filter((f) => isCurrentPlatformGoFile(tree, f)),
     sites: (line) => braceSites(line, GO_SYNTAX),
     quoted: goQuoted,
     compileProbe: (comp) => ({ command: "go build ./...", cwd: comp.path }),
@@ -310,7 +442,7 @@ export const go: LanguageDef = {
       return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the Go version (the go line in go.mod)"] };
     },
     commands: (tree, comp) => {
-      const vet = declaredBy(tree, comp.path, /\b(?:\$\(GO\)|go)\s+vet\b/);
+      const vet = declaredBy(tree, comp.path, /\b(?:\$[({]?GO[)}]?|go)\s+vet\b/);
       // Official golang:* Docker images do not ship golangci-lint; only emit golangci-lint when
       // go.mod declares it via a `tool` directive (`go tool golangci-lint`) so `go mod download`
       // fetches it during install and it runs hermetically offline.
@@ -320,13 +452,19 @@ export const go: LanguageDef = {
         /^\s*tool\s+github\.com\/golangci\/golangci-lint(?:\/[^\s]+)?(?:\s|$)/m.test(modText) ||
         [...modText.matchAll(/^\s*tool\s*\(([\s\S]*?)^\s*\)/gm)].some((m) => gclToolLine.test(m[1]));
       const gclTool = !vet && hasGoModGclTool ? declaredBy(tree, comp.path, /golangci\/golangci-lint-action|\bgolangci-lint\s+run\b|\bgo\s+tool\s+golangci-lint\b/) : null;
+      const gclConfig = !vet && !gclTool
+        ? ([".golangci.yml", ".golangci.yaml"].map((f) => (comp.path === "." ? f : `${comp.path}/${f}`)).find((p) => exists(join(tree, p))) ??
+          [".golangci.yml", ".golangci.yaml"].find((p) => exists(join(tree, p))) ?? null)
+        : null;
       return [
         { kind: "build", command: "go build ./...", source: "readiness", reason: "the Go toolchain's build of every package in the module" },
         ...(vet
           ? [{ kind: "lint" as const, command: "go vet ./...", source: vet, reason: `the repo runs go vet in ${vet}; it reports and never rewrites` }]
           : gclTool
             ? [{ kind: "lint" as const, command: "go tool golangci-lint run", source: gclTool, reason: `the repo declares golangci-lint in go.mod tools and runs it in ${gclTool}; it reports and never rewrites` }]
-            : []),
+            : gclConfig
+              ? [{ kind: "lint" as const, command: "go vet ./...", source: gclConfig, reason: `the repo configures Go linting in ${gclConfig}; go vet runs hermetically with the standard Go toolchain` }]
+              : []),
         { kind: "test", command: "go test -count=1 -v ./...", source: "readiness", reason: "every package's tests, uncached, listed one per line so the report can count them; go test also runs vet's high-confidence checks" },
       ];
     },

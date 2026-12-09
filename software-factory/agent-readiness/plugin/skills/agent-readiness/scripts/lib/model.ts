@@ -773,7 +773,21 @@ function nextLine(input: ModelInput): string {
     }
     const stuck = failing.filter((id) => input.states.get(id)?.[c].state === "blocked");
     const notYet = failing.filter((id) => !stuck.includes(id));
-    const name = (ids: string[]) => (rubric.conditions[c].scope === "repo" ? phrase : `${list(ids)} ${phrase}`);
+    const name = (ids: string[]) => {
+      if (rubric.conditions[c].scope === "repo") return phrase;
+      const verbAdjusted =
+        ids.length > 1
+          ? phrase
+              .replace(/^passes\b/, "pass")
+              .replace(/^installs\b/, "install")
+              .replace(/^builds\b/, "build")
+              .replace(/^has\b/, "have")
+              .replace(/^needs\b/, "need")
+              .replace(/^is\b/, "are")
+              .replace(/^catches\b/, "catch")
+          : phrase;
+      return `${list(ids)} ${verbAdjusted}`;
+    };
     if (notYet.length) unmet.push(name(notYet));
     if (stuck.length) blocked.push(name(stuck));
   }
@@ -1346,7 +1360,12 @@ export function buildReport(raw: ModelInput): ReportJson {
           const counts = countVerdicts(evs, rubric);
           return { id: c.id, name: c.title, why: c.why, sources: c.sources, result: r.result, ok: r.ok, counts, evidence: evs.map((e) => e.id) };
         }
-        return { id: c.id, name: c.title, why: c.why, sources: c.sources, result: r.result, ok: r.ok, counts: checkCounts(audit, rubric, c.id), evidence: audit.evidence.filter((e) => e.checkId === c.id).map((e) => e.id) };
+        const directEvs = audit.evidence.filter((e) => e.checkId === c.id).map((e) => e.id);
+        const stateEvs =
+          directEvs.length > 0
+            ? directEvs
+            : [...new Set([...input.states.values()].flatMap((s) => (c.id in s ? (s[c.id as CondId]?.evidence ?? []) : [])))].filter((id) => audit.evidence.some((e) => e.id === id));
+        return { id: c.id, name: c.title, why: c.why, sources: c.sources, result: r.result, ok: r.ok, counts: checkCounts(audit, rubric, c.id), evidence: stateEvs };
       }),
       notAssessed: rubric.notAssessed,
       levelRules: {
@@ -1580,7 +1599,16 @@ function assumptionsOf(input: ModelInput): ReportJson["assumptions"] {
   const kind = audit.tier === "read-only" || audit.environment.notRun ? "none" : audit.environment.containerRuntime ? "container" : audit.evidence.some((e) => e.where === "disposable_vm") ? "disposable_vm" : audit.evidence.some((e) => e.where === "fresh_copy") ? "fresh_copy" : "none";
   const toolchains = audit.evidence
     .filter((e) => e.kind === "doctor" && e.result === "pass" && e.outputTail)
-    .map((e) => ({ where: e.where === "container" ? (e.image ?? audit.environment.image ?? "the audit's container") : "this machine", command: e.command ?? "", versions: e.outputTail!.split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 6).join(", ") }));
+    .map((e) => ({
+      where: e.where === "container" ? (e.image ?? audit.environment.image ?? "the audit's container") : "this machine",
+      command: e.command ?? "",
+      versions: e.outputTail!
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => Boolean(l) && !/^go:\s+downloading\s+/i.test(l))
+        .slice(0, 6)
+        .join(", "),
+    }));
   return { components, commands, environment: { kind, text: replayEnvironment(input) }, toolchains };
 }
 
@@ -1625,8 +1653,19 @@ export function settleByOf(input: ModelInput, caps: { component: string; state: 
   const open = caps.filter((c) => c.state === "unknown" || c.state === "blocked");
   if (!open.length) return null;
   const comp = open.find((c) => c.component !== "*")?.component ?? "<component>";
-  const why = open.map((c) => c.reason).join("; ");
+  const compIds = new Set(open.map((c) => c.component));
+  const installContext = input.audit.evidence
+    .filter((e) => !e.supersededBy && e.condition === "clean.install" && (e.component === "*" || compIds.has(e.component ?? "")))
+    .map((e) => `${e.summary ?? ""} ${e.diagnosis?.detail ?? ""} ${e.outputTail ?? ""}`)
+    .join("; ");
+  const why = `${open.map((c) => c.reason).join("; ")}${installContext ? `; ${installContext}` : ""}`;
   if (/Ruby container verification deferred/.test(why)) return { kind: "rerun", text: "Rerun the audit in host mode with `--runtime none --allow-host`." };
+  if (/python3[\d.]*-venv|ensurepip is not available/i.test(why)) {
+    return { kind: "declare_env", text: "Install `python3-venv` (e.g. `apt-get install python3-venv`), `virtualenv`, or `uv` on this machine, or run with Docker, and rerun the audit." };
+  }
+  if (/install failed|postinstall|NotSupportedError|toolchain not available|version mismatch|unsupported .*version/i.test(why)) {
+    return { kind: "declare_env", text: `Install or pin the runtime/toolchain version ${comp} requires (e.g. \`.nvmrc\`, \`go.mod\`, or \`.cursor/environment.json\`) or run in Docker with the matching image, and rerun the audit.` };
+  }
   if (/couldn't tell how its tests run/.test(why)) return { kind: "add_command", text: `Add the command the repo runs ${comp}'s tests with, \`readiness contract add --kind test --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
   if (/test runner \S+ wasn't there/.test(why)) return { kind: "add_command", text: `Add the install command that brings in ${comp}'s test runner, \`readiness contract add --kind install --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
   if (/image the audit picked|in the audit's image/.test(why)) {
@@ -1636,6 +1675,9 @@ export function settleByOf(input: ModelInput, caps: { component: string; state: 
       : { kind: "declare_env", text: `Declare the image ${comp} builds in, in .cursor/environment.json or with --image, and rerun the audit.` };
   }
   if (open.every((c) => c.state === "blocked")) return { kind: "rerun", text: rerunAdvice(input, open.map((c) => c.reason), "prove it") ?? "Rerun the audit where these checks can run." };
+  if (/0 of 0 tests|no test files|no tests to run/i.test(why)) {
+    return { kind: "rerun", text: `Add tests for ${comp} (or confirm the test target runs existing tests) and rerun the audit.` };
+  }
   return { kind: "rerun", text: "Rerun the audit; if the result holds, add the command that decides it with `readiness contract add`." };
 }
 

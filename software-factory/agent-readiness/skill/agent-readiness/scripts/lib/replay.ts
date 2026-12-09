@@ -25,6 +25,8 @@ import { digestOf } from "./images.ts";
 import type { SidecarServiceKey } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
+import { goToolchainEnv } from "./languages/go.ts";
+import { refreshTargetedTestsSignal } from "./signals.ts";
 import { isPythonCommand, isRepoLocalPythonModule, isUnsupportedGroupOption, rewriteUnsupportedGroupInstall, withVenvPath } from "./languages/python.ts";
 import {
   RUBY_CONTAINER_DEFERRED,
@@ -472,7 +474,7 @@ export function declaredBuildFailure(output: string, dockerfile: string): { resu
   }
   // Only a step of the Dockerfile that ran and failed is the repo's: a platform the image has no
   // manifest for, a full disk or a builder component this machine lacks stops the build first.
-  const step = output.match(/ERROR \[[^\]]*\] (RUN [^\n]+)|failed to solve: process "([^"\n]+)" did not complete successfully|The command '([^'\n]+)' returned a non-zero code/);
+  const step = output.match(/ERROR \[[^\]]*\] (RUN [^\n]+)|failed to solve: process "([^"\n]+)" did not complete successfully|The command '([^\n]+)' returned a non-zero code/);
   if (!step) {
     const blocked = `the declared environment image ${file} didn't build on this machine, and no step of it failed (${last})`;
     return { result: "not_run", summary: `install not run: ${blocked}`, blocked, reason: blocked };
@@ -782,9 +784,12 @@ export async function runContract(
     }
     const dirtyBeforeTest = cmd.kind === "test" && opts.tree && isRubyComp ? rewritten(ex.root, snapshot(opts.tree, opts.tree, cmd.cwd)) : [];
     const testWatched = cmd.kind === "test" && opts.tree && isRubyComp ? snapshot(ex.root, opts.tree, cmd.cwd) : null;
-    const limit = capped(opts.budget, cmd.component, cmd.timeoutSec);
+    const effectiveTimeoutSec = cmd.kind === "test" ? Math.max(cmd.timeoutSec, Math.floor((opts.budget.componentMs / 1000) * 0.85)) : cmd.timeoutSec;
+    const limit = capped(opts.budget, cmd.component, effectiveTimeoutSec);
     const diskNearlyFullBefore = ex.where !== "container" ? isDiskNearlyFull([ex.root, tmpdir()]) : false;
-    let out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmd.env ? { env: cmd.env } : {}) });
+    const goEnv = ex.where !== "container" && !cmd.env?.GOTOOLCHAIN && opts.tree ? goToolchainEnv(opts.tree, cmd.cwd) : undefined;
+    const cmdEnv = goEnv || cmd.env ? { ...goEnv, ...cmd.env } : undefined;
+    let out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmdEnv ? { env: cmdEnv } : {}) });
     charge(opts.budget, cmd.component, out.durationMs);
     if (out.timedOut && limit.byBudget) return cutOff();
     // If a Python installer rejects PEP 735 `--group` / `--only-group` / `--all-groups` (e.g.
@@ -1242,9 +1247,9 @@ export function confirmationEvidence(audit: Audit, ex: Executor, r: PhaseResult,
     { network: "on" as const, result: "pass" as const },
     { network: "cut" as const, result: "fail" as const, ...(c.diagnosis ? { cause: c.diagnosis.cause } : {}) },
   ];
-  const priorRows = audit.evidence.filter((e) => e.contractId === r.cmd.id);
+  const priorRows = audit.evidence.filter((e) => e.contractId === r.cmd.id && !e.supersededBy);
   const onlinePass = [...priorRows].reverse().find((e) => e.network === "on" && e.result === "pass");
-  const firstOffline = priorRows.find((e) => e.network !== "on" && e.result !== "pass");
+  const firstOffline = [...priorRows].reverse().find((e) => e.network !== "on" && e.result !== "pass" && e.result !== "not_run" && !e.blocked);
   const priorIds = [firstOffline?.id, onlinePass?.id].filter((id): id is string => Boolean(id));
   const row = addEvidence(audit, {
     checkId: KIND_CHECK.test.check,
@@ -3266,7 +3271,9 @@ export async function runServiceChecks(
     const runExec = cex.execFresh ?? cex.exec;
     const networkOff = Boolean(cex.networkOff);
     const mine = new Set(commandsFor(audit.contract, compId, "test").map((c) => c.id));
-    const testRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
+    const offlineById = [...new Map(results.filter((r) => mine.has(r.cmd.id) && !r.networkOn).map((r) => [r.cmd.id, r])).values()];
+    const allTestRuns = [...new Map(results.filter((r) => mine.has(r.cmd.id)).map((r) => [r.cmd.id, r])).values()];
+    const testRuns = offlineById.length > 0 ? offlineById : allTestRuns;
     const testRes = testRuns.find((r) => r.cmd.component === compId) ?? testRuns[0];
     const offlineTestPassed = Boolean(testRes && testRuns.length >= mine.size && testRuns.every((r) => r.status === "pass" && !r.blocked && !r.networkOn));
     const offlineTestOutput = testRuns.map((r) => r.outcome?.output ?? "").join("\n");
@@ -3280,6 +3287,18 @@ export async function runServiceChecks(
       for (const r of records) merged.set(r.checkId, toServiceCheckRecord(r));
       audit.serviceChecks[compId] = [...merged.values()];
       for (const r of records) {
+        const isRuntime = r.checkId === "service.emulated_deps" || r.checkId === "service.offline_stubs" || r.checkId === "service.boot_smoke" || r.checkId === "service.migrations_and_contracts";
+        addEvidence(audit, {
+          checkId: r.checkId,
+          condition: r.checkId,
+          component: compId,
+          strength: isRuntime ? cex.strength : "static",
+          where: isRuntime ? cex.where : "static",
+          result: r.outcome === "pass" || r.outcome === "exempt" ? "pass" : r.outcome === "not_met" ? "fail" : "not_run",
+          summary: r.summary,
+          ...(r.blockedReason ? { blocked: r.blockedReason } : {}),
+          ...(isRuntime && cex.image ? { image: cex.image } : {}),
+        });
         log(`  ${r.checkId.padEnd(32)} ${compId.padEnd(12)} ${r.outcome} (${r.summary})`);
       }
     };
@@ -3376,6 +3395,15 @@ export async function runServiceChecks(
         summary: `no test command found for ${compId} to verify emulated dependencies`,
         details: {},
       });
+    } else if (testRes.outcome?.timedOut) {
+      records.push({
+        checkId: "service.emulated_deps",
+        component: compId,
+        outcome: "blocked",
+        blockedReason: testRes.outcome.byBudget ? "time_budget" : "timeout",
+        summary: "emulated-dependency check skipped: the offline test run already timed out",
+        details: { timedOut: true, byBudget: Boolean(testRes.outcome.byBudget) },
+      });
     } else if (!offlineTestPassed && isTestcontainersOutputFailure(offlineTestOutput) && (cex.where === "container" || tcPolicy.mode !== "native_disposable_vm")) {
       records.push({
         checkId: "service.emulated_deps",
@@ -3435,7 +3463,7 @@ export async function runServiceChecks(
       });
     } else {
       const blockedTest = testRuns.find((r) => Boolean(r.blocked))?.blocked ?? null;
-      const passedOnlineOnly = testRuns.some((r) => r.networkOn && r.status === "pass");
+      const passedOnlineOnly = results.some((r) => mine.has(r.cmd.id) && r.networkOn && r.status === "pass");
       const skipEval = offlineTestPassed ? validateOfflineSkips(tree, profile, compId, offlineTestOutput, compTestFiles) : null;
       const stubs = checkOfflineStubs({
         classification,
@@ -3669,18 +3697,21 @@ async function replayIn(
         confirmationEvidence(audit, r.executor ?? ex, r, registryValues);
       }
     }
+    refreshTargetedTestsSignal(audit);
     const allInstalls = results.filter((r) => r.cmd.kind === "install");
     // When this machine blocked the shared install, the components' own frozen installs stand in for it.
     const installs = allInstalls.some((r) => r.cmd.fallbackFor) ? allInstalls.filter((r) => r.cmd.fallbackFor || !r.blocked) : allInstalls;
     const installed = installs.length > 0 && installs.every((r) => r.status === "pass");
     if (installed) lockfileEvidence(audit, exs, profile, tree, before, installs.map((r) => r.cmd), components);
-    else if (installs.some((r) => r.blocked) && installs.every((r) => r.status === "pass" || r.blocked)) {
+    else {
       if (passedOwnInstalls.size > 0) {
         lockfileEvidence(audit, exs, profile, tree, before, installs.filter((r) => r.status === "pass").map((r) => r.cmd), passedOwnInstalls);
       }
-      const blocked = installs.find((r) => r.blocked)!.blocked!;
-      for (const comp of [...components].filter((id) => !passedOwnInstalls.has(id))) {
-        addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "the frozen install couldn't run on this machine", blocked, image: ex.image ?? undefined });
+      if (installs.some((r) => r.blocked) && installs.every((r) => r.status === "pass" || r.blocked)) {
+        const blocked = installs.find((r) => r.blocked)!.blocked!;
+        for (const comp of [...components].filter((id) => !passedOwnInstalls.has(id))) {
+          addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "the frozen install couldn't run on this machine", blocked, image: ex.image ?? undefined });
+        }
       }
     }
     if (rubric.canary?.typecheck) {

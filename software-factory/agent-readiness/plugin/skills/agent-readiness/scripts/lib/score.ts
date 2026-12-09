@@ -406,29 +406,30 @@ function serviceCheckState(
   isLevel2: boolean,
 ): CondDetail {
   const ev = latest(evs.filter((e) => (e.condition === checkId || e.checkId === checkId) && e.component === componentId));
-  if (ev) {
-    if (ev.exempt) return { state: "met", reason: ev.summary || `exempt: ${ev.exempt}`, evidence: [ev.id] };
-    return fromEvidence(rubric, ev, checkId, `${checkId} hasn't run`, componentId);
-  }
   const structured = audit.serviceChecks?.[componentId]?.find((r) => r.checkId === checkId);
   if (structured) {
     const j = judgeServiceCheck(structured);
+    const evIds = ev ? [ev.id] : [];
     switch (j.verdict) {
       case "pass":
-        return { state: "met", reason: j.reason, evidence: [] };
+        return { state: "met", reason: j.reason, evidence: evIds };
       case "repo_fault":
-        return failCond(j.reason, [], staticGround(componentId, checkId));
+        return failCond(j.reason, evIds, staticGround(componentId, checkId));
       case "blocked":
-        return { state: "blocked", reason: j.reason, evidence: [] };
+        return { state: "blocked", reason: j.reason, evidence: evIds };
       case "undetermined":
       case "inconclusive":
       case "not_run":
-        return { state: "unknown", reason: j.reason, evidence: [] };
+        return { state: "unknown", reason: j.reason, evidence: evIds };
       default: {
         const never: never = j.verdict;
         throw new Error(`unknown verdict ${String(never)}`);
       }
     }
+  }
+  if (ev) {
+    if (ev.exempt) return { state: "met", reason: ev.summary || `exempt: ${ev.exempt}`, evidence: [ev.id] };
+    return fromEvidence(rubric, ev, checkId, `${checkId} hasn't run`, componentId);
   }
   const archetype = archetypeOf(audit, componentId);
   if (!archetype) {
@@ -524,9 +525,9 @@ function instructionsMetReason(items: Audit["instructions"]): string {
   const checked = items.filter((i) => i.result === "pass").length;
   if (notRunItems.length + skipped === 0 && checked === items.length) return `${items.length} instruction items check out`;
   const why = [
-    notRunInstall ? `${notRunInstall} weren't run because the install didn't finish` : "",
-    notRunBudget ? `${notRunBudget} weren't run because the time budget ran out` : "",
-    notRunOther ? `${notRunOther} weren't run because they need access, run long or are risky` : "",
+    notRunInstall ? `${notRunInstall} ${notRunInstall === 1 ? "wasn't" : "weren't"} run because the install didn't finish` : "",
+    notRunBudget ? `${notRunBudget} ${notRunBudget === 1 ? "wasn't" : "weren't"} run because the time budget ran out` : "",
+    notRunOther ? `${notRunOther} ${notRunOther === 1 ? "wasn't run because it needs access, runs long or is risky" : "weren't run because they need access, run long or are risky"}` : "",
     skipped ? `${skipped} ${skipped === 1 ? "was" : "were"} skipped as vendored-skill, placeholder, interactive or package-adding commands` : "",
   ].filter(Boolean).join("; ");
   return why ? `${checked} of ${items.length} instruction items check out; ${why}` : `${checked} of ${items.length} instruction items check out`;
@@ -664,7 +665,7 @@ export function repoStates(
           : items.length > 0 && !items.some((i) => i.result === "pass") && installSkipped.length > 0
             ? installSkipped.every((i) => i.blocked)
               ? { state: "blocked", reason: `${installSkipped.length} instruction ${installSkipped.length === 1 ? "command" : "commands"} couldn't be replayed: ${installSkipped[0].blocked}`, evidence: insEvidence }
-              : { state: "unknown", reason: `0 of ${items.length} instruction items checked; ${installSkipped.length} weren't run because the install failed`, evidence: insEvidence }
+              : { state: "unknown", reason: `0 of ${items.length} instruction items checked; ${installSkipped.length} ${installSkipped.length === 1 ? "wasn't" : "weren't"} run because the install failed`, evidence: insEvidence }
             : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in ${listedWhere} ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
   const blocking = audit.safety.filter((s) => s.blocking);
   const held = heldForReview(audit);
@@ -781,7 +782,55 @@ export function checkCounts(audit: Audit, rubric: Rubric, checkId: string): Chec
   }
   const latestByKey = new Map<string, Evidence>();
   for (const e of currentEvidence(audit).filter((x) => x.checkId === checkId)) latestByKey.set(`${e.contractId ?? e.condition ?? e.id}:${e.component ?? ""}`, e);
-  return countVerdicts([...latestByKey.values()], rubric);
+  if (latestByKey.size > 0) return countVerdicts([...latestByKey.values()], rubric);
+  // Fallback for 2027-01 checks whose structured records live on audit.serviceChecks /
+  // audit.blastRadius / audit.ciParity / audit.heldOut even when no per-check Evidence row exists.
+  if (checkId === "safety.blast_radius" && audit.blastRadius) {
+    const o = audit.blastRadius.outcome;
+    return { passed: o === "pass" ? 1 : 0, failed: o === "not_met" ? 1 : 0, notRun: o === "unknown" ? 1 : 0 };
+  }
+  if (checkId === "verify.ci_parity") {
+    const ciEvs = currentEvidence(audit).filter((x) => x.checkId === "verify.ci_parity" || x.condition === "ci_at_head");
+    if (ciEvs.length > 0) return countVerdicts(ciEvs, rubric);
+  }
+  if (checkId === "verify.held_out_changes" && audit.heldOut) {
+    const comps = audit.heldOut.components ?? [];
+    if (comps.length > 0) {
+      let passed = 0;
+      let failed = 0;
+      let notRun = 0;
+      for (const h of comps) {
+        if (h.q6?.verdict === "met" || (!h.q6 && h.state === "measured")) passed++;
+        else if (h.q6?.verdict === "not_met") failed++;
+        else notRun++;
+      }
+      return { passed, failed, notRun };
+    }
+  }
+  if (
+    checkId === "service.emulated_deps" ||
+    checkId === "service.offline_stubs" ||
+    checkId === "service.boot_smoke" ||
+    checkId === "service.migrations_and_contracts" ||
+    checkId === "api.external_fidelity" ||
+    checkId === "api.breaking_diff"
+  ) {
+    const assessed = (audit.profile?.components ?? []).filter((c) => c.assessed);
+    let passed = 0;
+    let failed = 0;
+    let notRun = 0;
+    let skipped = 0;
+    for (const c of assessed) {
+      const rec = (audit.serviceChecks?.[c.id] ?? []).find((r) => r.checkId === checkId);
+      if (!rec) continue;
+      if (rec.outcome === "pass") passed++;
+      else if (rec.outcome === "exempt") skipped++;
+      else if (rec.outcome === "not_met") failed++;
+      else notRun++;
+    }
+    if (passed + failed + notRun + skipped > 0) return { passed, failed, notRun, ...(skipped ? { skipped } : {}) };
+  }
+  return countVerdicts([], rubric);
 }
 
 export const ALL_COMPONENT_CONDS = COMPONENT_CONDS;

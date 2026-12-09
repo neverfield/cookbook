@@ -7,7 +7,7 @@ import { charge, overBudget } from "./replay.ts";
 import type { Budget, Executor } from "./replay.ts";
 import { SUDO_SHIM_MARK } from "./run.ts";
 import { loadRubric } from "./rubric.ts";
-import { makeRecipe } from "./static.ts";
+import { isRiskyCommand, makeRecipe } from "./static.ts";
 import { CUT_OFF } from "./scope.ts";
 import type { Audit, Diagnosis, InstructionItem } from "./types.ts";
 import { existsExact, sha256 } from "./util.ts";
@@ -369,12 +369,12 @@ function throughMake(text: string, tree: string, cwd: string): string {
   return lines.length === 1 ? lines[0] : text;
 }
 
-function sameAsCheck(audit: Audit, text: string, cwd: string, tree: string): { id: string; kind: string; result: string } | null {
+function sameAsCheck(audit: Audit, text: string, cwd: string, tree: string): { id: string; kind: string; result: string; blocked?: string; timedOut?: boolean } | null {
   const key = instructionKey(text, tree, cwd);
   for (const k of audit.contract) {
     if (k.kind === "start" || k.kind === "doctor" || commandKey(k.declared ?? k.command) !== key || normalize(k.cwd) !== normalize(cwd)) continue;
     const ev = [...audit.evidence].reverse().find((e) => e.contractId === k.id && e.where !== "static");
-    if (ev) return { id: ev.id, kind: k.kind === "typecheck" ? "type-check" : k.kind, result: ev.result };
+    if (ev) return { id: ev.id, kind: k.kind === "typecheck" ? "type-check" : k.kind, result: ev.result, blocked: ev.blocked, timedOut: ev.timedOut };
   }
   return null;
 }
@@ -513,6 +513,16 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
 // One documented command, run in the replay copy and judged; its result goes on the item.
 // attributed: the rubric's rule that a failure is the repo's only when nothing the audit chose explains it.
 async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd: string, copyDir: string, budget: Budget, registryValues: string[], leftSec: number, attributed: boolean, guide: GuideFacts, helpCache: Map<string, HelpProbeCacheEntry>): Promise<void> {
+  // Defense in depth: never execute a destructive command, target, or script even if a saved audit
+  // marked it as replayable.
+  if (isRiskyCommand(item.text, copyDir, cwd)) {
+    item.cwd = cwd;
+    item.category = "risky";
+    item.result = "not_run";
+    item.rule = "risky";
+    item.reason = "not replayed: it deploys, publishes, deletes or runs a destructive target/script";
+    return;
+  }
   // The same command a check already ran, such as `npm run test` next to the test check's
   // `npm test`: its result is that check's, counted once, there.
   const same = sameAsCheck(audit, item.text, cwd, copyDir);
@@ -524,9 +534,10 @@ async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd:
       item.rule = "same-as-check";
       item.evidenceId = same.id;
     } else {
+      const outcome = same.blocked ? "was blocked" : same.timedOut ? "timed out" : same.result === "fail" ? "failed" : "didn't run";
       item.category = "skipped";
       item.result = "not_run";
-      item.reason = `not replayed again: it runs the same command as the ${same.kind} check, which ${same.result === "fail" ? "failed" : "didn't run"}; that result counts under the ${same.kind} check`;
+      item.reason = `not replayed again: it runs the same command as the ${same.kind} check, which ${outcome}; that result counts under the ${same.kind} check`;
       item.rule = "same-as-check";
     }
     return;

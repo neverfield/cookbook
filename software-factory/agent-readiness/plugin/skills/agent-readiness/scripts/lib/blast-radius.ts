@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isDatabaseMigrationFile } from "./discover/inventory.ts";
 import { isNonProductPath } from "./languages/test-paths.ts";
 import type { Profile, SafetyFinding } from "./types.ts";
 import { exists, listFiles, ownSkillPath, readJson, readText } from "./util.ts";
@@ -260,7 +261,7 @@ export function matchCodeowners(rules: CodeownersRule[], relPath: string): { own
   return matched ? { owners: matched.owners, pattern: matched.pattern } : { owners: [], pattern: null };
 }
 
-const SENSITIVE_CATEGORIES: { category: SensitivePathCategory; match: (f: string) => boolean; representative: (matched: string[]) => string }[] = [
+const SENSITIVE_CATEGORIES: { category: SensitivePathCategory; match: (f: string, tree?: string) => boolean; representative: (matched: string[]) => string }[] = [
   {
     category: "cursor_config",
     match: (f) => f === ".cursor" || f.startsWith(".cursor/"),
@@ -273,21 +274,23 @@ const SENSITIVE_CATEGORIES: { category: SensitivePathCategory; match: (f: string
   },
   {
     category: "auth",
-    match: (f) => /(^|\/)(?:auth|authentication|authorization|rbac|acl|oauth|security|iam)\//i.test(f) || /(^|\/)(?:auth|rbac|permissions)\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|rb|php)$/i.test(f),
+    match: (f) =>
+      !/\.(?:md|mdx|rst|txt)$/i.test(f) &&
+      (/(^|\/)(?:auth|authentication|authorization|rbac|acl|oauth|security|iam)\//i.test(f) ||
+        /(^|\/)(?:auth|rbac|permissions)\.(?:[cm]?[jt]sx?|py|go|rs|java|kt|cs|rb|php)$/i.test(f)),
     representative: (xs) => xs[0],
   },
   {
     category: "migrations",
-    match: (f) =>
-      (/(^|\/)(?:migrations?|db\/migrate|prisma\/migrations|alembic\/versions|flyway|liquibase|drizzle)\/|(^|\/)schemas?\/.+\.(?:sql|cql)$/i.test(f)) &&
-      !/_test\.\w+$|(?:^|\/)[^/]+Test\.(?:[cm]?[jt]sx?|go|py|rs|java|kt|kts|scala|groovy|cs|fs|vb|rb|php|swift|dart|ex|exs)$|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f),
+    match: (f, tree) => isDatabaseMigrationFile(f, tree),
     representative: (xs) => xs[0],
   },
   {
     category: "infra",
     match: (f) =>
-      /(^|\/)(?:\.github\/workflows|infra|infrastructure|terraform|k8s|kubernetes|helm|deploy)\//i.test(f) ||
-      /(^|\/)(?:Dockerfile(?:\.[\w.-]+)?|[^/]+\.tf)$/.test(f),
+      !/(?:^|\/)CODEOWNERS$/i.test(f) &&
+      (/(^|\/)(?:\.github\/workflows|infra|infrastructure|terraform|k8s|kubernetes|helm|deploy)\//i.test(f) ||
+        /(^|\/)(?:Dockerfile(?:\.[\w.-]+)?|[^/]+\.tf)$/.test(f)),
     representative: (xs) => xs.find((f) => f.startsWith(".github/workflows/")) ?? xs[0],
   },
 ];
@@ -297,17 +300,10 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
   const targets: { category: SensitivePathCategory; path: string }[] = [];
   for (const cat of SENSITIVE_CATEGORIES) {
     // An examples/auth/ demo or a docs snippet is no production path to own.
-    const hits = files.filter((f) => cat.match(f) && !isNonProductPath(f)).sort();
+    const hits = files.filter((f) => cat.match(f, tree) && !isNonProductPath(f)).sort();
     if (hits.length > 0) {
       targets.push({ category: cat.category, path: cat.representative(hits) });
     }
-  }
-  // Always verify .cursor/ and .agent-readiness/ governance coverage even before those folders exist.
-  if (!targets.some((t) => t.category === "cursor_config")) {
-    targets.push({ category: "cursor_config", path: ".cursor/environment.json" });
-  }
-  if (!targets.some((t) => t.category === "readiness_policy")) {
-    targets.push({ category: "readiness_policy", path: ".agent-readiness/policy.json" });
   }
 
   if (!coFile) {
@@ -618,9 +614,10 @@ export function evaluateBlastRadius(tree: string, profile: Pick<Profile, "ciFile
   const allPass = branchProtection.outcome === "pass" && codeowners.outcome === "pass" && ciPermissions.outcome === "pass";
   const outcome: BlastRadiusOutcome = anyNotMet ? "not_met" : allPass ? "pass" : "unknown";
 
+  const fmtOutcome = (o: string) => (o === "not_met" ? "not met" : o);
   const summaryParts: string[] = [];
   if (branchProtection.outcome === "pass") summaryParts.push("branch protection enforced");
-  else summaryParts.push(`branch protection ${branchProtection.outcome}`);
+  else summaryParts.push(`branch protection ${fmtOutcome(branchProtection.outcome)}`);
   if (codeowners.outcome === "pass") summaryParts.push(`CODEOWNERS covers all ${codeowners.checked.length} sensitive path(s)`);
   else {
     const named = codeowners.uncovered.slice(0, 4).map((u) => u.path).join(", ");
@@ -630,7 +627,7 @@ export function evaluateBlastRadius(tree: string, profile: Pick<Profile, "ciFile
   if (ciPermissions.outcome === "pass") {
     summaryParts.push(`CI minimal permissions verified${ciPermissions.usesOidc ? " with OIDC" : ""}`);
   } else {
-    summaryParts.push(`CI permissions/OIDC ${ciPermissions.outcome}`);
+    summaryParts.push(`CI permissions/OIDC ${fmtOutcome(ciPermissions.outcome)}`);
   }
 
   return {

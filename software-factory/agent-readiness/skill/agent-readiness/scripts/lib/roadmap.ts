@@ -190,7 +190,17 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
       out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: mine.length, caught: mine.filter((m) => m.result === "caught").length, files: files.join(", ") || fallbackLocation }, evidence: s.faults.evidence });
     }
     if (goalNeedsFaults && s.faults.state === "unknown" && s["clean.test"].state === "not_met") {
-      out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: 0, caught: 0, files: fallbackLocation }, evidence: [], title: `Check ${c.id}'s tests with planted faults` });
+      out.push({
+        id: `faults:${c.id}`,
+        template: "faults",
+        kind: "fix",
+        component: c.id,
+        fixes: [{ condition: "faults", component: c.id }],
+        vars: { component: c.id, planted: 0, caught: 0, files: fallbackLocation },
+        evidence: [],
+        title: `Check ${c.id}'s tests with planted faults`,
+        why: `Planted-fault verification for ${c.id} has not run yet because its tests must pass cleanly first.`,
+      });
     } else if (goalNeedsFaults && s.faults.state === "unknown" && rubric.level1.every((cond) => s[cond]?.state === "met")) {
       // The tests passed, yet the fault check decided nothing (no place to plant one in files the
       // tests import, too few clear results, a flaky second run): Level 2 waits on it, so the
@@ -599,14 +609,29 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     else if (item.template === "delegate") item.unlocks = `measured agent work in ${item.id.split(":").pop()}`;
     else if (item.template === "drive") item.unlocks = `a way for agents to show a change working in the running ${item.id.split(":").pop()}; it changes no level`;
   }
-  // A drive step follows the step that gives agents work in the same component.
+  // Number newly added roadmap items in the same Level 1 -> 2 -> 3 -> 4 -> every-level order that
+  // Section 4 displays (keeping `owner` first until recorded), so step numbers read monotonically.
+  const levelBucket = (i: RoadmapItem): number => {
+    if (i.template === "owner") return 0;
+    if (i.template === "drive") return 5;
+    if (i.template === "targets") return rubric.level3.teamTargetsDecide === false ? 4 : 3;
+    if (i.kind === "rollout") return 3;
+    const conds = i.fixes.map((f) => f.condition);
+    if (conds.some((c) => rubric.level1.includes(c))) return 1;
+    if (conds.some((c) => rubric.level2.includes(c))) return 2;
+    if (conds.some((c) => rubric.level3Conditions?.includes(c))) return 3;
+    if (conds.some((c) => rubric.level4Conditions?.includes(c))) return 4;
+    return 5;
+  };
   const rank = (i: RoadmapItem) => (i.kind === "fix" ? 0 : i.template === "owner" ? -1 : i.template === "drive" ? 2 : 1);
   // Solo-unblocking actions rank ahead of co-blocking ones, which still sort by their shared impact.
   const soloImpact = (i: RoadmapItem) => (i.unlocks.includes(" together with ") ? 0 : i.impact);
   for (const item of newOnes.sort((a, b) => {
+    const ba = levelBucket(a);
+    const bb = levelBucket(b);
     const la = rank(a);
     const lb = rank(b);
-    return la - lb || soloImpact(b) - soloImpact(a) || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.id.localeCompare(b.id);
+    return ba - bb || la - lb || soloImpact(b) - soloImpact(a) || b.impact - a.impact || EFFORT_ORDER[a.effort] - EFFORT_ORDER[b.effort] || a.id.localeCompare(b.id);
   })) {
     item.order = ++order;
   }
@@ -734,6 +759,9 @@ export function riskOf(item: RoadmapItem, ctx?: Pick<RoadmapContext, "components
     return { level: active ? "high" : "medium", rationale: `The type-check passes even with a planted type error${shareNote}, giving agents a false green signal.` };
   }
   if (t === "faults") {
+    if (/has not run yet/i.test(item.why ?? "")) {
+      return { level: active ? "medium" : "low", rationale: `Behavioral fault verification has not run yet${shareNote} because the test suite must pass cleanly first.` };
+    }
     return active && share >= 0.25
       ? { level: "high", rationale: `Weak fault detection${shareNote} lets regressions pass green CI without catching them.` }
       : { level: "medium", rationale: `Planted faults survive${shareNote}, leaving logic branches unverified by the test suite.` };

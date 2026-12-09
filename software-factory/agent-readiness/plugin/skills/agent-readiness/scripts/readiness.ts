@@ -38,7 +38,7 @@ import { DEFAULT_CHECK_BUDGET_SEC, formatCheckReport, runCheck } from "./lib/che
 import type { CheckLayerSelection } from "./lib/check.ts";
 import { cleanupLeftovers } from "./lib/cleanup.ts";
 import { composeServices, renderEnvFiles, renderVerifySkill, serviceKey, writeFiles } from "./lib/skill.ts";
-import { staticSignals } from "./lib/signals.ts";
+import { refreshTargetedTestsSignal, staticSignals } from "./lib/signals.ts";
 import { applyUniversalToolchainPins, instructionItems, safetyScan } from "./lib/static.ts";
 import type { NarrationChoices } from "./lib/model.ts";
 import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
@@ -411,6 +411,15 @@ function cmdScan(a: Args): void {
       codeowners: br.codeowners,
       ciPermissions: br.ciPermissions,
     };
+    addEvidence(audit, {
+      checkId: "safety.blast_radius",
+      condition: "safety.blast_radius",
+      component: "*",
+      strength: "static",
+      where: "static",
+      result: br.outcome === "pass" ? "pass" : br.outcome === "not_met" ? "fail" : "not_run",
+      summary: br.summary,
+    });
     const toRecord = (r: ServiceCheckReport): AuditServiceCheckRecord => ({
       checkId: r.checkId,
       component: r.component,
@@ -433,7 +442,19 @@ function cmdScan(a: Args): void {
       audit.serviceChecks ??= {};
       const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();
       for (const existing of audit.serviceChecks[c.id] ?? []) merged.set(existing.checkId, existing);
-      for (const rec of apiRecords) merged.set(rec.checkId, toRecord(rec));
+      for (const rec of apiRecords) {
+        merged.set(rec.checkId, toRecord(rec));
+        addEvidence(audit, {
+          checkId: rec.checkId,
+          condition: rec.checkId,
+          component: c.id,
+          strength: "static",
+          where: "static",
+          result: rec.outcome === "pass" || rec.outcome === "exempt" ? "pass" : rec.outcome === "not_met" ? "fail" : "not_run",
+          summary: rec.summary,
+          ...(rec.blockedReason ? { blocked: rec.blockedReason } : {}),
+        });
+      }
       audit.serviceChecks[c.id] = [...merged.values()];
     }
   }
@@ -466,6 +487,7 @@ function cmdContract(a: Args): void {
       source: str(a, "source", "agent"),
       reason: str(a, "reason"),
     }, audit.profile, commitReader(repo, audit.repo.commit));
+    refreshTargetedTestsSignal(audit);
     saveDraft(p, audit);
     log(`Added ${cmd.id}: ${cmd.command}`);
     return;
@@ -515,6 +537,7 @@ async function cmdRun(a: Args): Promise<void> {
   if (component) checkComponent(audit.profile, component);
   if (opt(a, "cmd")) {
     const cmd = addContractCommand(audit.contract, { kind: str(a, "kind") as CommandKind, component: str(a, "component"), cwd: str(a, "cwd", "."), command: str(a, "cmd"), source: str(a, "source", "agent"), reason: str(a, "reason") }, audit.profile, commitReader(repo, audit.repo.commit));
+    refreshTargetedTestsSignal(audit);
     log(`Added ${cmd.id} to the contract.`);
   }
   const id = opt(a, "id");

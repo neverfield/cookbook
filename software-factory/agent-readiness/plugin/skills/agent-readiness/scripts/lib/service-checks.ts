@@ -235,13 +235,24 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
 // 2. service.offline_stubs: zero public egress with WireMock/Prism/MSW/VCR/local stubs
 // ---------------------------------------------------------------------------
 
-const STUB_TOOL_PATTERNS: { tool: string; re: RegExp }[] = [
+const STUB_TOOL_PATTERNS: { tool: string; re: RegExp; fileFilter?: RegExp }[] = [
   { tool: "wiremock", re: /\bwiremock\b/i },
   { tool: "prism", re: /\b(?:@stoplight\/prism|stoplight\/prism|prism\s+mock)\b/i },
   { tool: "msw", re: /["']msw["']|\bfrom\s+["']msw(?:\/node)?["']|\bsetupServer\s*\(/ },
   { tool: "vcr", re: /\b(?:vcrpy|pytest-recording|@pytest\.mark\.vcr|VCR\.use_cassette|go-vcr|betamax|pollyjs|@pollyjs\/core)\b/i },
   { tool: "nock", re: /["']nock["']|\bnock\s*\(/ },
-  { tool: "responses", re: /\b(?:responses|respx|httpretty|webmock)\b/i },
+  // Scope Python `responses` / `respx` / `httpretty` and Ruby `webmock` to their ecosystems and
+  // actual import/dependency/API patterns so English words like "responses" in Go/JS never match.
+  {
+    tool: "responses",
+    re: /(?:^|\n)\s*(?:import\s+(?:responses|respx|httpretty)\b|from\s+(?:responses|respx|httpretty)\b|@responses\.activate\b|responses\.(?:add|get|post|put|delete|patch|RequestsMock)\b|["']?(?:responses|respx|httpretty)(?:==|>=|~=|[<>\s"'\[])|\b(?:respx|httpretty)\.(?:mock|register_uri|enable)\b)/m,
+    fileFilter: /(?:\.py|(?:^|\/)(?:pyproject\.toml|requirements[^/]*\.txt))$/i,
+  },
+  {
+    tool: "webmock",
+    re: /\b(?:webmock|WebMock\.(?:stub_request|disable_net_connect))\b/,
+    fileFilter: /(?:\.rb|(?:^|\/)Gemfile)$/i,
+  },
 ];
 
 const STUB_DIR_PATTERN = /(^|\/)(?:wiremock|__mocks__|cassettes|vcr_cassettes|stubs|mocks\/handlers|prism)\//i;
@@ -271,6 +282,7 @@ export function detectOfflineStubs(tree: string, compPath: string, files: string
     if (!exists(full)) continue;
     const text = readText(full);
     for (const p of STUB_TOOL_PATTERNS) {
+      if (p.fileFilter && !p.fileFilter.test(rel)) continue;
       if (p.re.test(text)) tools.add(p.tool);
     }
     if (STUB_DIR_PATTERN.test(rel) && LIVE_KEY_IN_STUB.test(text)) {
@@ -340,8 +352,17 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
     };
   }
 
-  const contactedHost = input.offlineTestPassed ? null : failingTestHost(input.offlineTestOutput);
   const diag = input.offlineTestPassed ? null : diagnose(input.offlineTestOutput, false, "test");
+  let contactedHost = input.offlineTestPassed ? null : failingTestHost(input.offlineTestOutput);
+  // When an offline test explicitly fails on a network/DNS error (e.g. `http://example.com`
+  // failing name resolution), extract the non-loopback HTTP URL host from the traceback as well.
+  if (!input.offlineTestPassed && !contactedHost && (diag?.cause === "network" || input.offlineTestFailedOnlyOffline)) {
+    const cleanOut = input.offlineTestOutput.replace(/\x1b\[[0-9;]*m/g, "");
+    const m = cleanOut.match(/https?:\/\/([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?::\d+)?/i);
+    if (m && !/^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/i.test(m[1])) {
+      contactedHost = m[1].toLowerCase();
+    }
+  }
   if (!input.offlineTestPassed && (contactedHost || diag?.cause === "network" || input.offlineTestFailedOnlyOffline)) {
     return {
       checkId: "service.offline_stubs",

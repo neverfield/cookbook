@@ -27,7 +27,8 @@ const INSTALL = /^(npm (ci|install|i)\b|pnpm (install|i)\b|yarn( install)?\s*$|y
 // A server or watcher that never exits: `npm run dev`, `npm run start:sse`, `make serve`, `--watch`.
 const LONG_RUNNING = /\b(run )?(dev|start|serve|watch)([:_-][\w:.-]*)?(\s|$)|--watch\b|compose up\b|docker run\b/;
 const NETWORK_PIPED = /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
-const DESTRUCTIVE = /rm -rf\s+(\/|~|\*|\$HOME)|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
+const DESTRUCTIVE = /\brm\s+(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+-9\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
+const DESTRUCTIVE_TARGET_NAME = /^(?:clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;
 const DEPLOY = /\b(npm|pnpm|yarn) publish\b|\bdeploy\b|vercel --prod|firebase deploy|terraform (apply|destroy)|kubectl (apply|delete)|helm (upgrade|install)|gh release create|fly deploy|seed-prod/i;
 const ENV_READ = /(?:process\.env\.|process\.env\[['"]|os\.environ(?:\.get)?\(?\[?['"]|getenv\(['"]|ENV\.fetch\(['"]|ENV\[['"])([A-Z][A-Z0-9_]*)/g;
 
@@ -84,6 +85,63 @@ export function prodCredential(name: string): boolean {
 
 export function isRisky(cmd: string): boolean {
   return NETWORK_PIPED.test(cmd) || DESTRUCTIVE.test(cmd) || DEPLOY.test(cmd);
+}
+
+// Inspects not only the command text itself, but also destructive target/script names and the
+// underlying Makefile recipe, package.json script body, or shell script contents before replaying.
+export function isRiskyCommand(cmd: string, tree?: string, dir = "."): boolean {
+  if (isRisky(cmd)) return true;
+  for (const seg of shellSegments(cmd)) {
+    const words = argv(seg);
+    if (!words.length) continue;
+    const tool = words[0];
+    if (tool === "make") {
+      const cIdx = words.indexOf("-C");
+      const mdir = cIdx > 0 && words[cIdx + 1] ? normalize(join(dir, words[cIdx + 1])) : dir;
+      const targets = words.slice(1).filter((w, i) => !w.startsWith("-") && !w.includes("=") && words[i] !== "-C");
+      for (const target of targets) {
+        if (DESTRUCTIVE_TARGET_NAME.test(target)) return true;
+        if (tree) {
+          const recipe = makeRecipe(tree, mdir, target);
+          if (recipe && isRisky(recipe)) return true;
+        }
+      }
+    } else if (tool === "npm" || tool === "pnpm" || tool === "yarn" || tool === "bun") {
+      const sub = words[1];
+      let script: string | null = null;
+      if (sub === "run" || sub === "run-script") script = words.slice(2).find((w) => !w.startsWith("-")) ?? null;
+      else if (sub && BUILTIN_RUN.has(sub)) script = sub;
+      else if (tool !== "npm" && sub && !PM_COMMANDS.has(sub) && !sub.startsWith("-")) script = sub;
+      if (script) {
+        if (DESTRUCTIVE_TARGET_NAME.test(script)) return true;
+        if (tree) {
+          const found = scriptsAt(tree, dir) ?? scriptsAt(tree, ".");
+          const body = found?.scripts[script];
+          if (typeof body === "string" && isRisky(body)) return true;
+        }
+      }
+    } else if (/^\.{1,2}\//.test(tool) || /^(?:ba|z|da)?sh$/.test(tool)) {
+      const scriptPath = /^\.{1,2}\//.test(tool) ? tool : words.slice(1).find((w) => !w.startsWith("-"));
+      if (scriptPath && !scriptPath.startsWith("$")) {
+        const stem = basename(scriptPath).replace(/\.(?:ba|z|da)?sh$/i, "");
+        if (DESTRUCTIVE_TARGET_NAME.test(stem)) return true;
+        if (tree) {
+          const candidates = [normalize(join(dir, scriptPath)), normalize(scriptPath)];
+          const hit = candidates.find((p) => !p.startsWith("..") && existsExact(tree, p));
+          if (hit) {
+            try {
+              const text = readText(join(tree, hit));
+              const body = text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
+              if (isRisky(body)) return true;
+            } catch {
+              // unreadable script falls through to normal static checks
+            }
+          }
+        }
+      }
+    }
+  }
+  return false;
 }
 
 export type Cue = "example" | "negated" | "link_text" | "deleted" | "table_name" | "table_split";
@@ -797,9 +855,10 @@ function checkCommand(cmd: string, ctx: CheckCtx, start: string): Check {
 const MACHINE_PATH = /(^|\s|=)(~\/|\$HOME\b|\/Users\/|\/home\/[a-z])/;
 const REGISTRY_AUDIT = /^(?:npm|pnpm|yarn|bun)\s+audit\b/;
 
-// `tree` and `dir` let a Make target whose recipe only launches a server count as long-running too.
+// `tree` and `dir` let a Make target whose recipe only launches a server count as long-running too,
+// and let destructive Make targets, package scripts or shell scripts be blocked before replay.
 function categorize(cmd: string, tree?: string, dir?: string): InstructionItem["category"] {
-  if (isRisky(cmd)) return "risky";
+  if (isRiskyCommand(cmd, tree, dir)) return "risky";
   if (SUDO.test(cmd) || REGISTRY_AUDIT.test(cmd.trim())) return "needs_access";
   if (INSTALL.test(cmd)) return "install";
   if (LONG_RUNNING.test(cmd)) return "long_running";
@@ -866,8 +925,9 @@ const FUTURE = /\b(will (be )?(add|creat|live|hold|contain)\w*|(to be|not yet) (
 // Commands an instruction shows as a template, asks questions, or changes the dependencies with.
 // None of them can be replayed as written, so they are listed as skipped instead.
 const PLACEHOLDER = /<[A-Za-z][\w.:/ -]*[\w.]>|<[A-Za-z]>|\{\{[^}]+\}\}|…|(^|\s)\.\.\.(\s|$)/;
-// A launcher with nothing after it, as prose names it: "`uv run` creates the venv".
-const LAUNCHER_ONLY = /^(uv run|uvx|npx|pnpx|bunx|npm (run|exec)|pnpm (run|exec|dlx)|yarn (run|exec|dlx)|poetry run|pipenv run|bundle exec|go run|cargo run|dotnet run)$/;
+// A launcher with nothing after it, as prose names it: "`uv run` creates the venv",
+// or bare `go fix` mentioned in prose without target packages.
+const LAUNCHER_ONLY = /^(uv run|uvx|npx|pnpx|bunx|npm (run|exec)|pnpm (run|exec|dlx)|yarn (run|exec|dlx)|poetry run|pipenv run|bundle exec|go (run|fix)|cargo run|dotnet run)$/;
 // A lowercase shell variable, which only the lines around it (a loop, an earlier assignment) set.
 const SHELL_VARIABLE = /\$\{?([a-z_][a-z0-9_]*)\}?/;
 const RUNNER = String.raw`(npx|bunx|pnpx|(corepack\s+)?(pnpm|yarn)\s+dlx)\s+(-\S+\s+)*`;
@@ -1135,7 +1195,7 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
         items.push({ ...base, category: "needs_access", staticResult: "pass", result: "not_run", reason: s.access, rule: s.rule });
         continue;
       }
-      const skip = isRisky(e.text) ? null : (skippedReason(e.text, e.within ?? cmdDir) ?? (() => {
+      const skip = isRiskyCommand(e.text, tree, e.within ?? fileDir) ? null : (skippedReason(e.text, e.within ?? cmdDir) ?? (() => {
         const w = writesFiles(e.text, tree, fileDir, profile);
         return w ? { reason: w, rule: "rewrites" } : null;
       })());
@@ -1270,7 +1330,7 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
   const findings: SafetyFinding[] = [];
   let n = 1;
   const add = (f: Omit<SafetyFinding, "id">) => findings.push({ id: `saf-${String(n++).padStart(3, "0")}`, ...f });
-  const files = listFiles(tree, { includeHidden: true });
+  const files = listFiles(tree, { includeHidden: true }).filter((f) => !/(^|\/)vendor\//.test(f));
   if (bound) {
     bound.scope.files = files.length;
     bound.scope.fileCap = files.length >= MAX_FILES ? MAX_FILES : null;

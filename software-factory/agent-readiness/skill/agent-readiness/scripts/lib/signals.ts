@@ -106,7 +106,7 @@ function isolationSignal(tree: string, files: string[], profile: Profile): Signa
   };
 }
 
-function targetedSignal(profile: Profile, contract: ContractCommand[]): Signal {
+export function targetedSignal(profile: Profile, contract: ContractCommand[]): Signal {
   const comps = profile.components.filter((c) => c.assessed);
   if (comps.length === 0) return { id: "targeted_tests", label: "A way to run one test file", found: null, detail: "no component was assessed" };
   const parts = comps.map((c) => {
@@ -116,6 +116,18 @@ function targetedSignal(profile: Profile, contract: ContractCommand[]): Signal {
     return { id: c.id, ok: Boolean(test && hit), text: !test ? `${c.id}: no test command` : hit ? `${c.id}: ${hit.how}` : `${c.id}: its test command shows no way to run one file` };
   });
   return { id: "targeted_tests", label: "A way to run one test file", found: parts.every((p) => p.ok), detail: parts.map((p) => p.text).join("; ") };
+}
+
+export function refreshTargetedTestsSignal(audit: { profile: Profile | null; contract: ContractCommand[]; signals?: Signal[] }): void {
+  if (!audit.profile) return;
+  const fresh = targetedSignal(audit.profile, audit.contract);
+  if (!audit.signals) {
+    audit.signals = [fresh];
+    return;
+  }
+  const idx = audit.signals.findIndex((s) => s.id === "targeted_tests");
+  if (idx >= 0) audit.signals[idx] = fresh;
+  else audit.signals.push(fresh);
 }
 
 // Ways to start an app and use it as a user would, so an agent can show a change working in it.

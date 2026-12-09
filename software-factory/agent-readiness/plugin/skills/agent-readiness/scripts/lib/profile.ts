@@ -151,12 +151,12 @@ const deepestFound = (xs: FoundManifest[], dir: string) => xs.filter((x) => with
 // Folders that hold tests, samples, benchmarks or repo tooling rather than the product. A manifest
 // there stays a satellite regardless of change share, and becomes a component only when the repo
 // has nothing else to assess.
-const UNAMBIGUOUS_SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|codelabs?|installers?|bench|benches|benchmarks?|tooling|dev|scripts|fuzz|build-logic|buildSrc)$/i;
+const UNAMBIGUOUS_SATELLITE_SEGMENT = /^_?(?:tests?\d*|__tests__|specs?|e2e|samples?|examples?|demos?|codelabs?|installers?|bench|benches|benchmarks?|tooling|dev|scripts?|fuzz|build-logic|buildSrc)$/i;
 // Folder names that are usually satellites, unless the folder holds enough of the repo's changes
 // that it is the product (such as a plugins/ folder holding most of the work).
 const AMBIGUOUS_SATELLITE_SEGMENT = /^(plugins?|utils?|configs?)$/i;
-const SATELLITE_SEGMENT = /^(tests?|__tests__|specs?|e2e|samples?|examples?|demos?|codelabs?|installers?|bench|benches|benchmarks?|plugins?|utils?|configs?|tooling|dev|scripts|fuzz|build-logic|buildSrc)$/i;
-const EXAMPLE_SEGMENT = /^(samples?|examples?|demos?|bench|benches|benchmarks?)$/i;
+const SATELLITE_SEGMENT = /^_?(?:tests?\d*|__tests__|specs?|e2e|samples?|examples?|demos?|codelabs?|installers?|bench|benches|benchmarks?|plugins?|utils?|configs?|tooling|dev|scripts?|fuzz|build-logic|buildSrc)$/i;
+const EXAMPLE_SEGMENT = /^_?(?:samples?|examples?|demos?|bench|benches|benchmarks?)$/i;
 const TOOLS_SEGMENT = /^tools$/i;
 const SATELLITE_SUFFIX = /(?:[-._])(examples?|samples?|demos?|benchmarks?|benches)$/i;
 // Packaging and mobile platform folders, such as a Homebrew formula next to a Rust CLI or the
@@ -709,7 +709,7 @@ export function isPinnedSemver(range: string | undefined): boolean {
   if (!range) return false;
   const trimmed = range.trim();
   if (!trimmed) return false;
-  if (/^(?:\*|x|X|latest|>=?\s*v?\d+(?:\.\d+){0,2}(?:-[\w.]+)?)$/i.test(trimmed)) return false;
+  if (/^(?:\*|x|X|latest|>=?\s*v?\d+)$/i.test(trimmed)) return false;
   return true;
 }
 
@@ -765,8 +765,8 @@ function toolchain(tree: string, files: string[], pm: PackageManager | null, com
   const isPy = components.length ? components.some((c) => c.language === "py") : files.some((f) => f.endsWith(".py") && !isNonProductPath(f) && !isTestFile(f));
   const nodeLang = (c: Component) => c.language === "ts" || c.language === "js";
   if (isNode) nodePins(tree, ".", pm, "", found, missing);
-  for (const c of components.filter((x) => x.packageManager && x.path !== ".")) {
-    if (nodeLang(c)) nodePins(tree, c.path, c.packageManager ?? null, ` for ${c.id}`, found, missing);
+  for (const c of components.filter((x) => x.path !== "." && nodeLang(x))) {
+    if (c.packageManager || !isNode) nodePins(tree, c.path, c.packageManager ?? null, ` for ${c.id}`, found, missing);
   }
   const nodeAnywhere = isNode || components.some((c) => c.packageManager && nodeLang(c));
   if (isPy && !nodeAnywhere) {
@@ -1249,9 +1249,21 @@ function manifestBlobFor(tree: string, comp: Component, files: string[]): { runt
   const selected = candidates.slice(0, 12);
   const allChunks: string[] = [];
   const runtimeChunks: string[] = [];
+  let pyProjectHasRuntimeSpec = false;
+  if (comp.language === "py") {
+    const pyproj = selected.find((rel) => /(?:^|\/)pyproject\.toml$/i.test(rel));
+    if (pyproj) {
+      const text = readText(join(tree, pyproj));
+      pyProjectHasRuntimeSpec = /^\[(?:project|tool\.poetry)\]/m.test(text);
+    }
+  }
   for (const rel of selected) {
     const text = readText(join(tree, rel));
     allChunks.push(text);
+    // In Python repos with a pyproject.toml declaring [project] or [tool.poetry], requirements.txt
+    // is commonly a dev/test environment file (e.g. installing uvicorn for test fixtures) rather
+    // than the package's own runtime dependencies.
+    if (pyProjectHasRuntimeSpec && /(?:^|\/)requirements[^/]*\.txt$/i.test(rel)) continue;
     const runtimeChunk = extractRuntimeManifestChunk(rel, text);
     if (runtimeChunk) runtimeChunks.push(runtimeChunk);
   }
@@ -1326,6 +1338,50 @@ function makeSettleHint(compId: string, reason: string): SettleBy {
   };
 }
 
+// Strips Go line comments, block comments, raw string literals, quoted strings, and rune literals
+// so doc examples like `// http.ListenAndServe(":3333", r)` are never mistaken for live server code.
+export function stripGoCommentsAndStrings(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      out += " ";
+      continue;
+    }
+    if (ch === "`") {
+      i++;
+      while (i < src.length && src[i] !== "`") i++;
+      i++;
+      out += " ";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      i++;
+      while (i < src.length && src[i] !== q) {
+        if (src[i] === "\\") i++;
+        i++;
+      }
+      i++;
+      out += " ";
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 export function classifyComponentArchetype(
   tree: string,
   comp: Component,
@@ -1354,7 +1410,7 @@ export function classifyComponentArchetype(
     };
   }
 
-  const artifacts = structuralArtifacts(files, comp.path, otherComponentDirs);
+  const artifacts = structuralArtifacts(files, comp.path, otherComponentDirs, [], tree);
   const ownedFiles = componentFiles(files, comp.path, otherComponentDirs);
   const { runtimeText, allText, pkg } = manifestBlobFor(tree, comp, ownedFiles);
 
@@ -1397,8 +1453,17 @@ export function classifyComponentArchetype(
     const scripts = (pkg.scripts as Record<string, string> | undefined) ?? {};
 
     const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d));
-    if (svcDep) serviceSignals.push(`runtime server dependency (${svcDep})`);
     const hasExportsOrTypes = Boolean(pkg.exports || pkg.types || pkg.typings || peerDeps.length > 0);
+    // A published npm framework/SDK library with `exports` + `peerDependencies` and no `start`
+    // script or deployment artifacts (e.g. a CMS/GraphQL toolkit depending on `@apollo/server`)
+    // is a library rather than a standalone runnable service.
+    const isPublishedFrameworkLib =
+      Boolean(pkg.exports && peerDeps.length > 0) &&
+      !scripts.start &&
+      artifacts.composeFiles.length === 0 &&
+      !servingDockerfile &&
+      !contract.some((c) => c.component === comp.id && c.kind === "start");
+    if (svcDep && !isPublishedFrameworkLib) serviceSignals.push(`runtime server dependency (${svcDep})`);
     const isElectronApp = Boolean(
       runtimeDeps.includes("electron") ||
         /\belectron\b/.test(scripts.start ?? "") ||
@@ -1439,7 +1504,20 @@ export function classifyComponentArchetype(
     // a web framework, as a framework or an extension does, is a library: it names the framework, but
     // nothing in it runs a server (even when it ships a helper console_scripts CLI).
     const publishedLibrary = /^\[build-system\]/m.test(allText) && PY_LIBRARY_CLASSIFIER.test(allText);
-    const svcHit = runner ?? (framework && !(publishedLibrary && serviceSignals.length === 0) ? framework : undefined);
+    let svcHit = runner ?? (framework && !(publishedLibrary && serviceSignals.length === 0) ? framework : undefined);
+    // If a server dep came only from requirements.txt (no pyproject.toml [project]/[tool.poetry]),
+    // verify non-test Python source files actually import or serve a server framework/runner before
+    // classifying a pure library as a service.
+    if (svcHit && !/^\[(?:project|tool\.poetry)\]/m.test(allText)) {
+      const pySources = ownedFiles.filter((f) => f.endsWith(".py") && !isTestFile(f) && !isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1)));
+      if (pySources.length > 0) {
+        const importsServer = pySources.slice(0, 200).some((f) => {
+          const text = readText(join(tree, f));
+          return PY_SERVER_RUNNERS.test(text) || PY_SERVICE_DEPS.test(text);
+        });
+        if (!importsServer) svcHit = undefined;
+      }
+    }
     if (svcHit) serviceSignals.push(`Python server dependency (${svcHit})`);
     const appHit = runtimeText.match(PY_APP_DEPS)?.[1];
     if (appHit) appSignals.push(`Python app framework (${appHit})`);
@@ -1461,12 +1539,18 @@ export function classifyComponentArchetype(
   } else if (comp.language === "go") {
     const svcHit = runtimeText.match(GO_SERVICE_DEPS)?.[1];
     const cliHit = runtimeText.match(GO_CLI_DEPS)?.[1];
-    const hasMain = artifacts.entryPoints.some((f) => f.endsWith("main.go")) || ownedFiles.some((f) => f.endsWith(".go") && !f.endsWith("_test.go") && /^package\s+main\b/m.test(readText(join(tree, f))));
-    // Check server listeners across all non-test, non-generated Go files (bounded by total bytes
-    // scanned rather than a file-count cliff) before deciding whether a cobra/urfave/cli binary is
-    // client-only, so large CLI-wrapped servers (e.g. `myapp serve` calling http.ListenAndServe or
-    // grpc.NewServer) stay classified as services.
-    const goSourceFiles = ownedFiles.filter((f) => f.endsWith(".go") && !f.endsWith("_test.go") && !f.endsWith(".pb.go"));
+    const isProductGo = (f: string) => {
+      if (!f.endsWith(".go") || f.endsWith("_test.go") || /(^|\/)(?:vendor|testdata|_examples|examples)\//.test(f)) return false;
+      const rel = comp.path === "." ? f : f.slice(comp.path.length + 1);
+      return !isNonProductPath(rel);
+    };
+    const goSourceFiles = ownedFiles.filter((f) => isProductGo(f) && !f.endsWith(".pb.go"));
+    const hasMain =
+      artifacts.entryPoints.some((f) => f.endsWith("main.go") && isProductGo(f)) ||
+      goSourceFiles.some((f) => /^package\s+main\b/m.test(readText(join(tree, f))));
+    // Check server listeners across all non-test, non-generated, non-satellite Go files (stripping
+    // comments and string literals so doc comments like `// http.ListenAndServe(":3333", r)` never
+    // trigger false service classifications).
     let hasServerListen = false;
     let scannedAllGo = true;
     let bytesScanned = 0;
@@ -1476,33 +1560,40 @@ export function classifyComponentArchetype(
         scannedAllGo = false;
         break;
       }
-      const text = readText(join(tree, f));
-      bytesScanned += text.length;
-      if (/\bhttp\.ListenAndServe(?:TLS)?\b|\bhttp\.Serve(?:TLS)?\b|\bgrpc\.NewServer\b/.test(text)) {
+      const raw = readText(join(tree, f));
+      bytesScanned += raw.length;
+      if (!/\b(?:http\.ListenAndServe(?:TLS)?|http\.Serve(?:TLS)?|grpc\.NewServer)\b/.test(raw)) continue;
+      const code = stripGoCommentsAndStrings(raw);
+      if (/\bhttp\.ListenAndServe(?:TLS)?\b|\bhttp\.Serve(?:TLS)?\b|\bgrpc\.NewServer\b/.test(code)) {
         hasServerListen = true;
         break;
       }
     }
-    // Go CLIs built on cobra/urfave/cli often import google.golang.org/grpc as a client or optional
-    // local control RPC; don't let client-only gRPC alone misclassify a CLI as a network service.
+    const hasExternalServiceAnchor =
+      Boolean(resolved.servicesFile) ||
+      Boolean(resolved.readinessProbe) ||
+      resolved.backingStores.length > 0 ||
+      artifacts.migrations.length > 0 ||
+      artifacts.composeFiles.length > 0 ||
+      Boolean(servingDockerfile) ||
+      contract.some((c) => c.component === comp.id && c.kind === "start");
+    // Pure Go libraries and .proto-only schema modules have no non-satellite `package main` and no
+    // server listener; client-only CLIs (cobra/urfave/cli) using grpc as a client also have no
+    // server listener. Never classify either as a runnable network service.
+    const isPureGoLibrary = !hasMain && !hasServerListen && !hasExternalServiceAnchor;
     const isGrpcClientOnlyOnCli =
       Boolean(cliHit) &&
       scannedAllGo &&
       !hasServerListen &&
-      svcHit === "google.golang.org/grpc" &&
-      !resolved.servicesFile &&
-      !resolved.readinessProbe &&
-      resolved.backingStores.length === 0 &&
-      artifacts.migrations.length === 0 &&
-      artifacts.composeFiles.length === 0 &&
-      !contract.some((c) => c.component === comp.id && c.kind === "start");
-    if (isGrpcClientOnlyOnCli) {
+      (!svcHit || svcHit === "google.golang.org/grpc") &&
+      !hasExternalServiceAnchor;
+    if (isPureGoLibrary || isGrpcClientOnlyOnCli) {
       for (let i = serviceSignals.length - 1; i >= 0; i--) {
         if (serviceSignals[i].startsWith("API spec (") && serviceSignals[i].includes(".proto)")) serviceSignals.splice(i, 1);
       }
     } else {
-      if (svcHit) serviceSignals.push(`Go server dependency (${svcHit})`);
-      if (hasServerListen) serviceSignals.push("Go HTTP/gRPC server listener");
+      if (svcHit && (hasMain || hasServerListen || hasExternalServiceAnchor)) serviceSignals.push(`Go server dependency (${svcHit})`);
+      if (hasServerListen && (hasMain || hasExternalServiceAnchor)) serviceSignals.push("Go HTTP/gRPC server listener");
     }
     if (cliHit) cliSignals.push(`Go CLI dependency (${cliHit})`);
     if (hasMain && serviceSignals.length === 0) cliSignals.push("Go main package entry point");
