@@ -598,6 +598,13 @@ export function budgetLeftSec(b: Budget, component: string): number {
 }
 
 // The timeout to run with, and whether the budget, not the command's own limit, set it.
+// Scale a test command's timeout with large component budgets while capping at 50% of the component
+// budget (preserving cmd.timeoutSec as the floor) so a single hung test cannot starve faults and
+// service checks.
+export function effectiveCommandTimeoutSec(cmd: Pick<ContractCommand, "kind" | "timeoutSec">, componentBudgetMs: number): number {
+  return cmd.kind === "test" ? Math.max(cmd.timeoutSec, Math.floor((componentBudgetMs / 1000) * 0.5)) : cmd.timeoutSec;
+}
+
 function capped(b: Budget, component: string, timeoutSec: number): { sec: number; byBudget: boolean } {
   const left = budgetLeftSec(b, component);
   return left < timeoutSec ? { sec: Math.max(1, left), byBudget: true } : { sec: timeoutSec, byBudget: false };
@@ -800,7 +807,7 @@ export async function runContract(
     }
     const dirtyBeforeTest = cmd.kind === "test" && opts.tree && isRubyComp ? rewritten(ex.root, snapshot(opts.tree, opts.tree, cmd.cwd)) : [];
     const testWatched = cmd.kind === "test" && opts.tree && isRubyComp ? snapshot(ex.root, opts.tree, cmd.cwd) : null;
-    const effectiveTimeoutSec = cmd.kind === "test" ? Math.max(cmd.timeoutSec, Math.floor((opts.budget.componentMs / 1000) * 0.85)) : cmd.timeoutSec;
+    const effectiveTimeoutSec = effectiveCommandTimeoutSec(cmd, opts.budget.componentMs);
     const limit = capped(opts.budget, cmd.component, effectiveTimeoutSec);
     const diskNearlyFullBefore = ex.where !== "container" ? isDiskNearlyFull([ex.root, tmpdir()]) : false;
     const goEnv = ex.where !== "container" && !cmd.env?.GOTOOLCHAIN && process.env.GOTOOLCHAIN !== "local" && opts.tree ? goToolchainEnv(opts.tree, cmd.cwd) : undefined;
@@ -1490,6 +1497,10 @@ const WRAPPER_VALUE_FLAGS = new Set([
   "--find-links", "-f", "--script", "-m", "--module", "--env", "-e",
 ]);
 
+const COVERAGE_VALUE_FLAGS = new Set([
+  "--source", "--include", "--omit", "--rcfile", "--data-file", "--context", "--concurrency", "--debug",
+]);
+
 // Stop pytest at the first failing test during mutant runs so catching a fault in a large suite
 // doesn't waste minutes running the remaining thousands of tests.
 export function failFastMutantCommand(cmd: string): string {
@@ -1527,13 +1538,53 @@ export function failFastMutantCommand(cmd: string): string {
       i += 2;
       while (i < tokens.length && tokens[i].word.startsWith("-")) {
         const flag = tokens[i].word;
+        if (head === "uv") {
+          if (flag === "--module=pytest") {
+            const pos = tokens[i].end;
+            return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+          }
+          if ((flag === "-m" || flag === "--module") && tokens[i + 1]?.word === "pytest") {
+            const pos = tokens[i + 1].end;
+            return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+          }
+          if ((flag === "-m" || flag === "--module") && tokens[i + 1]?.word === "coverage" && tokens[i + 2]?.word === "run") {
+            i++;
+            break;
+          }
+        }
         i++;
         if (flag === "--") break;
         if (!flag.includes("=") && WRAPPER_VALUE_FLAGS.has(flag) && i < tokens.length) i++;
       }
     }
     if (i >= tokens.length) continue;
+    // Unwrap `coverage run [flags]` and `python -m coverage run [flags]`.
     const bin = tokens[i].word;
+    let underCoverage = false;
+    if (/(?:^|\/)coverage$/.test(bin) && tokens[i + 1]?.word === "run") {
+      i += 2;
+      underCoverage = true;
+    } else if (/(?:^|\/)python(?:3(?:\.\d+)?)?$/.test(bin) && tokens[i + 1]?.word === "-m" && tokens[i + 2]?.word === "coverage" && tokens[i + 3]?.word === "run") {
+      i += 4;
+      underCoverage = true;
+    }
+    if (underCoverage) {
+      while (i < tokens.length && tokens[i].word.startsWith("-")) {
+        const flag = tokens[i].word;
+        if (flag === "-m" && tokens[i + 1]?.word === "pytest") {
+          const pos = tokens[i + 1].end;
+          return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+        }
+        i++;
+        if (flag === "--") break;
+        if (!flag.includes("=") && COVERAGE_VALUE_FLAGS.has(flag) && i < tokens.length) i++;
+      }
+      if (i < tokens.length && /(?:^|\/)pytest$/.test(tokens[i].word)) {
+        const pos = tokens[i].end;
+        return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+      }
+      continue;
+    }
     if (/(?:^|\/)pytest$/.test(bin)) {
       const pos = tokens[i].end;
       return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
@@ -3407,6 +3458,9 @@ export async function runServiceChecks(
 ): Promise<void> {
   if (prepared.size === 0) return;
 
+  const assessedComponents = profile.components.filter((c) => c.assessed);
+  const migrationCommandByComp = new Map(assessedComponents.map((c) => [c.id, detectMigrationCommand(tree, c.path, c.scripts)]));
+
   for (const [compId, prep] of prepared) {
     const { comp, classification, policy, plan, tcPolicy, cluster, loopbackServices, containerOnlyBlocked, sidecarError } = prep;
     const cex = exs.forComponent(compId);
@@ -3707,12 +3761,15 @@ export async function runServiceChecks(
     }
 
     // 4. service.migrations_and_contracts (migrations inside Executor + drift check with restore)
-    const migrationCommand = detectMigrationCommand(tree, comp.path, comp.scripts);
-    const otherComponentPaths = profile.components.filter((c) => c.id !== compId).map((c) => c.path);
+    const migrationCommand = migrationCommandByComp.get(compId) ?? detectMigrationCommand(tree, comp.path, comp.scripts);
+    const otherComponentPaths = assessedComponents.filter((c) => c.id !== compId).map((c) => c.path);
+    const siblingHasMigrationCommand = assessedComponents.some((c) => c.id !== compId && Boolean(migrationCommandByComp.get(c.id)));
     const hasMigrations =
       componentMigrationFiles(treeFiles, comp.path, {
         allowRootFallback: hasDatabaseSignals(classification, migrationCommand),
         otherComponentPaths,
+        hasMigrationCommand: Boolean(migrationCommand),
+        siblingHasMigrationCommand,
       }).length > 0 || Boolean(migrationCommand);
     if (installGate && hasMigrations) {
       records.push({
@@ -3739,6 +3796,7 @@ export async function runServiceChecks(
         files: treeFiles,
         migrationCommand,
         otherComponentPaths,
+        siblingHasMigrationCommand,
         resetEmptyDb: () => {
           if (cluster) {
             const reset = cluster.resetState();
@@ -3767,10 +3825,10 @@ export async function runServiceChecks(
       const hasStaticApi = (checkId: "api.external_fidelity" | "api.breaking_diff") =>
         audit.evidence.some((e) => !e.supersededBy && e.checkId === checkId && e.component === compId && e.where === "static");
       if (!hasStaticApi("api.external_fidelity")) {
-        records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles }));
+        records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles, otherComponentPaths }));
       }
       if (!hasStaticApi("api.breaking_diff")) {
-        records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
+        records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, otherComponentPaths, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
       }
     }
 

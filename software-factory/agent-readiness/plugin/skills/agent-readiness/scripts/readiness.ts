@@ -443,9 +443,10 @@ function cmdScan(a: Args): void {
       const cls = archetypes[c.id];
       if (!cls || !(cls.requiresServiceGates === true || (cls.archetype === "cli" && cls.externalApis.length > 0))) continue;
       const compPolicy = componentPolicy(loadedPolicy, c.id);
+      const otherComponentPaths = profile.components.filter((x) => x.assessed && x.id !== c.id).map((x) => x.path);
       const apiRecords = [
-        checkExternalApiFidelity({ classification: cls, policy: compPolicy, tree: local.tree, files: scanTel.files }),
-        checkApiBreakingDiff({ classification: cls, repo, tree: local.tree, files: scanTel.files, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }),
+        checkExternalApiFidelity({ classification: cls, policy: compPolicy, tree: local.tree, files: scanTel.files, otherComponentPaths }),
+        checkApiBreakingDiff({ classification: cls, repo, tree: local.tree, files: scanTel.files, otherComponentPaths, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }),
       ];
       audit.serviceChecks ??= {};
       const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();

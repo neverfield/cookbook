@@ -25,9 +25,13 @@ const SHELL_LANGS = new Set(["", "sh", "bash", "shell", "console", "zsh", "termi
 const PATH_LIKE = /^(?:\.{1,2}\/)[\w./-]+$|^[\w.-]+(?:\/[\w.-]+)*\/$|^(?:[\w.-]+\/)*[\w.-]+\.(md|mdc|ts|tsx|js|mjs|cjs|json|py|ya?ml|sh|toml|txt|sql)$/;
 
 const INSTALL = /^(npm (ci|install|i)\b|pnpm (install|i)\b|yarn( install)?\s*$|yarn install\b|corepack \w+ install\b|bun (install|i)\b|pip3? install\b|python3? -m pip install\b|uv sync\b|poetry (install|sync)\b)/;
-// A server or watcher that never exits: `npm run dev`, `npm run start:sse`, `bin/dev`, `make serve`, `--watch`.
-// Anchor to start-of-string, whitespace, `:`, or `/` so `build:watch` and `./bin/dev` match while `make install-dev` does not.
-const LONG_RUNNING = /(?:^|[\s:/])(run )?(dev|start|serve|watch)([:_-][\w:.-]*)?(\s|$)|--watch\b|compose up\b|docker run\b/;
+// A server or watcher that never exits: `npm run dev`, `npm run start:sse`, `bin/dev`, `./bin/dev`,
+// `scripts/serve`, `make serve`, `--watch`.
+// Match script/subcommand words after start-of-string, whitespace, or `:`, and match slash-prefixed
+// executables (`bin/dev`, `./bin/dev`, `scripts/serve`) only at the start of a command segment so
+// path arguments like `pytest tests/serve` or `cd docs/dev && make html` are never falsely skipped.
+const LONG_RUNNING =
+  /(?:^|[\s:])(?:run\s+)?(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|(?:^|(?:&&|\|\||;)\s*)(?:(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:ba|z)?sh\s+|exec\s+)?)?(?:\.{1,2}\/|\/)?(?:[\w.-]+\/)+(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|--watch\b|compose up\b|docker run\b/;
 const NETWORK_PIPED = /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
 const DESTRUCTIVE = /\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+system\s+prune\b|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
 const DESTRUCTIVE_TARGET_NAME = /^(?:cleanup|clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;

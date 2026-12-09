@@ -206,6 +206,12 @@ function outcomeOf(input: ModelInput): ReportJson["maturity"]["outcome"] {
   return "proven";
 }
 
+function isSyntheticBuild(input: ModelInput, id: string, c: CondId): boolean {
+  if (c !== "clean.build") return false;
+  const s = input.states.get(id)?.[c];
+  return Boolean(s && s.reason === "no build step; follows the install" && condPhrase(input, c, [id]) === null);
+}
+
 // Each condition that holds the level where it is, by name, so nobody has to infer what stopped it.
 function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
   if (notAssessed(input)) return [];
@@ -235,6 +241,7 @@ function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
   const out: ReportJson["maturity"]["capReasons"] = [];
   for (const id of capComps(input)) {
     for (const c of nextConds(input)) {
+      if (isSyntheticBuild(input, id, c)) continue;
       const s = input.states.get(id)?.[c];
       if (!s || s.state === "met") continue;
       const component = rubric.conditions[c].scope === "repo" ? "*" : id;
@@ -385,12 +392,27 @@ function whyNoneAssessed(input: ModelInput): string[] {
   return [detailed, `skipped ${skipped.length} ${skipped.length === 1 ? "component whose toolchain" : "components whose toolchains"} the audit doesn't support yet`];
 }
 
+function platformNeed(c: { stack?: string; notAssessedReason?: string }): string | null {
+  const fromStack = STACKS.find((s) => s.id === c.stack)?.needs;
+  if (fromStack) return fromStack;
+  const m = (c.notAssessedReason ?? "").match(/\bneeds (Windows|macOS with Xcode)\b/i);
+  return m ? (m[1].toLowerCase() === "windows" ? "Windows" : "macOS with Xcode") : null;
+}
+
+function platformNeedsOf(input: ModelInput): string[] | null {
+  const skipped = input.components.filter((c) => !c.assessed).sort((a, b) => b.changeShare - a.changeShare);
+  if (!skipped.length || skipped.length !== input.components.length) return null;
+  const needs = skipped.map(platformNeed);
+  if (needs.some((n) => !n)) return null;
+  return [...new Set(needs as string[])];
+}
+
 // When every component is blocked only by the platform it builds on, such as Windows-only .NET or an
 // Xcode app, the headline names that need, so the missing level never reads as a missing toolchain
 // or a broken repo. Null when any component is skipped for another reason.
 function platformBlocked(input: ModelInput): string[] | null {
   const skipped = input.components.filter((c) => !c.assessed).sort((a, b) => b.changeShare - a.changeShare);
-  const needs = skipped.map((c) => STACKS.find((s) => s.id === c.stack)?.needs);
+  const needs = skipped.map(platformNeed);
   if (!skipped.length || needs.some((n) => !n)) return null;
   const byNeed = new Map<string, string[]>();
   skipped.forEach((c, i) => byNeed.set(needs[i]!, [...(byNeed.get(needs[i]!) ?? []), c.id]));
@@ -1044,7 +1066,15 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
     const gating = audit.instructions.filter((i) => gatingInstruction(input.rubric, i));
     const listed = audit.instructions.filter((i) => i.result === "fail").length - gating.filter((i) => i.result === "fail").length;
     const wrong = k.failed - listed;
-    return { result: `${k.passed} of ${total} instruction items check out${wrong ? `, ${wrong} wrong` : ""}${listed ? `, ${listed} wrong outside the agent files, listed` : ""}${k.notRun ? `, ${k.notRun} not run` : ""}${skipped ? `, ${skipped} skipped` : ""}`, ok: wrong ? false : gating.some((i) => i.result === "not_run" && i.category === "replay") ? null : true };
+    const blockedReplay = audit.instructions.filter((i) => i.result === "not_run" && i.category === "replay").length;
+    const otherNotRun = Math.max(0, k.notRun - blockedReplay);
+    const notRunText =
+      blockedReplay > 0 && otherNotRun > 0
+        ? `, ${blockedReplay} blocked from replay, ${otherNotRun} not run (risky, long-running, or needs access)`
+        : k.notRun
+          ? `, ${k.notRun} not run`
+          : "";
+    return { result: `${k.passed} of ${total} instruction items check out${wrong ? `, ${wrong} wrong` : ""}${listed ? `, ${listed} wrong outside the agent files, listed` : ""}${notRunText}${skipped ? `, ${skipped} skipped` : ""}`, ok: wrong ? false : gating.some((i) => i.result === "not_run" && i.category === "replay") ? null : true };
   }
   if (checkId === "safety.execution_boundary") {
     const blocking = audit.safety.filter((s) => s.blocking);
@@ -1405,7 +1435,12 @@ export function buildReport(raw: ModelInput): ReportJson {
     components,
     executive: {
       heading: noneAssessed(input)
-        ? "Not assessed: none of the components found can be assessed yet"
+        ? (() => {
+            const needs = platformNeedsOf(input);
+            return needs
+              ? `Not assessed: needs ${needs.length === 1 ? needs[0] : list(needs).replace(/ and /, " or ")} to build (blocked on this machine)`
+              : "Not assessed: none of the components found can be assessed yet";
+          })()
         : none
           ? `Not assessed: ${audit.tier === "read-only" ? "the read-only tier runs no repo code" : "no check could run on this machine"}`
           : `${undetermined(input) ? undeterminedHeading(caps) : repoUnproven ? unprovenHeading(blockedHeld(components)) : `Level ${L} of 4, ${rubric.scale[L].plain}${outcome === "blocked" ? (failedCap ? `; Level ${L + 1} isn't met, and some of its checks were blocked on this machine` : `; Level ${L + 1} is blocked on this machine`) : ""}`}${mostlyUnassessed(input) ? `; it covers only ${pct(1 - input.partial.unassessedShare, 1)}% of recent changes, and the rest isn't assessed` : ""}`,
@@ -1870,6 +1905,7 @@ function componentCaps(input: ModelInput, id: string): ComponentLevel["capReason
   }
   const conds = l.level === 0 ? input.rubric.level1 : input.rubric.level2;
   return conds.flatMap((c) => {
+    if (isSyntheticBuild(input, id, c)) return [];
     const s = input.states.get(id)?.[c];
     return s && s.state !== "met" ? [{ component: id, condition: c, label: condLabel(input.rubric, c), state: s.state, reason: s.reason, cite: citeOf(c), ...(s.grounds ? { grounds: s.grounds } : {}) }] : [];
   });

@@ -55,7 +55,14 @@ function envSignal(tree: string, files: string[]): Signal {
   const reads = new Set<string>();
   for (const f of files.filter((x) => SOURCE.test(x) && !SKIP.test(x) && !isTestFile(x) && !isNonProductPath(x))) {
     const text = readText(join(tree, f));
-    for (const re of ENV_READS) for (const m of text.matchAll(re)) if (!AMBIENT.has(m[1])) reads.add(m[1]);
+    const isRustBuildScript = /(?:^|\/)build\.rs$/.test(f);
+    for (const re of ENV_READS) {
+      for (const m of text.matchAll(re)) {
+        if (AMBIENT.has(m[1])) continue;
+        if (isRustBuildScript && CARGO_COMPILE_ENV.test(m[1])) continue;
+        reads.add(m[1]);
+      }
+    }
     if (f.endsWith(".rs")) {
       for (const m of text.matchAll(RUST_COMPILE_ENV_READ)) {
         if (!AMBIENT.has(m[1]) && !CARGO_COMPILE_ENV.test(m[1])) reads.add(m[1]);

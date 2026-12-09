@@ -354,12 +354,19 @@ function planningMaps(rubric: Rubric, maps: Map<string, StateMap>): { maps: Map<
   return { maps: out, unproven };
 }
 
+function fixSingularUnits(s: string): string {
+  return s
+    .replace(/\b1 instruction files\b/g, "1 instruction file")
+    .replace(/\b1 values\b/g, "1 value")
+    .replace(/\b1 files\b/g, "1 file");
+}
+
 function fromTemplate(t: RubricTemplate, vars: Record<string, string | number>) {
   return {
     title: fill(t.title, vars),
     why: fill(t.why, vars),
     doneWhen: fill(t.doneWhen, vars),
-    size: fill(t.size, vars),
+    size: fixSingularUnits(fill(t.size, vars)),
     decision: t.decision ? fill(t.decision, vars) : null,
     steps: t.steps.map((s) => ({ title: fill(s.title, vars), detail: fill(s.detail, vars) })),
   };

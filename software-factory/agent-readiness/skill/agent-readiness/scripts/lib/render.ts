@@ -156,7 +156,10 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
 
   out.push("## 3. What moves the needle next", "", `> **Recommendation:** ${ex.ask}`, "", ex.nextLine, "");
   if (ex.gaps.length) {
-    for (const g of ex.gaps) out.push(`${g.rank}. **${g.text}.** ${g.blocks}.`);
+    for (const g of ex.gaps) {
+      const n = stepOf(r, g.itemId);
+      out.push(n !== null ? `- **Step ${n}: ${g.text}.** ${g.blocks}.` : `${g.rank}. **${g.text}.** ${g.blocks}.`);
+    }
     out.push("");
   }
   r.actions.forEach((a, i) => {

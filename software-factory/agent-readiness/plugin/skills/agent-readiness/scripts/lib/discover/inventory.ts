@@ -154,6 +154,12 @@ function isProductArtifact(dir: string, f: string): boolean {
   return !segs.some((s) => NON_PRODUCT_ARTIFACT_SEG.test(s));
 }
 
+function isComposeArtifact(dir: string, f: string): boolean {
+  const rel = dir === "." ? f : f.slice(dir.length + 1);
+  const segs = rel.split("/").slice(0, -1);
+  return !segs.some((s) => NON_PRODUCT_ARTIFACT_SEG.test(s) && !/^tests?$/i.test(s));
+}
+
 function isApiSpecArtifact(dir: string, f: string): boolean {
   const rel = dir === "." ? f : f.slice(dir.length + 1);
   const segs = rel.split("/").slice(0, -1);
@@ -187,7 +193,7 @@ export function structuralArtifacts(files: string[], dir: string, otherComponent
   const owned = allOwned.filter((f) => isProductArtifact(dir, f));
   return {
     migrations: owned.filter((f) => isDatabaseMigrationFile(f, tree)),
-    composeFiles: owned.filter((f) => isProductComposeFile(dir, f, tree)),
+    composeFiles: allOwned.filter((f) => isComposeArtifact(dir, f) && isProductComposeFile(dir, f, tree)),
     dockerfiles: owned.filter((f) => DOCKERFILE.test(f)),
     apiSpecs: allOwned.filter((f) => API_SPEC_FILE.test(f) && isApiSpecArtifact(dir, f)),
     appConfigs: owned.filter((f) => APP_CONFIG_FILE.test(f)),

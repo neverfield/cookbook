@@ -1122,10 +1122,22 @@ export function classifySpecFile(relPath: string): SpecKind | null {
   return null;
 }
 
-export function discoverApiSpecs(files: string[], compPath: string): DiscoveredSpec[] {
-  const artifacts = structuralArtifacts(files, compPath);
+export interface RootApiSpecContext {
+  allowRootFallback?: boolean;
+  otherComponentPaths?: readonly string[];
+}
+
+export function discoverApiSpecs(files: string[], compPath: string, opts: RootApiSpecContext = {}): DiscoveredSpec[] {
+  const own = structuralArtifacts(files, compPath).apiSpecs;
+  let paths = own;
+  if (paths.length === 0 && compPath !== "." && opts.allowRootFallback) {
+    const others = (opts.otherComponentPaths ?? []).filter((p) => p !== compPath);
+    if (!others.includes(".")) {
+      paths = structuralArtifacts(files, ".", [compPath, ...others]).apiSpecs;
+    }
+  }
   const out: DiscoveredSpec[] = [];
-  for (const rel of artifacts.apiSpecs) {
+  for (const rel of paths) {
     const kind = classifySpecFile(rel);
     if (kind) out.push({ path: rel, kind });
   }
@@ -1229,6 +1241,8 @@ const DB_SIGNAL = /\b(?:prisma|drizzle|typeorm|sequelize|knex|alembic|sqlalchemy
 export interface RootMigrationContext {
   allowRootFallback?: boolean;
   otherComponentPaths?: readonly string[];
+  hasMigrationCommand?: boolean;
+  siblingHasMigrationCommand?: boolean;
 }
 
 export function hasDatabaseSignals(classification: ArchetypeClassification, migrationCommand?: string | null): boolean {
@@ -1243,6 +1257,7 @@ export function componentMigrationFiles(files: string[], compPath: string, opts:
   const own = structuralArtifacts(files, compPath).migrations;
   if (own.length > 0 || compPath === ".") return own;
   if (!opts.allowRootFallback) return [];
+  if (!opts.hasMigrationCommand && opts.siblingHasMigrationCommand) return [];
   const others = (opts.otherComponentPaths ?? []).filter((p) => p !== compPath);
   return files.filter((f) => ROOT_MIGRATION_FILE.test(f) && !others.some((p) => p === "." || f.startsWith(`${p}/`)));
 }
@@ -1269,6 +1284,7 @@ export interface MigrationsAndContractsInput {
   files: string[];
   migrationCommand?: string | null;
   otherComponentPaths?: readonly string[];
+  siblingHasMigrationCommand?: boolean;
   resetEmptyDb?: () => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   runMigration?: (cmd: string) => Promise<RunOutcome>;
   checkDrift?: () => Promise<{ clean: boolean; changedFiles: string[] }> | { clean: boolean; changedFiles: string[] };
@@ -1283,8 +1299,13 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
   const migrations = componentMigrationFiles(input.files, compPath, {
     allowRootFallback,
     otherComponentPaths: input.otherComponentPaths,
+    hasMigrationCommand: Boolean(input.migrationCommand),
+    siblingHasMigrationCommand: input.siblingHasMigrationCommand,
   });
-  const specs = discoverApiSpecs(input.files, compPath);
+  const specs = discoverApiSpecs(input.files, compPath, {
+    allowRootFallback: input.classification.archetype === "service",
+    otherComponentPaths: input.otherComponentPaths,
+  });
   const hasMigrations = migrations.length > 0 || Boolean(input.migrationCommand);
 
   let migrationOk = true;
@@ -1746,6 +1767,7 @@ export interface ApiBreakingDiffInput {
   repo: string;
   tree: string;
   files: string[];
+  otherComponentPaths?: readonly string[];
   baseRef?: string;
   headRef?: string;
   // Optional pre-supplied base file texts for unit testing without git history.
@@ -1756,7 +1778,10 @@ export function checkApiBreakingDiff(input: ApiBreakingDiffInput): ServiceCheckR
   const gate = checkArchetypeApplicability("api.breaking_diff", input.classification);
   if (gate) return gate;
 
-  const specs = discoverApiSpecs(input.files, input.classification.path ?? ".");
+  const specs = discoverApiSpecs(input.files, input.classification.path ?? ".", {
+    allowRootFallback: input.classification.archetype === "service",
+    otherComponentPaths: input.otherComponentPaths,
+  });
   if (specs.length === 0) {
     return {
       checkId: "api.breaking_diff",
@@ -1820,6 +1845,7 @@ export interface ExternalFidelityInput {
   policy: ResolvedComponentPolicy;
   tree: string;
   files: string[];
+  otherComponentPaths?: readonly string[];
 }
 
 function extractWireMockStubRoutes(tree: string, stubFiles: string[]): { file: string; method: string; route: string }[] {
@@ -1874,7 +1900,13 @@ export function checkExternalApiFidelity(input: ExternalFidelityInput): ServiceC
     };
   }
 
-  const contractPath = input.policy.contractPath ?? discoverApiSpecs(input.files, input.classification.path ?? ".")[0]?.path ?? null;
+  const contractPath =
+    input.policy.contractPath ??
+    discoverApiSpecs(input.files, input.classification.path ?? ".", {
+      allowRootFallback: input.classification.archetype === "service",
+      otherComponentPaths: input.otherComponentPaths,
+    })[0]?.path ??
+    null;
   if (!contractPath) {
     return {
       checkId: "api.external_fidelity",

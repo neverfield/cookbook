@@ -1013,7 +1013,17 @@ const NODE_SERVICE_DEPS = new Set([
   "socket.io",
 ]);
 
-const WS_SERVER_USAGE = /\bWebSocketServer\b|\bws\.Server\b|\bWebSocket\.Server\b|\bnew\s+Server\s*\(/;
+const WS_SERVER_EXPLICIT = /\b(?:WebSocketServer|ws\.Server|WebSocket\.Server)\b/;
+const WS_SERVER_IMPORT = /\bimport\s*\{[^}]*\bServer\b[^}]*\}\s*from\s*["']ws["']|\b(?:const|let|var)\s*\{[^}]*\bServer\b[^}]*\}\s*=\s*require\(\s*["']ws["']\s*\)|\brequire\(\s*["']ws["']\s*\)\.Server\b/;
+
+function fileUsesWsServer(text: string): boolean {
+  if (WS_SERVER_EXPLICIT.test(text)) return true;
+  if (/\bnew\s+(?:\w+\.)?Server\s*\(/.test(text) && WS_SERVER_IMPORT.test(text)) return true;
+  const alias =
+    text.match(/\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s+["']ws["']/)?.[1] ??
+    text.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*["']ws["']\s*\)/)?.[1];
+  return Boolean(alias && new RegExp(`\\bnew\\s+${alias}\\.Server\\s*\\(`).test(text));
+}
 
 const NODE_APP_DEPS = new Set([
   "next",
@@ -1072,6 +1082,7 @@ const EXTERNAL_VENDOR_SDKS: { vendor: string; re: RegExp }[] = [
   { vendor: "github", re: /(?<![\w-])@octokit\/|\b(pygithub|go-github)\b/i },
   { vendor: "braintree", re: /(?<![\w@/-])(?:braintree|braintree-web|braintree-web-drop-in|braintree_ruby|braintree-java)(?![\w/-])/i },
   { vendor: "adyen", re: /(?<![\w-])@adyen\/api-library\b|\badyen\b/i },
+  { vendor: "supabase", re: /(?<![\w-])@supabase\/supabase-js\b/i },
 ];
 
 function stripTomlComment(line: string): string {
@@ -1570,13 +1581,25 @@ export function classifyComponentArchetype(
     const hasExportsOrTypes = Boolean(pkg.exports || pkg.types || pkg.typings || peerDeps.length > 0);
     // `ws` is used by both WebSocket clients (SDKs, CLIs) and WebSocket servers. Count it as a
     // runtime server dependency only when server usage or a non-library/non-CLI `start` script exists.
-    const hasWsServer =
-      runtimeDeps.includes("ws") &&
-      ((!hasBin && !hasExportsOrTypes && Boolean(scripts.start || memberHasStart)) ||
-        ownedFiles
-          .filter((f) => /\.[cm]?[jt]sx?$/i.test(f) && !isTestFile(f) && !isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1)))
-          .slice(0, 80)
-          .some((f) => WS_SERVER_USAGE.test(readText(join(tree, f)))));
+    let hasWsServer = false;
+    if (runtimeDeps.includes("ws")) {
+      if (!hasBin && !hasExportsOrTypes && Boolean(scripts.start || memberHasStart)) {
+        hasWsServer = true;
+      } else {
+        let wsBytes = 0;
+        const MAX_WS_SCAN_BYTES = 16 * 1024 * 1024;
+        for (const f of ownedFiles) {
+          if (!/\.[cm]?[jt]sx?$/i.test(f) || isTestFile(f) || isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1))) continue;
+          if (wsBytes >= MAX_WS_SCAN_BYTES) break;
+          const text = readText(join(tree, f));
+          wsBytes += text.length;
+          if (fileUsesWsServer(text)) {
+            hasWsServer = true;
+            break;
+          }
+        }
+      }
+    }
     const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d)) ?? (hasWsServer ? "ws" : undefined);
     // A published npm framework/SDK library with `exports` + `peerDependencies` and no `start`
     // script or deployment artifacts (e.g. a CMS/GraphQL toolkit depending on `@apollo/server`)
@@ -1750,9 +1773,9 @@ export function classifyComponentArchetype(
       }
       const raw = readText(join(tree, f));
       bytesScanned += raw.length;
-      if (!/\b(?:http\.ListenAndServe(?:TLS)?|http\.Serve(?:TLS)?|grpc\.NewServer)\b/.test(raw)) continue;
+      if (!/(?:\.ListenAndServe(?:TLS)?\s*\(|\bhttp\.Serve(?:TLS)?\s*\(|\bgrpc\.NewServer\s*\()/.test(raw)) continue;
       const code = stripGoCommentsAndStrings(raw);
-      if (/\bhttp\.ListenAndServe(?:TLS)?\b|\bhttp\.Serve(?:TLS)?\b|\bgrpc\.NewServer\b/.test(code)) {
+      if (/\.ListenAndServe(?:TLS)?\s*\(|\bhttp\.Serve(?:TLS)?\s*\(|\bgrpc\.NewServer\s*\(/.test(code)) {
         hasServerListen = true;
         break;
       }
