@@ -3,7 +3,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
-import { diagnose, failingTestHost } from "./diagnose.ts";
+import { diagnose, failingTestHost, failingTestNetworkHost } from "./diagnose.ts";
 import { structuralArtifacts } from "./discover/inventory.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, evaluateSandboxSkips } from "./emulation.ts";
 import type { SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
@@ -355,13 +355,10 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
   const diag = input.offlineTestPassed ? null : diagnose(input.offlineTestOutput, false, "test");
   let contactedHost = input.offlineTestPassed ? null : failingTestHost(input.offlineTestOutput);
   // When an offline test explicitly fails on a network/DNS error (e.g. `http://example.com`
-  // failing name resolution), extract the non-loopback HTTP URL host from the traceback as well.
+  // failing name resolution), extract the non-loopback, non-doc HTTP URL host from the failing
+  // output as well (filtering DOC_HOST and help lines so docs URLs are never misreported).
   if (!input.offlineTestPassed && !contactedHost && (diag?.cause === "network" || input.offlineTestFailedOnlyOffline)) {
-    const cleanOut = input.offlineTestOutput.replace(/\x1b\[[0-9;]*m/g, "");
-    const m = cleanOut.match(/https?:\/\/([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?::\d+)?/i);
-    if (m && !/^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/i.test(m[1])) {
-      contactedHost = m[1].toLowerCase();
-    }
+    contactedHost = failingTestNetworkHost(input.offlineTestOutput);
   }
   if (!input.offlineTestPassed && (contactedHost || diag?.cause === "network" || input.offlineTestFailedOnlyOffline)) {
     return {

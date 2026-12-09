@@ -652,6 +652,24 @@ export function failingTestHost(rawOutput: string): string | null {
   return externalHost(goBlocks.trim() ? goBlocks : failingPart(clean));
 }
 
+// Non-loopback, non-documentation URL host inside the failing portion of test output. Unlike
+// failingTestHost(), allows reserved domains such as example.com when an offline test explicitly
+// failed on a DNS/network error trying to reach that URL.
+export function failingTestNetworkHost(rawOutput: string): string | null {
+  const clean = withoutMavenWarnings(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
+  const goBlocks = goFailingBlocks(clean);
+  const section = goBlocks.trim() ? goBlocks : failingPart(clean);
+  for (const text of [section, clean]) {
+    for (const line of text.split("\n")) {
+      if (HELP_LINE.test(line)) continue;
+      for (const m of line.matchAll(/https?:\/\/([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?::\d+)?/gi)) {
+        if (!LOOPBACK_HOST.test(m[1]) && !DOC_HOST.test(m[1])) return m[1].toLowerCase();
+      }
+    }
+  }
+  return null;
+}
+
 export function externalHost(output: string): string | null {
   for (const line of output.split("\n")) {
     if (HELP_LINE.test(line)) continue;

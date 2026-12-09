@@ -228,16 +228,19 @@ function hostGoMinor(): number | null {
 
 // Go 1.22 fails with `download go1.24: toolchain not available` when a go.mod specifies a
 // two-component `go 1.X` directive (with no explicit `toolchain` line) newer than the host Go
-// binary. Setting `GOTOOLCHAIN=go1.X.0` lets Go resolve the `.0` release cleanly.
-export function goToolchainEnv(tree: string, dir: string, hostMinorOverride?: number | null): Record<string, string> | undefined {
+// binary. Setting `GOTOOLCHAIN=go1.X.0+auto` lets Go resolve the `.0` release cleanly while still
+// allowing auto-upgrades when a dependency requires a newer patch (e.g. `go 1.X.3`). Respects an
+// explicit `GOTOOLCHAIN=local` opt-out on air-gapped hosts.
+export function goToolchainEnv(tree: string, dir: string, hostMinorOverride?: number | null, envGotoolchain: string | undefined = process.env.GOTOOLCHAIN): Record<string, string> | undefined {
+  if (envGotoolchain === "local") return undefined;
   const text = goMod(tree, dir);
   if (!text || /^toolchain\s+/m.test(text)) return undefined;
-  const twoComp = text.match(/^go\s+(1\.(\d+))\s*$/m);
+  const twoComp = text.match(/^go\s+(1\.(\d+))\s*(?:\/\/.*)?$/m);
   if (!twoComp) return undefined;
   const modMinor = Number(twoComp[2]);
   const hostMinor = hostMinorOverride !== undefined ? hostMinorOverride : hostGoMinor();
   if (hostMinor !== null && hostMinor >= modMinor) return undefined;
-  return { GOTOOLCHAIN: `go${twoComp[1]}.0` };
+  return { GOTOOLCHAIN: `go${twoComp[1]}.0+auto` };
 }
 
 const NODE_PLATFORM_TO_GOOS: Record<string, string> = {
@@ -250,6 +253,34 @@ const NODE_PLATFORM_TO_GOOS: Record<string, string> = {
   sunos: "solaris",
   aix: "aix",
 };
+
+const NODE_ARCH_TO_GOARCH: Record<string, string> = {
+  x64: "amd64",
+  arm64: "arm64",
+  ia32: "386",
+  arm: "arm",
+  s390x: "s390x",
+  ppc64: "ppc64le",
+  riscv64: "riscv64",
+  loong64: "loong64",
+  mips: "mips",
+  mipsel: "mipsle",
+};
+
+const UNIX_GOOS = new Set([
+  "aix",
+  "android",
+  "darwin",
+  "dragonfly",
+  "freebsd",
+  "hurd",
+  "illumos",
+  "ios",
+  "linux",
+  "netbsd",
+  "openbsd",
+  "solaris",
+]);
 
 const KNOWN_GOOS = new Set([
   "aix",
@@ -299,46 +330,146 @@ const KNOWN_GOARCH = new Set([
   "wasm",
 ]);
 
-// Whether a Go file compiles on the given host platform, checking GOOS filename suffixes
-// (`*_windows.go`, `*_darwin_arm64.go`) and top-of-file `//go:build` / `// +build` constraints.
-export function isCurrentPlatformGoFile(tree: string, file: string, platform: string = process.platform): boolean {
+type Tri = "T" | "F" | "U";
+
+function triNot(v: Tri): Tri {
+  return v === "T" ? "F" : v === "F" ? "T" : "U";
+}
+
+function triAnd(a: Tri, b: Tri): Tri {
+  if (a === "F" || b === "F") return "F";
+  if (a === "T" && b === "T") return "T";
+  return "U";
+}
+
+function triOr(a: Tri, b: Tri): Tri {
+  if (a === "T" || b === "T") return "T";
+  if (a === "F" && b === "F") return "F";
+  return "U";
+}
+
+function evalGoBuildTag(tag: string, goos: string, goarch: string): Tri {
+  if (KNOWN_GOOS.has(tag)) return tag === goos ? "T" : "F";
+  if (KNOWN_GOARCH.has(tag)) return tag === goarch ? "T" : "F";
+  if (tag === "unix") return UNIX_GOOS.has(goos) ? "T" : "F";
+  return "U";
+}
+
+// Recursive-descent 3-valued evaluator for `//go:build` boolean expressions (`||`, `&&`, `!`, `(...)`).
+// Unknown custom tags evaluate to "U" (unknown); returns "F" only when the constraint is provably
+// unsatisfiable on the target (goos, goarch).
+function evalGoBuildExpr(expr: string, goos: string, goarch: string): Tri {
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < expr.length) {
+    const ch = expr[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (expr.startsWith("||", i) || expr.startsWith("&&", i)) {
+      tokens.push(expr.slice(i, i + 2));
+      i += 2;
+      continue;
+    }
+    if (ch === "!" || ch === "(" || ch === ")") {
+      tokens.push(ch);
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < expr.length && /[A-Za-z0-9_.]/.test(expr[i])) i++;
+    if (i > start) tokens.push(expr.slice(start, i));
+    else return "U";
+  }
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const parseOr = (): Tri => {
+    let left = parseAnd();
+    while (peek() === "||") {
+      pos++;
+      left = triOr(left, parseAnd());
+    }
+    return left;
+  };
+  const parseAnd = (): Tri => {
+    let left = parseUnary();
+    while (peek() === "&&") {
+      pos++;
+      left = triAnd(left, parseUnary());
+    }
+    return left;
+  };
+  const parseUnary = (): Tri => {
+    if (peek() === "!") {
+      pos++;
+      return triNot(parseUnary());
+    }
+    if (peek() === "(") {
+      pos++;
+      const inner = parseOr();
+      if (peek() === ")") pos++;
+      return inner;
+    }
+    const tok = peek();
+    if (!tok || tok === ")" || tok === "||" || tok === "&&") return "U";
+    pos++;
+    return evalGoBuildTag(tok, goos, goarch);
+  };
+  if (tokens.length === 0) return "U";
+  return parseOr();
+}
+
+// Whether a Go file compiles on the given target platform & architecture, checking GOOS/GOARCH/unix
+// filename suffixes (`*_windows.go`, `*_darwin_arm64.go`, `*_s390x.go`, `*_unix.go`) and top-of-file
+// `//go:build` / `// +build` constraints.
+export function isCurrentPlatformGoFile(tree: string, file: string, platform: string = process.platform, arch: string = process.arch): boolean {
   const goos = NODE_PLATFORM_TO_GOOS[platform] ?? platform;
+  const goarch = NODE_ARCH_TO_GOARCH[arch] ?? arch;
   const stem = file.split("/").pop()!.replace(/(?:_test)?\.go$/, "");
   const parts = stem.split("_");
   if (parts.length >= 2) {
     const last = parts[parts.length - 1];
     const prev = parts.length >= 3 ? parts[parts.length - 2] : "";
-    if (KNOWN_GOOS.has(last) && last !== goos) return false;
-    if (KNOWN_GOARCH.has(last) && KNOWN_GOOS.has(prev) && prev !== goos) return false;
+    if (KNOWN_GOARCH.has(last) && KNOWN_GOOS.has(prev)) {
+      if (prev !== goos || last !== goarch) return false;
+    } else if (KNOWN_GOOS.has(last)) {
+      if (last !== goos) return false;
+    } else if (last === "unix") {
+      if (!UNIX_GOOS.has(goos)) return false;
+    } else if (KNOWN_GOARCH.has(last)) {
+      if (last !== goarch) return false;
+    }
   }
   const full = join(tree, file);
   if (!exists(full)) return true;
-  const header = readText(full).split("\n").slice(0, 30);
+  const header = readText(full).split("\n").slice(0, 40);
+  const legacyLines: string[] = [];
   for (const raw of header) {
     const line = raw.trim();
     if (/^package\s+/.test(line)) break;
     const goBuild = line.match(/^\/\/go:build\s+(.+)$/);
     if (goBuild) {
-      const expr = goBuild[1].trim();
-      // Handle simple positive OS tags (`windows`, `darwin || freebsd`) and negated current OS (`!linux`).
-      if (new RegExp(`(^|[\\s(&|])!${goos}\\b`).test(expr) && !expr.includes("||")) return false;
-      const clauses = expr.split("||").map((c) => c.trim());
-      const allClausesForeignOs = clauses.every((clause) => {
-        const terms = clause.replace(/[()]/g, " ").split(/&&|\s+/).map((t) => t.trim()).filter(Boolean);
-        return terms.some((t) => !t.startsWith("!") && KNOWN_GOOS.has(t) && t !== goos);
-      });
-      if (allClausesForeignOs) return false;
-      break;
+      // Per Go build constraint spec, `//go:build` takes precedence over legacy `// +build`.
+      return evalGoBuildExpr(goBuild[1].trim(), goos, goarch) !== "F";
     }
     const legacyBuild = line.match(/^\/\/\s*\+build\s+(.+)$/);
-    if (legacyBuild) {
-      const groups = legacyBuild[1].trim().split(/\s+/);
-      const allGroupsForeignOs = groups.every((group) => {
-        const terms = group.split(",");
-        return terms.some((t) => (!t.startsWith("!") && KNOWN_GOOS.has(t) && t !== goos) || t === `!${goos}`);
-      });
-      if (allGroupsForeignOs) return false;
+    if (legacyBuild) legacyLines.push(legacyBuild[1].trim());
+  }
+  for (const legacy of legacyLines) {
+    const groups = legacy.split(/\s+/).filter(Boolean);
+    let lineVal: Tri = "F";
+    for (const group of groups) {
+      let groupVal: Tri = "T";
+      for (const term of group.split(",").filter(Boolean)) {
+        const neg = term.startsWith("!");
+        const tag = neg ? term.slice(1) : term;
+        const v = evalGoBuildTag(tag, goos, goarch);
+        groupVal = triAnd(groupVal, neg ? triNot(v) : v);
+      }
+      lineVal = triOr(lineVal, groupVal);
     }
+    if (lineVal === "F") return false;
   }
   return true;
 }
@@ -423,8 +554,8 @@ export const go: LanguageDef = {
   mutation: {
     isTest: isGoTest,
     isSource: isGoSource,
-    covered: (tree, comp, tests, files) =>
-      sameFolder(tests, ownedFiles(tree, files, "go.mod", (d) => d === comp.path), isGoSource).filter((f) => isCurrentPlatformGoFile(tree, f)),
+    covered: (tree, comp, tests, files, target) =>
+      sameFolder(tests, ownedFiles(tree, files, "go.mod", (d) => d === comp.path), isGoSource).filter((f) => isCurrentPlatformGoFile(tree, f, target?.platform, target?.arch)),
     sites: (line) => braceSites(line, GO_SYNTAX),
     quoted: goQuoted,
     compileProbe: (comp) => ({ command: "go build ./...", cwd: comp.path }),

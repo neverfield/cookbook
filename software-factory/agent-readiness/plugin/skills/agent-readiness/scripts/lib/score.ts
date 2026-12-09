@@ -782,7 +782,12 @@ export function checkCounts(audit: Audit, rubric: Rubric, checkId: string): Chec
   }
   const latestByKey = new Map<string, Evidence>();
   for (const e of currentEvidence(audit).filter((x) => x.checkId === checkId)) latestByKey.set(`${e.contractId ?? e.condition ?? e.id}:${e.component ?? ""}`, e);
-  if (latestByKey.size > 0) return countVerdicts([...latestByKey.values()], rubric);
+  if (latestByKey.size > 0) {
+    const rows = [...latestByKey.values()];
+    const skipped = rows.filter((e) => Boolean(e.exempt)).length;
+    const base = countVerdicts(rows.filter((e) => !e.exempt), rubric);
+    return skipped > 0 ? { ...base, skipped } : base;
+  }
   // Fallback for 2027-01 checks whose structured records live on audit.serviceChecks /
   // audit.blastRadius / audit.ciParity / audit.heldOut even when no per-check Evidence row exists.
   if (checkId === "safety.blast_radius" && audit.blastRadius) {

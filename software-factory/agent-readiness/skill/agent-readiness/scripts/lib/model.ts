@@ -1654,20 +1654,24 @@ export function settleByOf(input: ModelInput, caps: { component: string; state: 
   if (!open.length) return null;
   const comp = open.find((c) => c.component !== "*")?.component ?? "<component>";
   const compIds = new Set(open.map((c) => c.component));
-  const installContext = input.audit.evidence
-    .filter((e) => !e.supersededBy && e.condition === "clean.install" && (e.component === "*" || compIds.has(e.component ?? "")))
-    .map((e) => `${e.summary ?? ""} ${e.diagnosis?.detail ?? ""} ${e.outputTail ?? ""}`)
-    .join("; ");
-  const why = `${open.map((c) => c.reason).join("; ")}${installContext ? `; ${installContext}` : ""}`;
+  // Only inspect non-passing install evidence: passing installs may mention `postinstall` hooks in
+  // their output and must never shadow specific test-command or runtime advice.
+  const failedInstalls = input.audit.evidence.filter(
+    (e) => !e.supersededBy && e.condition === "clean.install" && e.result !== "pass" && (e.component === "*" || compIds.has(e.component ?? "")),
+  );
+  const installDiag = failedInstalls.map((e) => `${e.summary ?? ""} ${e.diagnosis?.detail ?? ""}`).join("; ");
+  const installTail = failedInstalls.map((e) => `${e.summary ?? ""} ${e.diagnosis?.detail ?? ""} ${e.outputTail ?? ""}`).join("; ");
+  const openWhy = open.map((c) => c.reason).join("; ");
+  const why = `${openWhy}${installDiag ? `; ${installDiag}` : ""}`;
   if (/Ruby container verification deferred/.test(why)) return { kind: "rerun", text: "Rerun the audit in host mode with `--runtime none --allow-host`." };
-  if (/python3[\d.]*-venv|ensurepip is not available/i.test(why)) {
+  if (/python3[\d.]*-venv|ensurepip is not available/i.test(`${openWhy}; ${installTail}`)) {
     return { kind: "declare_env", text: "Install `python3-venv` (e.g. `apt-get install python3-venv`), `virtualenv`, or `uv` on this machine, or run with Docker, and rerun the audit." };
   }
+  if (/couldn't tell how its tests run/.test(openWhy)) return { kind: "add_command", text: `Add the command the repo runs ${comp}'s tests with, \`readiness contract add --kind test --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
+  if (/test runner \S+ wasn't there/.test(openWhy)) return { kind: "add_command", text: `Add the install command that brings in ${comp}'s test runner, \`readiness contract add --kind install --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
   if (/install failed|postinstall|NotSupportedError|toolchain not available|version mismatch|unsupported .*version/i.test(why)) {
     return { kind: "declare_env", text: `Install or pin the runtime/toolchain version ${comp} requires (e.g. \`.nvmrc\`, \`go.mod\`, or \`.cursor/environment.json\`) or run in Docker with the matching image, and rerun the audit.` };
   }
-  if (/couldn't tell how its tests run/.test(why)) return { kind: "add_command", text: `Add the command the repo runs ${comp}'s tests with, \`readiness contract add --kind test --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
-  if (/test runner \S+ wasn't there/.test(why)) return { kind: "add_command", text: `Add the install command that brings in ${comp}'s test runner, \`readiness contract add --kind install --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
   if (/image the audit picked|in the audit's image/.test(why)) {
     const onDisposableVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && !input.audit.environment.containerRuntime;
     return onDisposableVm

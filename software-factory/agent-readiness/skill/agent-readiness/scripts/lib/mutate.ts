@@ -5,6 +5,7 @@ import { FILE_STRATA, fileStratum, pickSentinelSite, quotedLines, sitesForLine, 
 import type { FileStratum } from "./languages/fault-sites.ts";
 import { isCurrentPlatformGoFile } from "./languages/go.ts";
 import { languageOf } from "./languages/index.ts";
+import type { TargetPlatform } from "./languages/language.ts";
 import { DEFAULT_TYPE_CANARY_DIRS, LINT_CANARIES, TYPE_CANARIES, lintCanaryLineFor, selectDistinctDirSites, typeCanaryLineFor, withCanary } from "./languages/probes.ts";
 import type { CanarySite } from "./languages/probes.ts";
 import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
@@ -81,12 +82,12 @@ function sourceExtFor(lang: Language): RegExp | null {
 }
 
 // Every plantable, non-test source file in the component, regardless of whether tests import it.
-export function sourceFiles(tree: string, comp: Component): string[] {
+export function sourceFiles(tree: string, comp: Component, target?: TargetPlatform): string[] {
   const hooks = hooksFor(comp.language);
   const ext = sourceExtFor(comp.language);
   if (!hooks || !ext) return [];
   return inComponent(listFiles(tree), comp.path)
-    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f) && (comp.language !== "go" || isCurrentPlatformGoFile(tree, f)))
+    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f) && (comp.language !== "go" || isCurrentPlatformGoFile(tree, f, target?.platform, target?.arch)))
     .sort();
 }
 
@@ -94,10 +95,10 @@ const nonProduct = (comp: Component, f: string) => isNonProductPath(comp.path ==
 
 // The source files the component's tests cover, by its language file: for JavaScript and Python,
 // the files they import, directly, through path aliases, or through barrel files that re-export them.
-export function targetFiles(tree: string, comp: Component): string[] {
+export function targetFiles(tree: string, comp: Component, target?: TargetPlatform): string[] {
   const hooks = hooksFor(comp.language);
   if (!hooks) return [];
-  return [...new Set(hooks.covered(tree, comp, testFiles(tree, comp), inComponent(listFiles(tree), comp.path)))].filter((f) => hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f)).sort();
+  return [...new Set(hooks.covered(tree, comp, testFiles(tree, comp), inComponent(listFiles(tree), comp.path), target))].filter((f) => hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f)).sort();
 }
 
 // For each file, the test files that reach it, so a fault's run can be narrowed to them; null for
@@ -290,6 +291,9 @@ export interface PickOptions {
   freshSalt?: string;
   // Fraction of new faults reserved for the fresh-salt slice (default 0.25).
   freshFraction?: number;
+  // Target execution platform/arch (e.g. "linux" inside Docker containers even on macOS hosts).
+  platform?: string;
+  arch?: string;
 }
 
 function dedupeByLine(sites: Site[], count: number): Site[] {
@@ -335,7 +339,8 @@ function interleaveSlices(fixed: Site[], fresh: Site[]): Site[] {
 // stratified sampling represents each boundary stratum proportionally. When `freshSalt` is given,
 // 25% of new faults come from a distinct fresh-salt ranking interleaved across batches.
 export function chooseSites(repo: string, tree: string, comp: Component, seed: string, count: number, commit = "HEAD", opts: PickOptions = {}): Site[] {
-  const files = targetFiles(tree, comp);
+  const target: TargetPlatform | undefined = opts.platform || opts.arch ? { platform: opts.platform, arch: opts.arch } : undefined;
+  const files = targetFiles(tree, comp, target);
   const sites = allSites(tree, files, comp.language);
   if (sites.length === 0 || count <= 0) return [];
   const recency = lastChanged(repo, files, { commit });

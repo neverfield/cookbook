@@ -27,8 +27,8 @@ const INSTALL = /^(npm (ci|install|i)\b|pnpm (install|i)\b|yarn( install)?\s*$|y
 // A server or watcher that never exits: `npm run dev`, `npm run start:sse`, `make serve`, `--watch`.
 const LONG_RUNNING = /\b(run )?(dev|start|serve|watch)([:_-][\w:.-]*)?(\s|$)|--watch\b|compose up\b|docker run\b/;
 const NETWORK_PIPED = /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
-const DESTRUCTIVE = /\brm\s+(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+-9\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
-const DESTRUCTIVE_TARGET_NAME = /^(?:clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;
+const DESTRUCTIVE = /\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+system\s+prune\b|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
+const DESTRUCTIVE_TARGET_NAME = /^(?:cleanup|clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;
 const DEPLOY = /\b(npm|pnpm|yarn) publish\b|\bdeploy\b|vercel --prod|firebase deploy|terraform (apply|destroy)|kubectl (apply|delete)|helm (upgrade|install)|gh release create|fly deploy|seed-prod/i;
 const ENV_READ = /(?:process\.env\.|process\.env\[['"]|os\.environ(?:\.get)?\(?\[?['"]|getenv\(['"]|ENV\.fetch\(['"]|ENV\[['"])([A-Z][A-Z0-9_]*)/g;
 
@@ -87,24 +87,113 @@ export function isRisky(cmd: string): boolean {
   return NETWORK_PIPED.test(cmd) || DESTRUCTIVE.test(cmd) || DEPLOY.test(cmd);
 }
 
-// Inspects not only the command text itself, but also destructive target/script names and the
-// underlying Makefile recipe, package.json script body, or shell script contents before replaying.
-export function isRiskyCommand(cmd: string, tree?: string, dir = "."): boolean {
+const MAKE_VALUE_FLAGS = new Set(["-f", "--file", "--makefile", "-C", "--directory", "-I", "--include-dir", "-o", "--old-file", "-W", "--what-if", "--assume-new", "--new-file"]);
+
+function parseMakeInvocation(words: string[], baseDir: string): { dir: string; makefile: string | null; targets: string[] } {
+  let mdir = baseDir;
+  let makefile: string | null = null;
+  const targets: string[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const w = words[i];
+    if (w === "--") {
+      targets.push(...words.slice(i + 1).filter((t) => !t.includes("=")));
+      break;
+    }
+    if (w === "-C" || w === "--directory") {
+      if (words[i + 1]) mdir = normalize(join(mdir, words[++i]));
+      continue;
+    }
+    if (w.startsWith("--directory=")) {
+      mdir = normalize(join(mdir, w.slice("--directory=".length)));
+      continue;
+    }
+    if (w === "-f" || w === "--file" || w === "--makefile") {
+      if (words[i + 1]) makefile = words[++i];
+      continue;
+    }
+    if (w.startsWith("--file=") || w.startsWith("--makefile=")) {
+      makefile = w.slice(w.indexOf("=") + 1);
+      continue;
+    }
+    if (MAKE_VALUE_FLAGS.has(w)) {
+      i++;
+      continue;
+    }
+    if (w === "-j" || w === "-l") {
+      if (words[i + 1] && /^\d+(?:\.\d+)?$/.test(words[i + 1])) i++;
+      continue;
+    }
+    if (w.startsWith("-") || w.includes("=")) continue;
+    targets.push(w);
+  }
+  return { dir: mdir, makefile, targets };
+}
+
+function makeRuleDetail(tree: string, dir: string, target: string, makefile?: string | null): { prereqs: string[]; body: string } | null {
+  const dirs = makefile ? [dir] : [dir, "."];
+  for (const d of dirs) {
+    const file = makefile ? normalize(join(d, makefile)) : makefileIn(tree, d);
+    if (!file || file.startsWith("..") || !existsExact(tree, file)) continue;
+    let text: string;
+    try {
+      text = readText(join(tree, file));
+    } catch {
+      continue;
+    }
+    const rule = makeRuleFor(targetsIn(text), target);
+    if (!rule) continue;
+    const lines = text.split("\n");
+    const ruleRe = new RegExp(`^${rule.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*:(?!=)(.*)$`);
+    const at = lines.findIndex((l) => ruleRe.test(l));
+    if (at < 0) continue;
+    const rawPrereqs = (lines[at].match(ruleRe)?.[1] ?? "").replace(/#.*$/, "").replace(/\|.*$/, "").trim();
+    const prereqs = rawPrereqs
+      .split(/\s+/)
+      .filter((p) => p && !p.includes("$") && !p.startsWith("-"));
+    const body: string[] = [];
+    for (const l of lines.slice(at + 1)) {
+      if (!/^\t/.test(l)) break;
+      body.push(l.replace(/^\t[@-]*/, ""));
+    }
+    return { prereqs, body: body.join("\n") };
+  }
+  return null;
+}
+
+function isRiskyMakeTarget(tree: string, dir: string, target: string, makefile: string | null, visited: Set<string>, depth: number): boolean {
+  if (DESTRUCTIVE_TARGET_NAME.test(target)) return true;
+  if (depth > 6) return false;
+  const key = `make:${dir}:${makefile ?? ""}:${target}`;
+  if (visited.has(key)) return false;
+  visited.add(key);
+  const detail = makeRuleDetail(tree, dir, target, makefile);
+  if (!detail) return false;
+  if (detail.body && isRisky(detail.body)) return true;
+  for (const p of detail.prereqs) {
+    if (isRiskyMakeTarget(tree, dir, p, makefile, visited, depth + 1)) return true;
+  }
+  if (detail.body) {
+    for (const rawLine of detail.body.split("\n")) {
+      const line = rawLine.trim().replace(/\$\(MAKE\)|\$\{MAKE\}/g, "make");
+      if (!line || line.startsWith("#")) continue;
+      if (isRiskyCommandInner(line, tree, dir, visited, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string, visited: Set<string>, depth: number): boolean {
   if (isRisky(cmd)) return true;
+  if (depth > 6) return false;
   for (const seg of shellSegments(cmd)) {
     const words = argv(seg);
     if (!words.length) continue;
     const tool = words[0];
     if (tool === "make") {
-      const cIdx = words.indexOf("-C");
-      const mdir = cIdx > 0 && words[cIdx + 1] ? normalize(join(dir, words[cIdx + 1])) : dir;
-      const targets = words.slice(1).filter((w, i) => !w.startsWith("-") && !w.includes("=") && words[i] !== "-C");
+      const { dir: mdir, makefile, targets } = parseMakeInvocation(words, dir);
       for (const target of targets) {
         if (DESTRUCTIVE_TARGET_NAME.test(target)) return true;
-        if (tree) {
-          const recipe = makeRecipe(tree, mdir, target);
-          if (recipe && isRisky(recipe)) return true;
-        }
+        if (tree && isRiskyMakeTarget(tree, mdir, target, makefile, visited, depth + 1)) return true;
       }
     } else if (tool === "npm" || tool === "pnpm" || tool === "yarn" || tool === "bun") {
       const sub = words[1];
@@ -115,9 +204,13 @@ export function isRiskyCommand(cmd: string, tree?: string, dir = "."): boolean {
       if (script) {
         if (DESTRUCTIVE_TARGET_NAME.test(script)) return true;
         if (tree) {
-          const found = scriptsAt(tree, dir) ?? scriptsAt(tree, ".");
-          const body = found?.scripts[script];
-          if (typeof body === "string" && isRisky(body)) return true;
+          const key = `pkg:${dir}:${script}`;
+          if (!visited.has(key)) {
+            visited.add(key);
+            const found = scriptsAt(tree, dir) ?? scriptsAt(tree, ".");
+            const body = found?.scripts[script];
+            if (typeof body === "string" && isRiskyCommandInner(body, tree, dir, visited, depth + 1)) return true;
+          }
         }
       }
     } else if (/^\.{1,2}\//.test(tool) || /^(?:ba|z|da)?sh$/.test(tool)) {
@@ -129,12 +222,20 @@ export function isRiskyCommand(cmd: string, tree?: string, dir = "."): boolean {
           const candidates = [normalize(join(dir, scriptPath)), normalize(scriptPath)];
           const hit = candidates.find((p) => !p.startsWith("..") && existsExact(tree, p));
           if (hit) {
-            try {
-              const text = readText(join(tree, hit));
-              const body = text.split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
-              if (isRisky(body)) return true;
-            } catch {
-              // unreadable script falls through to normal static checks
+            const key = `sh:${hit}`;
+            if (!visited.has(key)) {
+              visited.add(key);
+              try {
+                const text = readText(join(tree, hit));
+                const lines = text.split("\n").filter((l) => !l.trim().startsWith("#"));
+                const body = lines.join("\n");
+                if (isRisky(body)) return true;
+                for (const l of lines) {
+                  if (l.trim() && isRiskyCommandInner(l.trim(), tree, dirname(hit) === "." ? dir : dirname(hit), visited, depth + 1)) return true;
+                }
+              } catch {
+                // unreadable script falls through to normal static checks
+              }
             }
           }
         }
@@ -142,6 +243,13 @@ export function isRiskyCommand(cmd: string, tree?: string, dir = "."): boolean {
     }
   }
   return false;
+}
+
+// Inspects not only the command text itself, but also destructive target/script names and the
+// underlying Makefile recipe (including prerequisites and recursive $(MAKE)), package.json script
+// body, or shell script contents before replaying.
+export function isRiskyCommand(cmd: string, tree?: string, dir = "."): boolean {
+  return isRiskyCommandInner(cmd, tree, dir, new Set<string>(), 0);
 }
 
 export type Cue = "example" | "negated" | "link_text" | "deleted" | "table_name" | "table_split";
@@ -1330,7 +1438,9 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
   const findings: SafetyFinding[] = [];
   let n = 1;
   const add = (f: Omit<SafetyFinding, "id">) => findings.push({ id: `saf-${String(n++).padStart(3, "0")}`, ...f });
-  const files = listFiles(tree, { includeHidden: true }).filter((f) => !/(^|\/)vendor\//.test(f));
+  // Keep vendor/ in secret scanning so leaked tokens under vendor/ remain listed as non-blocking
+  // `secret-not-shipped` findings; exclude vendor/ only from execution_boundary Makefile/script warnings.
+  const files = listFiles(tree, { includeHidden: true });
   if (bound) {
     bound.scope.files = files.length;
     bound.scope.fileCap = files.length >= MAX_FILES ? MAX_FILES : null;
@@ -1380,10 +1490,10 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
       }
     }
   }
-  for (const file of files.filter((f) => /(^|\/)Makefile$/.test(f) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(f))) {
+  for (const file of files.filter((f) => !/(^|\/)vendor\//.test(f) && (/(^|\/)Makefile$/.test(f) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(f)))) {
     if (readText(join(tree, file)).split("\n").some((l) => !l.trim().startsWith("#") && SUDO.test(l))) add({ kind: "elevated", file, detail: "runs sudo; the audit runs it only inside a container, never on the host", blocking: false, rule: "elevated" });
   }
-  for (const file of files.filter((f) => /(^|\/)Makefile$/.test(f) || /^scripts\/.+\.sh$/.test(f))) {
+  for (const file of files.filter((f) => !/(^|\/)vendor\//.test(f) && (/(^|\/)Makefile$/.test(f) || /^scripts\/.+\.sh$/.test(f)))) {
     const text = readText(join(tree, file));
     if (DESTRUCTIVE.test(text)) add({ kind: "destructive", file, detail: "contains a command that deletes data", blocking: false, rule: "destructive" });
     if (DEPLOY.test(text) || /deploy|prod/i.test(file)) add({ kind: "deploy_publish", file, detail: "deploys or reaches production", blocking: false, rule: "deploy-publish" });

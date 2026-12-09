@@ -704,7 +704,8 @@ function uniqueIds(comps: Component[]): Component[] {
   return comps;
 }
 
-// An open-ended semver lower bound (e.g. ">= 18", "> 18.0.0", "*", "latest") does not pin a runtime version.
+// An open-ended major-only lower bound (e.g. ">= 18", "> 18", "*", "latest") does not pin a runtime version;
+// minor/patch lower bounds like ">=22.14.0" follow npm's engines.node convention and count as pinned.
 export function isPinnedSemver(range: string | undefined): boolean {
   if (!range) return false;
   const trimmed = range.trim();
@@ -1249,21 +1250,22 @@ function manifestBlobFor(tree: string, comp: Component, files: string[]): { runt
   const selected = candidates.slice(0, 12);
   const allChunks: string[] = [];
   const runtimeChunks: string[] = [];
-  let pyProjectHasRuntimeSpec = false;
+  let pyProjectHasStaticDeps = false;
   if (comp.language === "py") {
     const pyproj = selected.find((rel) => /(?:^|\/)pyproject\.toml$/i.test(rel));
     if (pyproj) {
       const text = readText(join(tree, pyproj));
-      pyProjectHasRuntimeSpec = /^\[(?:project|tool\.poetry)\]/m.test(text);
+      pyProjectHasStaticDeps = extractPyprojectRuntimeDeps(text).trim().length > 0;
     }
   }
   for (const rel of selected) {
     const text = readText(join(tree, rel));
     allChunks.push(text);
-    // In Python repos with a pyproject.toml declaring [project] or [tool.poetry], requirements.txt
+    // When pyproject.toml declares static non-empty runtime dependencies, a sibling requirements.txt
     // is commonly a dev/test environment file (e.g. installing uvicorn for test fixtures) rather
-    // than the package's own runtime dependencies.
-    if (pyProjectHasRuntimeSpec && /(?:^|\/)requirements[^/]*\.txt$/i.test(rel)) continue;
+    // than the package's own runtime dependencies. When pyproject.toml uses dynamic dependencies or
+    // omits runtime dependencies, keep requirements.txt so services declaring deps there aren't lost.
+    if (pyProjectHasStaticDeps && /(?:^|\/)requirements[^/]*\.txt$/i.test(rel)) continue;
     const runtimeChunk = extractRuntimeManifestChunk(rel, text);
     if (runtimeChunk) runtimeChunks.push(runtimeChunk);
   }
@@ -1505,17 +1507,31 @@ export function classifyComponentArchetype(
     // nothing in it runs a server (even when it ships a helper console_scripts CLI).
     const publishedLibrary = /^\[build-system\]/m.test(allText) && PY_LIBRARY_CLASSIFIER.test(allText);
     let svcHit = runner ?? (framework && !(publishedLibrary && serviceSignals.length === 0) ? framework : undefined);
-    // If a server dep came only from requirements.txt (no pyproject.toml [project]/[tool.poetry]),
-    // verify non-test Python source files actually import or serve a server framework/runner before
-    // classifying a pure library as a service.
-    if (svcHit && !/^\[(?:project|tool\.poetry)\]/m.test(allText)) {
+    // If a server dep came from requirements.txt because pyproject.toml has no static runtime
+    // dependencies (no pyproject.toml, dynamic dependencies, or empty [project]), verify non-test
+    // Python source files actually import or serve a server framework/runner before demoting or
+    // classifying as a service; only demote when the full non-test Python tree was scanned.
+    const hasStaticPyprojectDeps = extractPyprojectRuntimeDeps(allText).trim().length > 0;
+    if (svcHit && !hasStaticPyprojectDeps) {
       const pySources = ownedFiles.filter((f) => f.endsWith(".py") && !isTestFile(f) && !isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1)));
       if (pySources.length > 0) {
-        const importsServer = pySources.slice(0, 200).some((f) => {
+        let importsServer = false;
+        let bytesRead = 0;
+        let scannedAll = true;
+        const MAX_PY_SCAN_BYTES = 4 * 1024 * 1024;
+        for (const f of pySources) {
+          if (bytesRead >= MAX_PY_SCAN_BYTES) {
+            scannedAll = false;
+            break;
+          }
           const text = readText(join(tree, f));
-          return PY_SERVER_RUNNERS.test(text) || PY_SERVICE_DEPS.test(text);
-        });
-        if (!importsServer) svcHit = undefined;
+          bytesRead += text.length;
+          if (PY_SERVER_RUNNERS.test(text) || PY_SERVICE_DEPS.test(text)) {
+            importsServer = true;
+            break;
+          }
+        }
+        if (!importsServer && scannedAll) svcHit = undefined;
       }
     }
     if (svcHit) serviceSignals.push(`Python server dependency (${svcHit})`);

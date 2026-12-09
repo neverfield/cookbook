@@ -1136,13 +1136,49 @@ const pip: Ecosystem = {
     if (lines.length === 0) return exists(join(tree, path, "pyproject.toml")) ? "pyproject.toml doesn't pin exact versions, and no pinned requirements.txt or lockfile is committed" : "no requirements file or lockfile";
     if (loose.length > 0) return `requirements.txt doesn't pin exact versions for ${loose.length} of ${lines.length} packages`;
     // `-e .` / `-e .[extra]` alongside pyproject.toml installs the project's own declared
-    // dependencies, which are unpinned unless every declared runtime dependency uses `==`.
+    // dependencies. In pip-compile lockfiles, requirements.txt pins every transitive dependency
+    // with `==` even when pyproject.toml uses ranges; only flag when a declared project dependency
+    // (or requested optional-dependency extra) is neither `==`-pinned in pyproject.toml nor pinned
+    // with `==` in requirements.txt.
     if (editableLines.length > 0 && exists(join(tree, path, "pyproject.toml"))) {
+      const normPkg = (s: string) => s.toLowerCase().replace(/[-_.]+/g, "-");
+      const pkgNameOf = (spec: string) => spec.trim().match(/^([A-Za-z0-9][A-Za-z0-9._-]*)/)?.[1];
+      const pinnedInReq = new Set(
+        lines
+          .map((l) => pkgNameOf(l))
+          .filter((n): n is string => Boolean(n))
+          .map(normPkg),
+      );
       const py = pyproject(join(tree, path));
-      const depsBlock = py.match(/^dependencies\s*=\s*\[([\s\S]*?)\]/m)?.[1] ?? "";
+      const projectSection = py.match(/^\[project\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1] ?? "";
+      const depsBlock = projectSection.match(/^dependencies\s*=\s*\[([\s\S]*?)\]/m)?.[1] ?? "";
       const projectDeps = [...depsBlock.matchAll(/["']([^"']+)["']/g)].map((m) => m[1].trim()).filter(Boolean);
-      const hasEditableExtras = editableLines.some((l) => /\[[^\]]+\]/.test(l));
-      if (projectDeps.some((d) => !d.includes("==")) || (hasEditableExtras && projectDeps.length === 0)) {
+      const requestedExtras = new Set<string>();
+      for (const line of editableLines) {
+        for (const m of line.matchAll(/\[([^\]]+)\]/g)) {
+          for (const ex of m[1].split(",").map((s) => s.trim().toLowerCase()).filter(Boolean)) requestedExtras.add(ex);
+        }
+      }
+      const extraDeps: string[] = [];
+      if (requestedExtras.size > 0) {
+        const optSection = py.match(/^\[project\.optional-dependencies\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1] ?? "";
+        for (const m of optSection.matchAll(/^([A-Za-z0-9._-]+)\s*=\s*\[([\s\S]*?)\]/gm)) {
+          if (requestedExtras.has(m[1].toLowerCase())) {
+            for (const dep of m[2].matchAll(/["']([^"']+)["']/g)) {
+              const d = dep[1].trim();
+              if (d) extraDeps.push(d);
+            }
+          }
+        }
+      }
+      const declaredDeps = [...projectDeps, ...extraDeps];
+      const isExactPin = (spec: string) => /==\s*[^=*~<>!,\s]+(?:\s*;|$)/.test(spec) && !spec.includes(".*");
+      const isDepPinned = (d: string) => {
+        if (isExactPin(d)) return true;
+        const name = pkgNameOf(d);
+        return Boolean(name && pinnedInReq.has(normPkg(name)));
+      };
+      if (declaredDeps.some((d) => !isDepPinned(d)) || (requestedExtras.size > 0 && extraDeps.length === 0 && projectDeps.length === 0)) {
         return "requirements.txt installs an editable project (-e) whose dependencies are not pinned with ==";
       }
     }

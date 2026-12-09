@@ -324,9 +324,12 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
   });
   const uncovered = checked.filter((c) => !c.covered).map((c) => ({ category: c.category, path: c.path }));
   const issues = uncovered.map((u) => `${coFile} has no owner covering sensitive path ${u.path} (${u.category})`);
+  if (rules.length === 0) {
+    issues.push(`${coFile} has no owner rules`);
+  }
 
   return {
-    outcome: uncovered.length === 0 ? "pass" : "not_met",
+    outcome: rules.length === 0 || uncovered.length > 0 ? "not_met" : "pass",
     file: coFile,
     rulesCount: rules.length,
     checked,
@@ -618,11 +621,18 @@ export function evaluateBlastRadius(tree: string, profile: Pick<Profile, "ciFile
   const summaryParts: string[] = [];
   if (branchProtection.outcome === "pass") summaryParts.push("branch protection enforced");
   else summaryParts.push(`branch protection ${fmtOutcome(branchProtection.outcome)}`);
-  if (codeowners.outcome === "pass") summaryParts.push(`CODEOWNERS covers all ${codeowners.checked.length} sensitive path(s)`);
-  else {
+  if (codeowners.outcome === "pass") {
+    summaryParts.push(
+      codeowners.checked.length > 0
+        ? `CODEOWNERS covers all ${codeowners.checked.length} sensitive path(s)`
+        : `CODEOWNERS present (${codeowners.rulesCount} rule(s)); no sensitive paths matched`,
+    );
+  } else if (codeowners.uncovered.length > 0) {
     const named = codeowners.uncovered.slice(0, 4).map((u) => u.path).join(", ");
     const more = codeowners.uncovered.length > 4 ? `, and ${codeowners.uncovered.length - 4} more` : "";
     summaryParts.push(`${codeowners.uncovered.length} sensitive path(s) uncovered in CODEOWNERS (${named}${more})`);
+  } else {
+    summaryParts.push(codeowners.issues[0] ?? `CODEOWNERS ${fmtOutcome(codeowners.outcome)}`);
   }
   if (ciPermissions.outcome === "pass") {
     summaryParts.push(`CI minimal permissions verified${ciPermissions.usesOidc ? " with OIDC" : ""}`);

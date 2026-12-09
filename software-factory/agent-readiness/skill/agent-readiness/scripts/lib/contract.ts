@@ -513,10 +513,20 @@ function refuseTrivial(raw: string, scripts: Record<string, string> = {}): void 
 
 // A bare script call, with nothing after the script name that could change what it checks.
 const BARE_SCRIPT = /^(corepack\s+)?(npm|pnpm|yarn|bun)\s+(run(-script)?\s+)?[\w:.-]+$/;
+const ENV_ASSIGN_TOKEN = /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)$/;
 const LEADING_ENV = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/;
 
 function stripLeadingEnvAssignments(cmd: string): string {
   return cmd.trim().replace(LEADING_ENV, "").trim();
+}
+
+function splitLeadingEnvTokens(cmd: string): { env: string[]; body: string } {
+  const trimmed = cmd.trim();
+  const m = trimmed.match(LEADING_ENV);
+  if (!m) return { env: [], body: trimmed };
+  const prefix = m[0];
+  const env = [...prefix.matchAll(/[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)/g)].map((x) => x[0]).filter((t) => ENV_ASSIGN_TOKEN.test(t));
+  return { env, body: trimmed.slice(prefix.length).trim() };
 }
 
 // Extracts commands from a YAML folded/literal block scalar (`run: >-`, `run: |`, etc.) when the
@@ -572,8 +582,9 @@ function yamlBlockCommands(lines: string[], idx: number): string[] {
 // could stand in for the tests.
 function checkSource(read: CommitReader, profile: Profile, input: { component: string; cwd: string; command: string; source: string }): void {
   const command = input.command.trim();
-  const cmdNoEnv = stripLeadingEnvAssignments(command);
-  const script = scriptOf(cmdNoEnv);
+  const { env: cmdEnv, body: cmdBody } = splitLeadingEnvTokens(command);
+  const hasCmdEnv = cmdEnv.length > 0;
+  const script = scriptOf(command);
   const cited = input.source.match(/^(.+):(\d+)$/);
   if (cited) {
     if (escapes(cited[1])) fail(`--source ${input.source} points outside the repository.`);
@@ -585,23 +596,28 @@ function checkSource(read: CommitReader, profile: Profile, input: { component: s
     const yamlExtra = /\.ya?ml$/i.test(cited[1]) ? yamlBlockCommands(lines, idx) : [];
     const on = [...commandsOn(line), ...yamlExtra.flatMap((c) => commandsOn(c))];
     const onNormalized = on.map((c) => c.replace(/\s+/g, " ").trim());
-    const onNoEnv = onNormalized.map(stripLeadingEnvAssignments);
     const normCmd = command.replace(/\s+/g, " ").trim();
-    const normCmdNoEnv = cmdNoEnv.replace(/\s+/g, " ").trim();
-    // Exactly what the line says, or the same bare script call: extra arguments or a pipe could
-    // turn the check into one that always passes.
-    const exact = onNormalized.includes(normCmd) || (normCmdNoEnv !== normCmd && onNormalized.includes(normCmdNoEnv)) || onNoEnv.includes(normCmdNoEnv);
+    const normCmdBody = cmdBody.replace(/\s+/g, " ").trim();
+    // Exactly what the line says, or the same command dropping repo-declared leading env vars.
+    // Never accept env assignments that aren't present verbatim on the cited line (e.g.
+    // PYTEST_ADDOPTS=--collect-only or NODE_OPTIONS=...), since they can turn a check into a no-op.
+    const exact = onNormalized.some((c) => {
+      if (c === normCmd) return true;
+      const citedParts = splitLeadingEnvTokens(c);
+      if (citedParts.body !== normCmdBody) return false;
+      return cmdEnv.every((tok) => citedParts.env.includes(tok));
+    });
     if (!exact && CHAINED.test(command)) fail(`\`${command}\` chains commands; add each one the repo defines on its own, citing where with --source file:line.`);
     // package.json script entry line (e.g. `"typecheck": "tsc --noEmit"` for `--cmd "npm run typecheck" --source package.json:8`).
     const pkgScriptKey = /(?:^|\/)package\.json$/i.test(cited[1]) ? line.match(/^\s*"([\w:.-]+)"\s*:\s*"/)?.[1] : null;
-    const pkgScriptMatch = Boolean(pkgScriptKey && script !== null && BARE_SCRIPT.test(cmdNoEnv) && pkgScriptKey === script);
+    const pkgScriptMatch = Boolean(!hasCmdEnv && pkgScriptKey && script !== null && BARE_SCRIPT.test(command) && pkgScriptKey === script);
     // Makefile target definition line (e.g. `test:` or `unit-test: deps` for `--cmd "make test"`).
-    const makeCited = /(?:^|\/)(?:GNUmakefile|makefile|Makefile)$/.test(cited[1]) ? cmdNoEnv.match(/^make\s+([\w./-]+)$/) : null;
+    const makeCited = !hasCmdEnv && /(?:^|\/)(?:GNUmakefile|makefile|Makefile)$/.test(cited[1]) ? command.match(/^make\s+([\w./-]+)$/) : null;
     const makeTargetMatch = Boolean(makeCited && makeRuleFor(makeTargets(line), makeCited[1]));
     // pyproject.toml tool config (`[tool.pytest...]`, `[tool.mypy]`, or TOML string-array command like `["pytest", "-v", "--tb=short"]` / `["mypy"]`).
     let tomlRunnerMatch = false;
-    if (/(?:^|\/)pyproject\.toml$/i.test(cited[1]) && !CHAINED.test(command)) {
-      const stripped = cmdNoEnv.replace(/^(?:(?:\.?\/)?\.venv\/bin\/)?(?:python3?\s+-m\s+|uv\s+run\s+(?:--[\w-]+(?:\s+\S+)?\s+)*)?/, "").trim();
+    if (!hasCmdEnv && /(?:^|\/)pyproject\.toml$/i.test(cited[1]) && !CHAINED.test(command)) {
+      const stripped = command.replace(/^(?:(?:\.?\/)?\.venv\/bin\/)?(?:python3?\s+-m\s+|uv\s+run\s+(?:--[\w-]+(?:\s+\S+)?\s+)*)?/, "").trim();
       const runner = stripped.split(/\s+/)[0] ?? "";
       if (/^(?:pytest|mypy|ruff|pyright|flake8|tox|nox|unittest|black|isort)$/.test(runner)) {
         const quotedTokens = [...line.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
@@ -614,19 +630,20 @@ function checkSource(read: CommitReader, profile: Profile, input: { component: s
         else if (quotedTokens.includes(runner) && stripped === runner) tomlRunnerMatch = true;
       }
     }
+    const onNoEnv = onNormalized.map(stripLeadingEnvAssignments);
     const named =
       exact ||
       pkgScriptMatch ||
       makeTargetMatch ||
       tomlRunnerMatch ||
-      (script !== null && BARE_SCRIPT.test(cmdNoEnv) && onNoEnv.some((c) => scriptOf(c) === script));
+      (!hasCmdEnv && script !== null && BARE_SCRIPT.test(command) && onNoEnv.some((c) => scriptOf(c) === script));
     if (!named) fail(`--source ${input.source} doesn't name \`${command}\`. Cite the line where the repo documents or runs it.`);
     return;
   }
   if (CHAINED.test(command)) fail(`\`${command}\` chains commands; add each one the repo defines on its own, citing where with --source file:line.`);
-  if (script && !BARE_SCRIPT.test(cmdNoEnv)) fail(`\`${command}\` passes extra arguments to the ${script} script; add the script as the repo defines it.`);
+  if (script && !BARE_SCRIPT.test(command)) fail(`\`${command}\` passes extra arguments to the ${script} script; add the script as the repo defines it.`);
   const comp = profile.components.find((c) => c.id === input.component);
-  const make = cmdNoEnv.match(/^make\s+([\w./-]+)$/);
+  const make = command.match(/^make\s+([\w./-]+)$/);
   if (script && (comp?.scripts[script] || profile.components.some((c) => c.path === input.cwd && c.scripts[script]))) return;
   if (make && makeRuleFor(makeTargets(read(join(input.cwd, "Makefile"))), make[1])) return;
   fail(`\`${command}\` doesn't run a script or Make target the repo defines. Add only commands the repo defines, and cite where with --source file:line.`);

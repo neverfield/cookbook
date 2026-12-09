@@ -787,7 +787,7 @@ export async function runContract(
     const effectiveTimeoutSec = cmd.kind === "test" ? Math.max(cmd.timeoutSec, Math.floor((opts.budget.componentMs / 1000) * 0.85)) : cmd.timeoutSec;
     const limit = capped(opts.budget, cmd.component, effectiveTimeoutSec);
     const diskNearlyFullBefore = ex.where !== "container" ? isDiskNearlyFull([ex.root, tmpdir()]) : false;
-    const goEnv = ex.where !== "container" && !cmd.env?.GOTOOLCHAIN && opts.tree ? goToolchainEnv(opts.tree, cmd.cwd) : undefined;
+    const goEnv = ex.where !== "container" && !cmd.env?.GOTOOLCHAIN && process.env.GOTOOLCHAIN !== "local" && opts.tree ? goToolchainEnv(opts.tree, cmd.cwd) : undefined;
     const cmdEnv = goEnv || cmd.env ? { ...goEnv, ...cmd.env } : undefined;
     let out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmdEnv ? { env: cmdEnv } : {}) });
     charge(opts.budget, cmd.component, out.durationMs);
@@ -1138,7 +1138,8 @@ export function outputTail(redacted: string): string {
   const maxPrefix = 2800;
   const prefix = rawPrefix.length > maxPrefix ? `${rawPrefix.slice(0, maxPrefix - 15)}\n... (truncated)` : rawPrefix;
   const rem = Math.max(0, MAX_LEN - prefix.length - 6);
-  return rem > 0 ? `${prefix}\n...\n${tail(redacted, rem)}` : prefix;
+  // Avoid calling tail() a second time here: prefix already carries Go `--- FAIL:` lines + failingPart.
+  return rem > 0 ? `${prefix}\n...\n…${redacted.slice(redacted.length - rem)}` : prefix;
 }
 
 // What the replay knows about a failed run beyond its output. doctor: the toolchain check in the
@@ -1692,6 +1693,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   const seed = plantSeed(audit, { tree, createdAt: audit.createdAt });
   const stratify = Boolean(rubric.mutation.stratifiedSampling);
   const freshFraction = rubric.mutation.freshSaltFraction;
+  const targetPlatform = { platform: ex.where === "container" ? "linux" : process.platform, arch: process.arch };
   let sites: Site[];
   let usedFreshSalt: string | undefined;
   if (typeof freshFraction === "number" && freshFraction > 0) {
@@ -1703,6 +1705,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       freshSalt,
       freshFraction,
       stratify,
+      ...targetPlatform,
     });
     sites = picked.sites;
     usedFreshSalt = picked.freshSalt;
@@ -1712,6 +1715,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       prior: earlier.carriedBase,
       exclude: earlier.missed,
       stratify,
+      ...targetPlatform,
     });
   }
   const siteIds = siteFaultIdMap(allSites(tree, [...new Set(sites.map((s) => s.file))], comp.language));
@@ -1915,7 +1919,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
         ? summarizeSaltSlices(nonCarried, usedFreshSalt, freshFraction)
         : undefined;
     const rawReach = rubric.mutation.recordReach
-      ? sourceFileReach(sourceFiles(tree, comp), mutants, targetFiles(tree, comp))
+      ? sourceFileReach(sourceFiles(tree, comp, targetPlatform), mutants, targetFiles(tree, comp, targetPlatform))
       : undefined;
     // Never leak surviving mutant file paths into pre-seal draft audit.json;
     // revealMutants() restores full file lists and reconciles persistentMissed at seal() time.
@@ -2210,9 +2214,10 @@ export function revealMutants(audit: Audit, tree: string, repo?: string): void {
     if (!faultEv?.estimate) continue;
     const est = faultEv.estimate as CalibratedFaultEstimate;
     const compMutants = audit.mutants.filter((m) => m.component === comp.id);
-    const compSrc = exists(tree) ? sourceFiles(tree, comp) : [];
+    const compTarget = { platform: faultEv.where === "container" ? "linux" : process.platform, arch: process.arch };
+    const compSrc = exists(tree) ? sourceFiles(tree, comp, compTarget) : [];
     if (rubric.mutation.recordReach && (compMutants.length > 0 || compSrc.length > 0)) {
-      est.reach = sourceFileReach(compSrc, compMutants, exists(tree) ? targetFiles(tree, comp) : undefined);
+      est.reach = sourceFileReach(compSrc, compMutants, exists(tree) ? targetFiles(tree, comp, compTarget) : undefined);
     }
     if (rubric.mutation.persistMissedSites) {
       let priorPersistent: MissedFaultSite[] = [];
@@ -3294,7 +3299,8 @@ export async function runServiceChecks(
           component: compId,
           strength: isRuntime ? cex.strength : "static",
           where: isRuntime ? cex.where : "static",
-          result: r.outcome === "pass" || r.outcome === "exempt" ? "pass" : r.outcome === "not_met" ? "fail" : "not_run",
+          result: r.outcome === "pass" ? "pass" : r.outcome === "not_met" ? "fail" : "not_run",
+          ...(r.outcome === "exempt" ? { exempt: r.exempt ?? "library_component" } : {}),
           summary: r.summary,
           ...(r.blockedReason ? { blocked: r.blockedReason } : {}),
           ...(isRuntime && cex.image ? { image: cex.image } : {}),

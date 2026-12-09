@@ -124,12 +124,17 @@ export interface ToolchainBudget {
   mutationRunTimeoutSec?: number;
 }
 
+export interface TargetPlatform {
+  platform?: string;
+  arch?: string;
+}
+
 export interface MutationHooks {
   isTest(path: string): boolean;
   // A file a fault may go in: source of this language, not generated, not a test.
   isSource(path: string): boolean;
   // The source files the component's tests cover, relative to the tree. Faults go only there.
-  covered(tree: string, comp: Component, tests: string[], files: string[]): string[];
+  covered(tree: string, comp: Component, tests: string[], files: string[], target?: TargetPlatform): string[];
   // Fault sites on one line. Omitted: the C-like operators (`if (`, `return true`, `throw ...;`).
   sites?(line: string): Omit<Site, "file" | "line">[];
   // 0-based lines that are text rather than code (block comments, multi-line strings). Omitted: the

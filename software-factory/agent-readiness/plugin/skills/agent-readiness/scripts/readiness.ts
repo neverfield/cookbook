@@ -450,7 +450,8 @@ function cmdScan(a: Args): void {
           component: c.id,
           strength: "static",
           where: "static",
-          result: rec.outcome === "pass" || rec.outcome === "exempt" ? "pass" : rec.outcome === "not_met" ? "fail" : "not_run",
+          result: rec.outcome === "pass" ? "pass" : rec.outcome === "not_met" ? "fail" : "not_run",
+          ...(rec.outcome === "exempt" ? { exempt: rec.exempt ?? "library_component" } : {}),
           summary: rec.summary,
           ...(rec.blockedReason ? { blocked: rec.blockedReason } : {}),
         });
