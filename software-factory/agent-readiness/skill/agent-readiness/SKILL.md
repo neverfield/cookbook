@@ -74,7 +74,7 @@ Every sealed audit reports three tiers: one level for the repo, one standard lev
 ## 3. Profile, assets and static checks
 
 1. `readiness scan` (if the user asked for a component-scoped scenario, run `readiness scenario add <id> --components <ids>` right after `scan`).
-2. Read `AGENTS.md`, `README.md`, and CI config. If they define a build, lint, type-check, or test command the scan missed, add it with `readiness contract add --kind <kind> --component <id> --cmd "..." --source file:line --reason "..."`. Only add commands the repo actually defines; never add a phantom script (already flagged under "Wrong instructions") or remove a scanned command. Maintainers override wrong scanned commands in committed `.agent-readiness/policy.json` (or legacy `.agent-readiness/config.json`, see [references/report.md](references/report.md#command-config)); never write that file yourself.
+2. Read `AGENTS.md`, `README.md`, and CI config. If they define a build, lint, type-check, or test command the scan missed or got wrong, add it with `readiness contract add --kind <kind> --component <id> --cmd "..." --source file:line --reason "..."` (an added `build`, `lint`, `typecheck`, `test`, or `start` command replaces any scanned command of that kind for the component; `doctor` and `install` commands stay). Only add commands the repo actually defines; never add a phantom script (already flagged under "Wrong instructions") or edit the draft contract to drop scanned commands. Maintainers override scanned commands (including installs) in committed `.agent-readiness/policy.json` (or legacy `.agent-readiness/config.json`, see [references/report.md](references/report.md#command-config)); never write that file yourself.
 3. `readiness contract list` to confirm.
 
 ## 4. Execute

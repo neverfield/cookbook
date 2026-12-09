@@ -552,7 +552,8 @@ export const NETWORK_NOT_CUT = "the network couldn't be cut for the tests on thi
 
 // Why the next level couldn't be proved when this machine isn't the reason, or null when it is.
 function notMachineCause(input: ModelInput): string | null {
-  if (input.audit.tier === "read-only" || !input.audit.environment.containerRuntime) return null;
+  const trustedVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && input.audit.environment.proofEnv.proves;
+  if (input.audit.tier === "read-only" || (!input.audit.environment.containerRuntime && !trustedVm)) return null;
   const caps = capReasons(input);
   if (caps.length === 0 || caps.some((c) => c.state === "blocked")) return null;
   const reason = caps.find((c) => c.state === "unknown")?.reason;

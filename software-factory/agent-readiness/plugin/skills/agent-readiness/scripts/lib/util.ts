@@ -416,13 +416,28 @@ export function pinAdvice(missing: string): string {
   if (/\bNode\b/.test(missing)) return "add `.nvmrc` with the Node major version, or `engines.node` in `package.json`";
   const where = missing.match(/\(([^)]+)\)/)?.[1];
   if (!where) return `pin ${missing}`;
-  const field = where.match(/^(\S+) in (\S+)$/);
-  return field ? `set \`${field[1]}\` in \`${field[2]}\` for ${missing.replace(/\s*\([^)]*\)/, "")}` : `add \`${where}\` for ${missing.replace(/\s*\([^)]*\)/, "")}`;
+  const subject = missing.replace(/\s*\([^)]*\)/, "");
+  const field = where.match(/^(.+?) in (\S+)$/);
+  if (field) {
+    const keys = field[1].split(/\s+or\s+/).map((k) => `\`${k.trim()}\``).join(" or ");
+    return `set ${keys} in \`${field[2]}\` for ${subject}`;
+  }
+  return /^\S+$/.test(where) ? `add \`${where}\` for ${subject}` : `add ${where} for ${subject}`;
 }
 
 // Where the missing pins go, for a finding's location: the files they name.
 export function pinLocation(missing: string[]): string {
-  const files = missing.map((m) => (/\bNode\b/.test(m) ? ".nvmrc" : (m.match(/\(([^)]+)\)/)?.[1] ?? "").replace(/^\S+ in /, ""))).filter(Boolean);
+  const files = missing
+    .map((m) => {
+      if (/\bNode\b/.test(m)) return ".nvmrc";
+      const where = m.match(/\(([^)]+)\)/)?.[1] ?? "";
+      if (!where) return "";
+      const inFile = where.match(/\bin (\S+)$/);
+      if (inFile) return inFile[1];
+      if (/^\S+$/.test(where)) return where;
+      return where.match(/\b(?:mvnw|gradlew|\.[a-z0-9_./-]+|[a-z0-9_-]+\.[a-z0-9_.-]+)\b/i)?.[0] ?? "";
+    })
+    .filter(Boolean);
   return [...new Set(files)].join(" / ") || "toolchain pin";
 }
 

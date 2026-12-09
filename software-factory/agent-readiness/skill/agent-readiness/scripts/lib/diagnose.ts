@@ -8,16 +8,18 @@ import { clip } from "./util.ts";
 const PORTS: Record<string, string> = {
   "5432": "Postgres",
   "3306": "MySQL",
+  "33060": "MySQL",
   "6379": "Redis",
   "27017": "MongoDB",
   "9200": "Elasticsearch",
   "5672": "RabbitMQ",
   "9092": "Kafka",
   "11211": "Memcached",
+  "50051": "gRPC",
 };
 
 // Linux hands out ports from 32768 up (IANA's range starts at 49152) to sockets that ask for any free
-// one; a known service's port is never there.
+// one; well-known high service ports (e.g. gRPC 50051, MySQL X 33060) stay in PORTS above.
 export function isEphemeralPort(port: string): boolean {
   return !PORTS[port] && Number(port) >= 32768;
 }
@@ -26,12 +28,14 @@ export function isEphemeralPort(port: string): boolean {
 const NAMED: Record<string, RegExp> = {
   "5432": /postgres/i,
   "3306": /mysql|mariadb/i,
+  "33060": /mysql|mariadb/i,
   "6379": /redis/i,
   "27017": /mongo/i,
   "9200": /elasticsearch/i,
   "5672": /rabbitmq|amqp/i,
   "9092": /kafka/i,
   "11211": /memcache/i,
+  "50051": /grpc/i,
 };
 
 // How report text names the service a refused connection points at: by name only when the output

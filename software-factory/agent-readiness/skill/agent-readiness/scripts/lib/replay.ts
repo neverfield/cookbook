@@ -191,7 +191,7 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
   if (!hostAllowed(allowHost)) fail(`This runs the repo's commands on this machine, outside a container, which needs the user's yes first: ${HOST_NOT_ALLOWED}. Ask the user, then rerun with --allow-host.`);
   const allowSudo = Boolean(hostOpts.allowSudo);
   // --inherit-env is host mode's alone: a container never inherits this shell's variables.
-  const setupEnv = scrubbedEnv({ registryEnv, inheritEnv, allowSudo });
+  const setupEnv = scrubbedEnv({ registryEnv, inheritEnv, allowSudo, disposableVm: where === "disposable_vm" });
   const gitConfig = join(setupEnv.HOME, "readiness-gitconfig");
   writeFileSync(gitConfig, GIT_IDENTITY_CONFIG);
   Object.assign(setupEnv, normalizedEnv(gitConfig));
@@ -1011,7 +1011,8 @@ export function phaseRow(ex: Executor, r: PhaseResult, context?: GroundContext):
 // the run failed: the root error, and the failing tests with Go's `--- FAIL:` lines, which a long
 // `go test -v` run prints far above its last packages' passing logs.
 export function outputTail(redacted: string): string {
-  const kept = tail(redacted);
+  const MAX_LEN = 4000;
+  const kept = tail(redacted, MAX_LEN);
   if (kept === redacted) return kept;
   const head: string[] = [];
   const root = rootError(redacted);
@@ -1026,9 +1027,16 @@ export function outputTail(redacted: string): string {
     if (excerpt) head.push(excerpt.length > budget ? `${excerpt.slice(0, budget)}\n... (truncated)` : excerpt);
   }
   if (!head.length) return kept;
-  if (root && head.length === 1) return `${root}\n${kept}`;
-  const prefix = head.join("\n");
-  return `${prefix}\n...\n${tail(redacted, Math.max(1000, 4000 - prefix.length))}`;
+  if (root && head.length === 1) {
+    const r = root.length > 1500 ? `${root.slice(0, 1500)}…` : root;
+    const rem = Math.max(0, MAX_LEN - r.length - 2);
+    return rem > 0 ? `${r}\n${tail(redacted, rem)}` : r;
+  }
+  const rawPrefix = head.join("\n");
+  const maxPrefix = 2800;
+  const prefix = rawPrefix.length > maxPrefix ? `${rawPrefix.slice(0, maxPrefix - 15)}\n... (truncated)` : rawPrefix;
+  const rem = Math.max(0, MAX_LEN - prefix.length - 6);
+  return rem > 0 ? `${prefix}\n...\n${tail(redacted, rem)}` : prefix;
 }
 
 // What the replay knows about a failed run beyond its output. doctor: the toolchain check in the
@@ -1622,8 +1630,10 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   // too the runs stall whatever the fault and the rest aren't run; when they pass, planting goes on.
   let stalls = 0;
   let stalledOut = 0;
+  let cleanFailedOut = 0;
   let hangs = 0;
-  let stallChecked = false;
+  let unmutatedStalled = false;
+  let cleanFailed = false;
   const runs = rubric.mutation.caughtRuns ?? rubric.mutation.flakeRuns;
   const decided = () => mutants.filter((m) => m.result === "caught" || m.result === "survived");
   const isCarried = (m: Mutant) => prior.includes(m.faultId!);
@@ -1674,15 +1684,14 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       ...(site.slice ? { slice: site.slice } : {}),
       ...(site.stratum ? { stratum: site.stratum } : {}),
     };
-    if (stalls >= 2 && !stallChecked && !overBudget(budget, comp.id)) {
-      stallChecked = true;
-      const limit = capped(budget, comp.id, faultSec);
-      const clean = await fresh(testCmd.command, testCmd.cwd, limit.sec);
-      charge(budget, comp.id, clean.durationMs);
-      if (!clean.timedOut) stalls = 0;
-    }
-    if (stalls >= 2) {
+    if (unmutatedStalled) {
       stalledOut++;
+      mutants.push({ ...record, result: "not_run", exitCodes: [] });
+      if (rule) break;
+      continue;
+    }
+    if (cleanFailed) {
+      cleanFailedOut++;
       mutants.push({ ...record, result: "not_run", exitCodes: [] });
       if (rule) break;
       continue;
@@ -1692,6 +1701,36 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       mutants.push({ ...record, result: "not_run", exitCodes: [] });
       if (rule) break;
       continue;
+    }
+    if (stalls >= 2) {
+      const limit = capped(budget, comp.id, faultSec);
+      const clean = await fresh(testCmd.command, testCmd.cwd, limit.sec);
+      charge(budget, comp.id, clean.durationMs);
+      if (clean.timedOut) {
+        if (limit.byBudget) {
+          cut++;
+        } else {
+          unmutatedStalled = true;
+          stalledOut++;
+        }
+        mutants.push({ ...record, result: "not_run", exitCodes: [] });
+        if (rule) break;
+        continue;
+      }
+      if (clean.exitCode !== 0 || (countTests(audit.profile, comp.id, clean.output)?.failed ?? 0) > 0) {
+        cleanFailed = true;
+        cleanFailedOut++;
+        mutants.push({ ...record, result: "not_run", exitCodes: [] });
+        if (rule) break;
+        continue;
+      }
+      stalls = 0;
+      if (overBudget(budget, comp.id) || budgetLeftSec(budget, comp.id) < 1) {
+        cut++;
+        mutants.push({ ...record, result: "not_run", exitCodes: [] });
+        if (rule) break;
+        continue;
+      }
     }
     const filePath = join(ex.root, site.file);
     const command = await testCommandFor(site.file);
@@ -1723,7 +1762,6 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
           break;
         }
         stalls = 0;
-        stallChecked = false;
         // Stopped at the audit's memory limit or a full disk: the run says nothing about the tests,
         // as an install, build or test stopped there doesn't, so it counts neither way.
         if (out.exitCode !== 0 && diagnose(out.output, false, "test", out.exitCode).cause === "resource") {
@@ -1780,11 +1818,11 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       ...(freshSaltSlice ? { freshSalt: freshSaltSlice } : {}),
       ...(draftReach ? { reach: draftReach } : {}),
     });
-    const cutNote = (cut ? "; the time budget ran out before the estimate was decided" : "") + hangNote(hangs, stalledOut) + memoryNote(memoryStops);
+    const cutNote = (cut ? "; the time budget ran out before the estimate was decided" : "") + hangNote(hangs, stalledOut, cleanFailedOut) + memoryNote(memoryStops);
     const scopedNote = [...scopes.values()].some(Boolean) ? "; each ran only the tests that import its file" : "";
     const share = `caught ${est.caught} of ${est.decided} ${est.carried ? "new " : ""}planted faults (${pct(est.rate)})`;
     result = est.verdict === "strong" ? "pass" : est.verdict === "weak" ? "fail" : "not_run";
-    const why = est.decided < rubric.mutation.minForPass ? `; at least ${rubric.mutation.minForPass} must give a clear result` : est.decided >= rule.maxDecided || est.planted >= rule.maxPlanted ? `; the cap of ${rule.maxDecided} was reached` : !cut && !stalledOut ? "; no more places to plant a fault" : "";
+    const why = est.decided < rubric.mutation.minForPass ? `; at least ${rubric.mutation.minForPass} must give a clear result` : est.decided >= rule.maxDecided || est.planted >= rule.maxPlanted ? `; the cap of ${rule.maxDecided} was reached` : !cut && !stalledOut && !cleanFailedOut ? "; no more places to plant a fault" : "";
     const tailNote = control + carriedNote(mutants.filter((m) => isCarried(m) && (m.result === "caught" || m.result === "survived"))) + missedNote;
     summary =
       est.verdict === "strong"
@@ -1793,7 +1831,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
           ? `${share}: weak, at most ${pct(est.high)} with ${confidence(rule.weakConfidence)} confidence${scopedNote}${cutNote}${tailNote}`
           : `${share}: inconclusive, between ${pct(est.low)} and ${pct(est.high)}, too few to tell strong tests from weak ones${why}${scopedNote}${cutNote}${tailNote}`;
   } else {
-    const cutNote = (cut ? `; the time budget cut off ${cut} of ${sites.length}` : "") + hangNote(hangs, stalledOut) + memoryNote(memoryStops);
+    const cutNote = (cut ? `; the time budget cut off ${cut} of ${sites.length}` : "") + hangNote(hangs, stalledOut, cleanFailedOut) + memoryNote(memoryStops);
     const need = killRateOf(rubric.mutation);
     result = faultsVerdict(caught, counted.length, rubric.mutation);
     const share = need < 1 ? ` the ${Math.round(need * 100)}% the rubric requires` : "";
@@ -1809,18 +1847,20 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   if (networkOn) summary += `; ${PLANTED_ONLINE}`;
   log(`  faults in ${comp.id}: ${summary}`);
   // Too few results because the budget ran out is the audit's limit, not weak tests.
-  const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : stalledOut && result === "not_run" ? { blocked: "the tests kept timing out, with a planted fault and again without one, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
+  const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : unmutatedStalled && stalledOut && result === "not_run" ? { blocked: "the tests kept timing out, with a planted fault and again without one, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
   addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result, summary, image: ex.image ?? undefined, ...(missed.length ? { missedFaults: missed } : {}), ...(est ? { estimate: est } : {}), ...blocked });
 }
 
 const MISSED_AFTER_SEAL = " (the sealed report says where)";
 
 // Faults that made the tests hang count neither way; the note says how many, and whether planting
-// stopped because the unmutated tests hung as well.
-function hangNote(hangs: number, stalledOut: number): string {
+// stopped because the unmutated tests hung or failed as well.
+function hangNote(hangs: number, stalledOut: number, cleanFailedOut = 0): string {
   if (!hangs) return "";
   const counted = `; ${hangs} planted ${hangs === 1 ? "fault" : "faults"} made the tests run past their time limit and ${hangs === 1 ? "counts" : "count"} neither way`;
-  return stalledOut ? `${counted}; planting stopped because the tests then timed out without a fault too` : counted;
+  if (stalledOut) return `${counted}; planting stopped because the tests then timed out without a fault too`;
+  if (cleanFailedOut) return `${counted}; planting stopped because the tests then failed without a fault`;
+  return counted;
 }
 
 // Before any fault: one change that can't alter behaviour, a comment at the end of a file the faults
@@ -3298,6 +3338,15 @@ export async function runServiceChecks(
         summary: `boot smoke check not run: ${cex.unavailable}`,
         details: {},
       });
+    } else if (installGate) {
+      records.push({
+        checkId: "service.boot_smoke",
+        component: compId,
+        outcome: "blocked",
+        blockedReason: "install_blocked",
+        summary: `not run: ${installGate}`,
+        details: {},
+      });
     } else {
       const boot = await checkBootSmoke({
         classification,
@@ -3315,33 +3364,46 @@ export async function runServiceChecks(
 
     // 4. service.migrations_and_contracts (migrations inside Executor + drift check with restore)
     const migrationCommand = detectMigrationCommand(tree, comp.path, comp.scripts);
-    const migSnap = snapshot(cex.root, tree, comp.path);
-    const mig = await checkMigrationsAndContracts({
-      classification,
-      tree,
-      files: treeFiles,
-      migrationCommand,
-      resetEmptyDb: () => {
-        if (cluster) {
-          const reset = cluster.resetState();
-          return reset.ok ? { ok: true } : { ok: false, error: reset.error };
-        }
-        return { ok: true };
-      },
-      runMigration: async (cmd) => {
-        if (cex.unavailable) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${cex.unavailable}` };
-        const limit = capped(budget, compId, 120);
-        const out = await runExec(cmd, comp.path, limit.sec);
-        charge(budget, compId, out.durationMs);
-        return out;
-      },
-      checkDrift: () => {
-        const changed = rewritten(cex.root, migSnap);
-        if (changed.length) restoreCommittedFiles(cex.root, tree, changed);
-        return { clean: changed.length === 0, changedFiles: changed };
-      },
-    });
-    records.push(mig);
+    const hasMigrations = structuralArtifacts(treeFiles, comp.path).migrations.length > 0 || Boolean(migrationCommand);
+    if (installGate && hasMigrations) {
+      records.push({
+        checkId: "service.migrations_and_contracts",
+        component: compId,
+        outcome: "blocked",
+        blockedReason: "install_blocked",
+        summary: `not run: ${installGate}`,
+        details: {},
+      });
+    } else {
+      const migSnap = snapshot(cex.root, tree, comp.path);
+      const mig = await checkMigrationsAndContracts({
+        classification,
+        tree,
+        files: treeFiles,
+        migrationCommand,
+        resetEmptyDb: () => {
+          if (cluster) {
+            const reset = cluster.resetState();
+            return reset.ok ? { ok: true } : { ok: false, error: reset.error };
+          }
+          return { ok: true };
+        },
+        runMigration: async (cmd) => {
+          if (cex.unavailable) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${cex.unavailable}` };
+          if (installGate) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${installGate}` };
+          const limit = capped(budget, compId, 120);
+          const out = await runExec(cmd, comp.path, limit.sec);
+          charge(budget, compId, out.durationMs);
+          return out;
+        },
+        checkDrift: () => {
+          const changed = rewritten(cex.root, migSnap);
+          if (changed.length) restoreCommittedFiles(cex.root, tree, changed);
+          return { clean: changed.length === 0, changedFiles: changed };
+        },
+      });
+      records.push(mig);
+    }
 
     if (rubric.level3.rule === "scored-0.3") {
       records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles }));

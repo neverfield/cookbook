@@ -15,11 +15,11 @@ export function workflowRank(file: string): number {
   return 1;
 }
 
-const NON_TEST_JOB_NAME = /(^|[-_.])(release|publish|deploy|bench|benchmarks?|codspeed|perf|docs|nightly|codeql|fuzz|docker|examples?|demos?|samples?)([-_.]|$)/i;
+const NON_TEST_JOB_NAME = /(^|[-_.])(release|publish|deploy|bench|benchmarks?|perf|docs|nightly|codeql|fuzz|docker|examples?|demos?|samples?)([-_.]|$)/i;
 
 // Within one workflow, how far a command is from the repo's own test step: 0 for an unconditional
 // run step, more for one in a benchmark, docs, release or examples job, one an action runs as its
-// own input (CodSpeed's `with: run:`), or one gated by the step's own `if:` to some matrix cells.
+// own input (`with: run:`), or one gated by the step's own `if:` to some matrix cells.
 export function stepRank(c: { job?: string; actionInput?: boolean; conditional?: boolean }): number {
   return (c.job && NON_TEST_JOB_NAME.test(c.job) ? 4 : 0) + (c.actionInput ? 2 : 0) + (c.conditional ? 1 : 0);
 }
@@ -30,7 +30,7 @@ export function isNonHermeticScript(script: string): boolean {
   return NON_HERMETIC_SCRIPT.test(script);
 }
 
-const NON_HERMETIC_CMD = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmarks?|bench|codspeed|fuzz)(?:$|[\s/:._=-])/i;
+const NON_HERMETIC_CMD = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmarks?|bench|fuzz)(?:$|[\s/:._=-])/i;
 
 export function isNonHermeticCommand(cmd: string): boolean {
   return NON_HERMETIC_CMD.test(cmd);
@@ -114,7 +114,7 @@ function stepStart(lines: string[], at: number, keyCol: number): number {
 }
 
 // Literal values go in `out`; names set to a workflow expression (`${{ ... }}`), whose value differs
-// per matrix cell or event, go in `exprs`.
+// per matrix cell or event, go in `exprs`. A narrower scope assigning a literal clears an outer expr.
 function envMap(lines: string[], at: number, col: number, exprs?: Set<string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (let j = at + 1; j < lines.length; j++) {
@@ -124,8 +124,12 @@ function envMap(lines: string[], at: number, col: number, exprs?: Set<string>): 
     const m = l.match(VAR);
     if (!m) continue;
     const value = unquote(m[2].replace(/\s+#.*$/, ""));
-    if (value && !/[$`|>]/.test(value.charAt(0)) && !value.includes("$")) out[m[1]] = value;
-    else if (/^\$\{\{.*\}\}$/.test(value)) exprs?.add(m[1]);
+    if (value && !/[$`|>]/.test(value.charAt(0)) && !value.includes("$")) {
+      out[m[1]] = value;
+      exprs?.delete(m[1]);
+    } else if (/^\$\{\{.*\}\}$/.test(value)) {
+      exprs?.add(m[1]);
+    }
   }
   return out;
 }
@@ -147,25 +151,30 @@ function stepEnv(lines: string[], at: number, keyCol: number, exprs?: Set<string
   return env;
 }
 
-// Whether the step has its own `if:` key: it runs only in some matrix cells or on some events.
-function stepConditional(lines: string[], at: number, keyCol: number): boolean {
+// The step's own `if:` expression when present (stripped of `${{ ... }}` wrappers), else null.
+function stepCondition(lines: string[], at: number, keyCol: number): string | null {
   const start = stepStart(lines, at, keyCol);
   for (let j = start; j < lines.length; j++) {
     if (j > start && lines[j].trim() && indentOf(lines[j]) <= keyCol - 2) break;
-    if (/^\s*(?:-\s+)?if:/.test(lines[j]) && (indentOf(lines[j]) === keyCol || (j === start && /^\s*-\s+if:/.test(lines[j])))) return true;
+    const m = lines[j].match(/^\s*(?:-\s+)?if:\s*(.+?)\s*$/);
+    if (m && (indentOf(lines[j]) === keyCol || (j === start && /^\s*-\s+if:/.test(lines[j])))) {
+      return m[1].replace(/\s+#.*$/, "").replace(/^\$\{\{\s*|\s*\}\}$/g, "").trim();
+    }
   }
-  return false;
+  return null;
 }
 
-// Whether a `run:` key is an action's input (under `with:`) rather than a step's own run.
-function underWith(lines: string[], at: number): boolean {
+// When a `run:` key is an action's input (under `with:`), returns the column of its `with:` key
+// (the enclosing step's key column); null when it is a step's own `run:`.
+function underWith(lines: string[], at: number): number | null {
   const col = indentOf(lines[at]);
   for (let j = at - 1; j >= 0; j--) {
     const l = lines[j];
     if (!l.trim() || l.trim().startsWith("#") || indentOf(l) >= col) continue;
-    return /^\s*(?:-\s+)?with:\s*$/.test(l);
+    const m = l.match(/^(\s*)(-\s+)?with:\s*$/);
+    return m ? m[1].length + (m[2]?.length ?? 0) : null;
   }
-  return false;
+  return null;
 }
 
 // Trailing `$NAME` or `${NAME}` arguments the workflow sets only to an expression, such as
@@ -327,15 +336,16 @@ export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[
       const m = l.match(RUN);
       if (!m) return;
       const keyCol = m[1].length + (m[2]?.length ?? 0);
-      const actionInput = !m[2] && underWith(lines, i);
-      // An action input's step is the one that owns its `with:`, two levels out.
-      const stepCol = actionInput ? keyCol - 2 : keyCol;
+      const withCol = !m[2] ? underWith(lines, i) : null;
+      const actionInput = withCol !== null;
+      const stepCol = withCol ?? keyCol;
       const dir = stepDir(lines, i, stepCol);
       if (dir === null) return;
       const exprs = new Set<string>();
       const env = stepEnv(lines, i, stepCol, exprs);
       const nonLinux = jobNonLinux(lines, i, stepCol);
-      const conditional = stepConditional(lines, i, stepCol);
+      const ifExpr = stepCondition(lines, i, stepCol);
+      const conditional = ifExpr !== null;
       const stepLine = i + 1;
       const job = jobName(lines, i, stepCol);
       let stepCwd: string | null = dir;
@@ -356,7 +366,7 @@ export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[
             if (!subshell) stepCwd = next;
             continue;
           }
-          out.push({ file, line: c.line, stepLine, cwd, command: exprs.size ? dropExpressionArgs(part, exprs) : part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}), ...(conditional ? { conditional: true } : {}), ...(actionInput ? { actionInput: true } : {}) });
+          out.push({ file, line: c.line, stepLine, cwd, command: exprs.size ? dropExpressionArgs(part, exprs) : part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}), ...(conditional ? { conditional: true, ifExpr } : {}), ...(actionInput ? { actionInput: true } : {}) });
         }
       }
     });

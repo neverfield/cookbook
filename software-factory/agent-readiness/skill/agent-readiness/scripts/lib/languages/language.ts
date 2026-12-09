@@ -176,6 +176,7 @@ export interface ReplayHooks {
 
 // What contract.ts lends a language's hooks, which can't import it back.
 export interface ContractContext {
+  tree?: string;
   profile: Profile;
   rubric: Rubric;
   // The rubric's command limit.

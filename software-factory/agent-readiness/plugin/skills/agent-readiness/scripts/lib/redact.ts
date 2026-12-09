@@ -116,9 +116,10 @@ export function describesItself(value: string): boolean {
 }
 
 // A value a template or the shell fills in when it runs, so not a literal at all: a Go, Jinja or
-// Handlebars expression (`{{.Env.MACOS_SIGN_PASSWORD}}`), a command substitution, or a path built
-// from a variable (`$KEY_DIR/private-key.pem`).
-export const RUNTIME_VALUE = /\{\{[^}]*\}\}|^\$\(|^\$\{?[A-Za-z_]\w*\}?(?:[/.:-]|$)/;
+// Handlebars expression (`{{.Env.MACOS_SIGN_PASSWORD}}`), a closed command substitution, or a path
+// built from an environment variable (`$KEY_DIR/private-key.pem`). Anchored to the whole value so a
+// literal secret that merely contains `{{...}}` or starts with `$p:` is still flagged and redacted.
+export const RUNTIME_VALUE = /^(?:\s*\{\{\s*[^}\s][^}]*\}\}\s*|\$\([^()\n]+\)|\$(?:\{[A-Za-z_]\w*\}|[A-Z_][A-Z0-9_]+)(?:\/[\w./${}-]+)?)$/;
 
 export function placeholderValue(name: string, value: string): boolean {
   return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || namesItself(name, value);

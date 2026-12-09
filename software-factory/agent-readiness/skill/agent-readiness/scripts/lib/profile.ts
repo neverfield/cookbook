@@ -927,9 +927,9 @@ const NODE_CLI_DEPS = new Set(["commander", "yargs", "oclif", "@oclif/core", "ca
 
 const PY_SERVICE_DEPS = /\b(fastapi|flask|starlette|tornado|aiohttp|sanic|litestar|falcon|grpcio)\b/i;
 // What runs a Python service or worker, rather than the framework it is written in.
-const PY_SERVER_RUNNERS = /\b(uvicorn|gunicorn|hypercorn|daphne|waitress|celery|dramatiq)\b/i;
-// Trove classifiers a package published for other developers declares.
-const PY_LIBRARY_CLASSIFIER = /Topic :: Software Development :: Libraries|Intended Audience :: Developers/;
+const PY_SERVER_RUNNERS = /\b(uvicorn|gunicorn|hypercorn|daphne|waitress|granian|celery|dramatiq)\b/i;
+// Trove classifier a package published as a library declares.
+const PY_LIBRARY_CLASSIFIER = /Topic :: Software Development :: Libraries/;
 const PY_APP_DEPS = /\b(django|streamlit|gradio|dash|panel)\b/i;
 const GO_SERVICE_DEPS = /\b(github\.com\/gin-gonic\/gin|github\.com\/labstack\/echo|github\.com\/gofiber\/fiber|github\.com\/go-chi\/chi|github\.com\/gorilla\/mux|google\.golang\.org\/grpc)\b/;
 const GO_CLI_DEPS = /\b(github\.com\/spf13\/cobra|github\.com\/urfave\/cli)\b/;
@@ -941,14 +941,14 @@ const PHP_SERVICE_DEPS = /\b(laravel\/framework|symfony\/framework-bundle|slim\/
 const RUBY_SERVICE_DEPS = /\b(rails|sinatra|hanami|grape|sidekiq|puma)\b/;
 
 const BACKING_STORE_PATTERNS: { store: string; re: RegExp }[] = [
-  { store: "postgres", re: /\b(pg|postgres|postgresql|psycopg2?|asyncpg|@prisma\/client|pgx|lib\/pq|npgsql|org\.postgresql|spring-boot-starter-data-jpa|typeorm|sequelize|drizzle-orm|knex|sqlalchemy|sqlx|diesel)\b/i },
+  { store: "postgres", re: /(?<![\w-])@prisma\/client\b|\b(pg|postgres|postgresql|psycopg2?|asyncpg|pgx|lib\/pq|npgsql|org\.postgresql|spring-boot-starter-data-jpa|typeorm|sequelize|drizzle-orm|knex|sqlalchemy|sqlx|diesel)\b/i },
   { store: "mysql", re: /\b(mysql2?|mariadb|pymysql|go-sql-driver\/mysql|mysql-connector)\b/i },
   { store: "mongodb", re: /\b(mongodb|mongoose|pymongo|motor|mongo-driver|spring-boot-starter-data-mongodb)\b/i },
-  { store: "redis", re: /\b(ioredis|redis|@upstash\/redis|go-redis|lettuce-core|jedis|stackexchange\.redis)\b/i },
+  { store: "redis", re: /(?<![\w-])@upstash\/redis\b|\b(ioredis|redis|go-redis|lettuce-core|jedis|stackexchange\.redis)\b/i },
   { store: "kafka", re: /\b(kafkajs|confluent-kafka|redpanda|segmentio\/kafka-go|rdkafka|spring-kafka|aiokafka)\b/i },
-  { store: "minio", re: /\b(minio|@aws-sdk\/client-s3|boto3|aws-sdk-go.*\/s3)\b/i },
+  { store: "minio", re: /(?<![\w-])@aws-sdk\/client-s3\b|\b(minio|boto3|aws-sdk-go.*\/s3)\b/i },
   { store: "rabbitmq", re: /\b(amqplib|pika|rabbitmq|amqp091-go|spring-boot-starter-amqp)\b/i },
-  { store: "elasticsearch", re: /\b(@elastic\/elasticsearch|elasticsearch|opensearch)\b/i },
+  { store: "elasticsearch", re: /(?<![\w-])@elastic\/elasticsearch\b|\b(elasticsearch|opensearch)\b/i },
   { store: "mailpit", re: /\b(mailpit|nodemailer|smtp)\b/i },
 ];
 
@@ -957,15 +957,15 @@ const EXTERNAL_VENDOR_SDKS: { vendor: string; re: RegExp }[] = [
   { vendor: "stripe", re: /\b(stripe|stripe-go|stripe-java|Stripe\.net)\b/i },
   { vendor: "plaid", re: /\b(plaid|plaid-python|plaid-go)\b/i },
   { vendor: "twilio", re: /\b(twilio|twilio-go)\b/i },
-  { vendor: "sendgrid", re: /\b(@sendgrid\/mail|sendgrid)\b/i },
-  { vendor: "auth0", re: /\b(auth0|@auth0\/|express-oauth2-jwt-bearer)\b/i },
-  { vendor: "okta", re: /\b(@okta\/|okta-sdk)\b/i },
-  { vendor: "openai", re: /\b(openai|@openai\/)\b/i },
-  { vendor: "anthropic", re: /\b(@anthropic-ai\/sdk|anthropic)\b/i },
-  { vendor: "slack", re: /\b(@slack\/web-api|slack_sdk|slack-go)\b/i },
-  { vendor: "github", re: /\b(@octokit\/|pygithub|go-github)\b/i },
+  { vendor: "sendgrid", re: /(?<![\w-])@sendgrid\/mail\b|\bsendgrid\b/i },
+  { vendor: "auth0", re: /(?<![\w-])@auth0\/|\b(auth0|express-oauth2-jwt-bearer)\b/i },
+  { vendor: "okta", re: /(?<![\w-])@okta\/|\bokta-sdk\b/i },
+  { vendor: "openai", re: /(?<![\w-])@openai\/|\bopenai\b/i },
+  { vendor: "anthropic", re: /(?<![\w-])@anthropic-ai\/sdk\b|\banthropic\b/i },
+  { vendor: "slack", re: /(?<![\w-])@slack\/web-api\b|\b(slack_sdk|slack-go)\b/i },
+  { vendor: "github", re: /(?<![\w-])@octokit\/|\b(pygithub|go-github)\b/i },
   { vendor: "braintree", re: /\bbraintree\b/i },
-  { vendor: "adyen", re: /\b@adyen\/api-library|adyen\b/i },
+  { vendor: "adyen", re: /(?<![\w-])@adyen\/api-library\b|\badyen\b/i },
 ];
 
 function extractPyprojectRuntimeDeps(text: string): string {
@@ -1152,14 +1152,34 @@ function manifestBlobFor(tree: string, comp: Component, files: string[]): { runt
   return { runtimeText: runtimeChunks.join("\n"), allText: allChunks.join("\n"), pkg: null };
 }
 
-// Whether a store's client is named, as a package and not as the owner segment of a module path:
-// `github.com/minio/sha256-simd` is a hashing library its owner publishes, not the MinIO client, so a
-// match followed by "/" counts only when what follows is a major-version suffix (`go-redis/v9`).
+// Whether a store or vendor client is named as a package rather than as the host or org/owner
+// segment of a VCS module path: `github.com/minio/sha256-simd` is a hashing library published by
+// the `minio` org, and `go.mongodb.org/other` names a host, while `@redis/client`, `rabbitmq/amqp`,
+// `github.com/minio/minio-go/v7`, `github.com/aws/aws-sdk-go/service/s3/s3manager`,
+// `github.com/jackc/pgx/pgxpool`, and `github.com/segmentio/kafka-go/sasl` are real clients.
+const VCS_HOST_SEG = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+
 function namesPackage(re: RegExp, text: string): boolean {
   const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
   for (const m of text.matchAll(g)) {
-    const after = text.slice(m.index! + m[0].length);
-    if (!after.startsWith("/") || /^\/v\d+(?![\w.-])/.test(after)) return true;
+    const start = m.index!;
+    const end = start + m[0].length;
+    let tokStart = start;
+    while (tokStart > 0 && !/[\s"'`<>()[\]{},;:=]/.test(text[tokStart - 1])) tokStart--;
+    let tokEnd = end;
+    while (tokEnd < text.length && !/[\s"'`<>()[\]{},;:=]/.test(text[tokEnd])) tokEnd++;
+    const token = text.slice(tokStart, tokEnd);
+    const segs = token.split("/");
+    if (segs.length >= 2 && VCS_HOST_SEG.test(segs[0]) && !m[0].includes("/")) {
+      const hostEnd = tokStart + segs[0].length;
+      if (start < hostEnd) continue;
+      if (segs.length >= 3) {
+        const ownerStart = hostEnd + 1;
+        const ownerEnd = ownerStart + segs[1].length;
+        if (start >= ownerStart && end <= ownerEnd && !/^v\d+$/.test(segs[2])) continue;
+      }
+    }
+    return true;
   }
   return false;
 }
@@ -1188,7 +1208,7 @@ export function detectExternalApis(tree: string, comp: Component, files: string[
   if (resolved.externalApis === "none") return [];
   const { runtimeText } = manifestBlobFor(tree, comp, files);
   for (const v of EXTERNAL_VENDOR_SDKS) {
-    if (v.re.test(runtimeText)) found.add(v.vendor);
+    if (namesPackage(v.re, runtimeText)) found.add(v.vendor);
   }
   return [...found].sort();
 }
@@ -1246,8 +1266,13 @@ export function classifyComponentArchetype(
   if (artifacts.apiSpecs.length > 0) serviceSignals.push(`API spec (${artifacts.apiSpecs[0]})`);
   // A Dockerfile that exposes a port or checks its own health runs something to serve; an ENTRYPOINT
   // or CMD alone doesn't say so, since a CLI's image has one too (`CMD ["--help"]`).
-  const servingDockerfile = artifacts.dockerfiles.find((df) => /^\s*(?:EXPOSE|HEALTHCHECK)\b/m.test(readText(join(tree, df))));
-  if (servingDockerfile) serviceSignals.push(`Dockerfile that exposes a port (${servingDockerfile})`);
+  const servingDockerfile = artifacts.dockerfiles
+    .map((df) => ({ df, m: readText(join(tree, df)).match(/^\s*(EXPOSE|HEALTHCHECK)\b/m) }))
+    .find((x) => x.m !== null);
+  if (servingDockerfile) {
+    const what = servingDockerfile.m![1] === "EXPOSE" ? "exposes a port" : "declares a healthcheck";
+    serviceSignals.push(`Dockerfile that ${what} (${servingDockerfile.df})`);
+  }
   if (contract.some((c) => c.component === comp.id && c.kind === "start")) {
     serviceSignals.push("contract start command");
   }
@@ -1288,21 +1313,27 @@ export function classifyComponentArchetype(
   } else if (comp.language === "py") {
     const runner = runtimeText.match(PY_SERVER_RUNNERS)?.[1];
     const framework = runtimeText.match(PY_SERVICE_DEPS)?.[1];
-    // A package published for other developers that builds on a web framework, as a framework or an
-    // extension does, is a library: it names the framework, but nothing in it runs a server.
+    // A package published as a library (`Topic :: Software Development :: Libraries`) that builds on
+    // a web framework, as a framework or an extension does, is a library: it names the framework, but
+    // nothing in it runs a server (even when it ships a helper console_scripts CLI).
     const publishedLibrary = /^\[build-system\]/m.test(allText) && PY_LIBRARY_CLASSIFIER.test(allText);
     const svcHit = runner ?? (framework && !(publishedLibrary && serviceSignals.length === 0) ? framework : undefined);
     if (svcHit) serviceSignals.push(`Python server dependency (${svcHit})`);
     const appHit = runtimeText.match(PY_APP_DEPS)?.[1];
     if (appHit) appSignals.push(`Python app framework (${appHit})`);
     if (artifacts.appConfigs.some((f) => /(^|\/)manage\.py$/.test(f))) appSignals.push("Django manage.py");
-    if (/^\[project\.scripts\]|^\[tool\.poetry\.scripts\]|console_scripts/m.test(allText)) {
-      cliSignals.push("Python console_scripts entry point");
-    }
-    if (framework && !svcHit && !appHit) {
-      librarySignals.push(`Python package [build-system] published as a library (classifiers), built on ${framework} with no server runner, start command or deployment artifact`);
-    } else if (/^\[build-system\]/m.test(allText) && !svcHit && !appHit && !cliSignals.length) {
-      librarySignals.push("Python package [build-system]");
+    const hasConsoleScripts = /^\[project\.scripts\]|^\[tool\.poetry\.scripts\]|console_scripts/m.test(allText);
+    if (publishedLibrary && !svcHit && !appHit && serviceSignals.length === 0 && (framework || !hasConsoleScripts)) {
+      librarySignals.push(
+        framework
+          ? `Python package [build-system] published as a library (classifiers), built on ${framework} with no server runner, start command or deployment artifact`
+          : "Python package [build-system] published as a library (classifiers)",
+      );
+    } else {
+      if (hasConsoleScripts) cliSignals.push("Python console_scripts entry point");
+      if (/^\[build-system\]/m.test(allText) && !svcHit && !appHit && !hasConsoleScripts) {
+        librarySignals.push("Python package [build-system]");
+      }
     }
   } else if (comp.language === "go") {
     const svcHit = runtimeText.match(GO_SERVICE_DEPS)?.[1];

@@ -23,6 +23,9 @@ export interface EnvOptions {
   extra?: Record<string, string>;
   // Skip sudo stubbing/refusal on auto-detected disposable Cursor Cloud Agent VMs.
   allowSudo?: boolean;
+  // Forward preinstalled toolchain homes (RUSTUP_HOME, GOROOT, etc.) only on disposable VMs, so
+  // non-disposable host runs don't silently write into the user's real ~/.rustup / toolchain homes.
+  disposableVm?: boolean;
   // Override PATH used when deciding whether to install corepack fallback shims (mainly for tests).
   pathEnv?: string;
 }
@@ -90,7 +93,9 @@ export function toolchainHomes(env: Record<string, string | undefined> = process
 // Names that scrubbedEnv({ inheritEnv: true }) strips unless whitelisted in --registry-env.
 export function strippedInheritedEnv(env: Record<string, string | undefined> = process.env, registryEnv: string[] = []): string[] {
   const named = new Set(registryEnv);
-  return Object.keys(env).filter((k) => env[k] !== undefined && !k.startsWith("SA_") && !named.has(k) && isInheritedSecretEnv(k)).sort();
+  return Object.keys(env)
+    .filter((k) => env[k] !== undefined && !k.startsWith("SA_") && (HOST_GIT_CONFIG_ENV.test(k) || (!named.has(k) && isInheritedSecretEnv(k))))
+    .sort();
 }
 
 // Each throwaway home by its path, so the executor that made one removes it when it closes. One
@@ -124,9 +129,9 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
     if (!opts.allowSudo) sudoShim(bin);
     // A throwaway home, so ~/.ssh, ~/.aws, ~/.npmrc and gh's login aren't where the repo looks.
     ensureDir(join(home, "tmp"));
-    return { ...toolchainHomes(), ...all, ...homeEnv(home), PATH: `${bin}:${opts.pathEnv ?? all.PATH ?? "/usr/bin:/bin"}`, ...(opts.extra ?? {}) };
+    return { ...(opts.disposableVm ? toolchainHomes() : {}), ...all, ...homeEnv(home), PATH: `${bin}:${opts.pathEnv ?? all.PATH ?? "/usr/bin:/bin"}`, ...(opts.extra ?? {}) };
   }
-  const env: Record<string, string> = { ...toolchainHomes() };
+  const env: Record<string, string> = opts.disposableVm ? { ...toolchainHomes() } : {};
   for (const key of PASS_THROUGH) {
     const v = process.env[key];
     if (v !== undefined) env[key] = v;
@@ -168,6 +173,7 @@ function homeEnv(home: string): Record<string, string> {
     pnpm_config_store_dir: join(home, "cache", "pnpm-store"),
     npm_config_update_notifier: "false",
     PIP_CACHE_DIR: join(home, "cache", "pip"),
+    CARGO_HOME: join(home, "cache", "cargo"),
     COREPACK_HOME: join(home, "cache", "corepack"),
     COREPACK_ENABLE_DOWNLOAD_PROMPT: "0",
   };

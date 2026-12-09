@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+The release tag is `agent-readiness-v0.3.1`, the one `skill/agent-readiness/RELEASE.json` names and the README Quickstart clones. Until it is tagged with `release-manifest --release`, `RELEASE.json` marks this branch as a release candidate (`"candidate": true`).
+
+### Field-run fixes & hardening (Batch 1)
+
+- **Rust `cfg` parser & engine error frames:** Fixed infinite-loop / `RangeError: Invalid array length` crashes in Rust `cfg(...)` parsing (`scripts/lib/languages/rust.ts`) and surfaced script file/line frames for unexpected internal errors (`scripts/lib/util.ts`).
+- **Command overrides & Python virtualenvs:** `readiness contract add` replaces scanned commands for the same component and kind (excluding `doctor` and `install` so scan-created virtualenvs stay intact), survives `readiness scan` reruns, records `replaces` accurately, and exports `PATH` + `VIRTUAL_ENV` for bare Python check commands so chained commands (`&&`, `;`, `|`) resolve inside the component virtualenv.
+- **Python CI discovery & archetype accuracy:** Recognized shell-script test runners in CI (with `containedPath` containment), ignored action `with: run:` benchmark inputs and non-Linux-OS `if:` matrix-cell install steps while keeping Linux OS gates, dropped trailing workflow-expression arguments when not shadowed by literal overrides, and kept published Python libraries (`Topic :: Software Development :: Libraries`) built on web frameworks classified as `library` even when shipping helper `console_scripts`.
+- **Planted-fault hang recovery & diagnostics:** Re-armed the unmutated check after consecutive fault hangs when the clean suite passes, ordered budget checks ahead of stall handling, guarded `limit.byBudget` and non-zero clean runs from sealing false timeout blocked reasons, bounded `outputTail` strictly within 4 KB, exempted well-known high service ports (`50051` gRPC, `33060` MySQL X) from ephemeral-port filtering, and avoided blaming the repo on `install_blocked` service checks (`service.boot_smoke` and `service.migrations_and_contracts` short-circuit cleanly without executing on an uninstalled workspace).
+- **Backing stores, secrets, blast-radius & disposable VMs:** Distinguished VCS host/owner segments (`github.com/minio/sha256-simd`, `go.mongodb.org/...`) from real scoped npm packages (`@redis/client`), Go subpackages (`aws-sdk-go/service/s3/s3manager`, `pgx/pgxpool`, `kafka-go/sasl`), and Composer packages (`rabbitmq/amqp`); anchored `RUNTIME_VALUE` so literal secrets containing `{{...}}` or `$p:` are still flagged and redacted; detected multi-line `run: |` deploy scripts and tightened `SARIF_UPLOAD_RE` in `safety.blast_radius`; scoped `toolchainHomes()` forwarding to disposable VMs while keeping `CARGO_HOME` isolated in the throwaway home and dropping `GIT_CONFIG_*` atomically under `--inherit-env`; and allowed Dockerless trusted disposable VMs in `notMachineCause` headlines.
+
 ## 0.3.0 (2026-12-07)
 
 The release tag is `agent-readiness-v0.3.0`, the one `skill/agent-readiness/RELEASE.json` names and the README Quickstart clones. Offline release validation results are attested in `support/VALIDATION.json`.

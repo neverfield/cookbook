@@ -20,6 +20,8 @@ export interface CiCommand {
   job?: string;
   // The step has its own `if:`, so it runs only in some matrix cells or events, not on every run.
   conditional?: boolean;
+  // The step's `if:` expression text when present, stripped of `${{ ... }}` wrappers.
+  ifExpr?: string;
   // A `run:` input to an action (under `with:`), which the action runs its own way, not a run step.
   actionInput?: boolean;
 }

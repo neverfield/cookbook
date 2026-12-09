@@ -124,7 +124,7 @@ export function componentFiles(files: string[], dir: string, otherComponentDirs:
 export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = []): StructuralArtifacts {
   const owned = componentFiles(files, dir, otherComponentDirs, submodules);
   return {
-    migrations: owned.filter((f) => MIGRATION_PATH.test(f) && !isTestFile(f) && !/_test\.\w+$|(?:^|\/)[^/]+Test\.\w+$|\.(?:test|spec)\.\w+$/.test(f)),
+    migrations: owned.filter((f) => MIGRATION_PATH.test(f) && !isTestFile(f) && !/_test\.\w+$|(?:^|\/)[^/]+Test\.(?:[cm]?[jt]sx?|go|py|rs|java|kt|kts|scala|groovy|cs|fs|vb|rb|php|swift|dart|ex|exs)$|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f)),
     composeFiles: owned.filter((f) => COMPOSE_FILE.test(f)),
     dockerfiles: owned.filter((f) => DOCKERFILE.test(f)),
     apiSpecs: owned.filter((f) => API_SPEC_FILE.test(f)),

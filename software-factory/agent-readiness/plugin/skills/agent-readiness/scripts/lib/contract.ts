@@ -217,6 +217,7 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
     cmds.push({ id: "cmd-repo-start", kind: "start", component: "*", cwd: ".", command: profile.environmentJson.start, source: ".cursor/environment.json start", reason: "the repo's declared services", timeoutSec: 180 });
   }
   const ctx: ContractContext = {
+    tree,
     profile,
     rubric,
     timeoutSec: timeout,
@@ -528,7 +529,11 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
   if (citedFile && escapes(citedFile)) fail(`--source ${input.source} points outside the repository.`);
   const dir = (d: string) => d.replace(/^\.\//, "").replace(/\/+$/, "") || ".";
   const script = scriptOf(input.command);
-  const bare = (cmd: string) => cmd.trim().replace(/^PATH="\$PWD\/[^"]*:\$PATH"\s+/, "");
+  const bare = (cmd: string) =>
+    cmd
+      .trim()
+      .replace(/^export\s+PATH="\$PWD\/[^"]*:\$PATH"(?:\s+VIRTUAL_ENV="\$PWD\/[^"]*")?;\s+/, "")
+      .replace(/^PATH="\$PWD\/[^"]*:\$PATH"\s+/, "");
   const same = cmds.find((c) => c.component === input.component && dir(c.cwd) === dir(input.cwd) && (bare(c.command) === bare(input.command) || (script !== null && scriptOf(c.command) === script)));
   if (same) fail(`${same.id} already runs ${script ? `the ${script} script` : "this command"} for ${input.component === "*" ? "the repo" : input.component} (\`${same.command}\`), so it would run twice. Leave it out of the contract.`);
   const comp = profile?.components.find((c) => c.id === input.component) ?? profile?.components.find((c) => dir(c.path) === dir(input.cwd));
@@ -547,13 +552,20 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
 
 // A Python component's tools (ruff, mypy, pytest) live in the virtualenv the audit's install makes,
 // which nothing activates: a command the repo documents bare, such as `mypy pkg` or
-// `bash scripts/lint.sh`, would find none of them. It runs with that virtualenv first on PATH, as
-// CI's activated environment does; one that names its interpreter or runner already is left alone.
+// `bash scripts/lint.sh`, would find none of them. It runs with that virtualenv exported first on
+// PATH (and VIRTUAL_ENV set) so chained commands (`&&`, `;`, `|`) keep it too; install/doctor steps
+// and commands that name their interpreter or runner already are left alone.
 function withVenvPath(cmd: ContractCommand, comp: Component | undefined, profile: Profile | null): ContractCommand {
+  if (cmd.kind === "install" || cmd.kind === "doctor") return cmd;
   const bin = comp ? venvBinOf(comp, profile?.packageManager ?? null) : null;
-  if (!bin || /^PATH=/.test(cmd.command) || /(?:^|[\s/])(?:\.venv|\.readiness-venv)\/bin\//.test(cmd.command) || /^(?:uv|uvx|poetry|pdm|pipenv|hatch)\s/.test(cmd.command)) return cmd;
+  if (!bin || /^(?:export\s+)?PATH=/.test(cmd.command) || /(?:^|[\s/])(?:\.venv|\.readiness-venv)\/bin\//.test(cmd.command) || /^(?:uv|uvx|poetry|pdm|pipenv|hatch)\s/.test(cmd.command)) return cmd;
   const rel = relative(normalize(cmd.cwd), bin) || ".";
-  return { ...cmd, command: `PATH="$PWD/${rel}:$PATH" ${cmd.command}`, reason: `${cmd.reason}; runs with ${comp!.id}'s virtualenv (${bin}) first on PATH` };
+  const venvRoot = rel.replace(/\/bin$/, "") || ".";
+  return {
+    ...cmd,
+    command: `export PATH="$PWD/${rel}:$PATH" VIRTUAL_ENV="$PWD/${venvRoot}"; ${cmd.command}`,
+    reason: `${cmd.reason}; runs with ${comp!.id}'s virtualenv (${bin}) first on PATH`,
+  };
 }
 
 // A command added with `contract add` or the reviewed command config is the most authoritative
@@ -561,11 +573,13 @@ function withVenvPath(cmd: ContractCommand, comp: Component | undefined, profile
 // the same pair rather than running beside it: otherwise the scan's command still decides the tests,
 // the flake guard, the service checks and the planted faults. Each override records the commands it
 // replaced, so the report says "replaces" only when it did. A fallback for a replaced command goes
-// with it. Doctor commands are version probes and are never replaced.
+// with it. Doctor commands (version probes) and install commands (which create virtualenvs and
+// caches that scanned checks rely on) are never dropped by `contract add`; maintainers override
+// installs via `.agent-readiness/policy.json`.
 export function applyOverrides(cmds: ContractCommand[]): ContractCommand[] {
   const key = (c: ContractCommand) => `${c.component}\u0000${c.kind}`;
   const overrides = new Map<string, ContractCommand[]>();
-  for (const c of cmds) if (c.tier === "override" && c.kind !== "doctor") overrides.set(key(c), [...(overrides.get(key(c)) ?? []), c]);
+  for (const c of cmds) if (c.tier === "override" && c.kind !== "doctor" && c.kind !== "install") overrides.set(key(c), [...(overrides.get(key(c)) ?? []), c]);
   const dropped = new Set<string>();
   for (const c of cmds) {
     const by = overrides.get(key(c));

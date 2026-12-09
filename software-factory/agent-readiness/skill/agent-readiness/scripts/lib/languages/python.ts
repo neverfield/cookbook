@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import type { CiCommand } from "../plan/ci.ts";
 import type { Component, ContractCommand, Profile } from "../types.ts";
-import { exists, lastNumber, readText, shellQuote, workspaceDirs } from "../util.ts";
+import { containedPath, exists, lastNumber, readText, shellQuote, workspaceDirs } from "../util.ts";
 import { ciForPath, ciMakeTest, isRunnableCiCommand, makefileTargetCommands, splitLeadingEnv, stepRank, workflowRank } from "./ci-helpers.ts";
 import { quotedLines, sitesForLine } from "./fault-sites.ts";
 import { importedFiles, plantable, reachingTests } from "./imports.ts";
@@ -968,6 +968,19 @@ function collectInstallBody(body: string, dir: string, reqSeen: Set<string>, hin
 
 const PY_MAKE_RUNNER = /\b(pytest|unittest|manage\.py\s+test|tox|nox|python3?\s+-m\s+[\w.]+\.tests?)\b/;
 
+// Whether an `if:` expression gates solely on Linux OS (e.g. `runner.os == 'Linux'`,
+// `matrix.os == 'ubuntu-latest'`, `startsWith(matrix.os, 'ubuntu')`, `runner.os != 'Windows'`),
+// rather than selecting a non-default matrix cell, event, ref, or non-Linux OS.
+const OS_ONLY_REF = /\b(?:runner\.os|matrix\.os)\b/i;
+const NON_OS_CONDITION = /\b(?:matrix\.(?!os\b)[\w-]+|github\.|env\.|vars\.|inputs\.|needs\.|steps\.|secrets\.)/i;
+const LINUX_OS_ALLOW = /\b(?:runner\.os|matrix\.os)\s*==\s*['"]?(?:linux|ubuntu[^'"]*)['"]?|\b(?:startsWith|contains)\s*\(\s*(?:runner\.os|matrix\.os)\s*,\s*['"](?:linux|ubuntu)['"]\s*\)|\b(?:runner\.os|matrix\.os)\s*!=\s*['"]?(?:windows|macos|darwin|osx)[^'"]*['"]?/i;
+const NON_LINUX_OS_ONLY = /\b(?:runner\.os|matrix\.os)\s*==\s*['"]?(?:windows|macos|darwin|osx)[^'"]*['"]?|\b(?:startsWith|contains)\s*\(\s*(?:runner\.os|matrix\.os)\s*,\s*['"](?:windows|macos|darwin|osx)['"]\s*\)|\b(?:runner\.os|matrix\.os)\s*!=\s*['"]?(?:linux|ubuntu)[^'"]*['"]?/i;
+
+function isLinuxOsGate(ifExpr: string | undefined): boolean {
+  if (!ifExpr) return false;
+  return OS_ONLY_REF.test(ifExpr) && !NON_OS_CONDITION.test(ifExpr) && !NON_LINUX_OS_ONLY.test(ifExpr) && LINUX_OS_ALLOW.test(ifExpr);
+}
+
 function ciPythonInstall(ci: CiCommand[] | undefined, tree: string, paths: string[]): CiInstallHints {
   const hints: CiInstallHints = { extras: new Set(), groups: new Set(), allExtras: false, allGroups: false, reqFiles: [], installsProject: false, withPackages: new Set(), pipPackages: new Set() };
   const reqSeen = new Set<string>();
@@ -984,9 +997,10 @@ function ciPythonInstall(ci: CiCommand[] | undefined, tree: string, paths: strin
       }
     }
     for (const c of steps) {
-      // A step behind its own `if:` installs for some matrix cells only, such as the lowest supported
-      // version of a dependency; running it on every install would change what the lockfile pins.
-      if (c.conditional) continue;
+      // A step behind its own `if:` usually installs for some matrix cells or events only (such as
+      // the lowest supported version of a dependency); keep Linux OS gates (`runner.os == 'Linux'`,
+      // `matrix.os` ubuntu) since the audit runs on Linux, and skip matrix/event/non-Linux gates.
+      if (c.conditional && !isLinuxOsGate(c.ifExpr)) continue;
       if (testJobs.size > 0 && c.job) {
         if (!testJobs.has(`${c.file}\u0000${c.job}`)) continue;
       } else if (c.job && NON_TEST_JOB.test(c.job)) {
@@ -1711,7 +1725,12 @@ function matchCiPythonScript(c: CiCommand, tree: string, path: string): string |
   const unwrapped = body.replace(UV_RUN_PREFIX, "").replace(POETRY_RUN_PREFIX, "").trim();
   const m = unwrapped.match(/^(?:(?:bash|sh)\s+)?((?:\.\/)?[\w./-]+\.sh)$/);
   if (!m || (!/^(?:bash|sh)\s/.test(unwrapped) && !m[1].startsWith("./"))) return null;
-  const file = join(tree, c.cwd ?? path, m[1]);
+  let file: string;
+  try {
+    file = containedPath(tree, [c.cwd ?? path, m[1]], c.file);
+  } catch {
+    return null;
+  }
   if (!exists(file) || !PY_MAKE_RUNNER.test(readText(file))) return null;
   return prefix ? `${prefix} ${unwrapped}` : unwrapped;
 }
@@ -1984,7 +2003,10 @@ export const python: LanguageDef = {
     ciTest: (comp, ctx) => {
       const steps = ctx.ci().filter((c) => c.cwd === comp.path && !c.nonLinux);
       const hits = steps
-        .map((c, index) => ({ c, index, cmd: matchCiPython(c, "python3") }))
+        .map((c, index) => {
+          const cmd = matchCiPython(c, "python3") ?? (ctx.tree ? matchCiPythonScript(c, ctx.tree, comp.path) : null);
+          return { c, index, cmd };
+        })
         .filter((x): x is { c: CiCommand; index: number; cmd: string } => x.cmd !== null)
         .sort(rankPythonHit);
       if (hits[0]) return { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}` };

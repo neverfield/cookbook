@@ -84,7 +84,7 @@ node -e 'const [a, b] = process.versions.node.split(".").map(Number); if (a < 22
 Copy the skill into the repository you want to audit, from that repository's root:
 
 ```bash
-git clone --depth 1 --branch agent-readiness-v0.3.0 https://github.com/cursor/cookbook /tmp/cookbook
+git clone --depth 1 --branch agent-readiness-v0.3.1 https://github.com/cursor/cookbook /tmp/cookbook
 git -C /tmp/cookbook rev-parse HEAD    # the commit the release tag points to: note it, it's your pin
 mkdir -p .cursor/skills
 cp -R /tmp/cookbook/software-factory/agent-readiness/skill/agent-readiness .cursor/skills/

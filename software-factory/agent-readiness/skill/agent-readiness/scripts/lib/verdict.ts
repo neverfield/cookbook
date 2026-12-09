@@ -51,6 +51,10 @@ function needsContainer(rubric: Rubric, check: string): boolean {
   return rubric.checks.find((x) => x.id === check)?.minStrengthForPass === "clean_replay";
 }
 
+function isLevel1Check(rubric: Rubric, check: string): boolean {
+  return rubric.level1.some((c) => rubric.conditions[c]?.check === check);
+}
+
 // Whether a pass of this row would fall short of what the check asks.
 export function belowProof(rubric: Rubric, ev: Evidence, check = ev.checkId): boolean {
   const min = rubric.checks.find((c) => c.id === check)?.minStrengthForPass ?? "executed";
@@ -74,7 +78,7 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
     // can't prove it: a disposable VM the rubric counts already is such a place, and a planted-fault
     // or service check isn't settled by moving.
     const proves = ev.where === "disposable_vm" && provingPlace(rubric).includes("disposable VM");
-    const move = needsContainer(rubric, check) && !proves ? `; Level 1 needs ${provingPlace(rubric)}` : "";
+    const move = needsContainer(rubric, check) && isLevel1Check(rubric, check) && !proves ? `; Level 1 needs ${provingPlace(rubric)}` : "";
     return { verdict: "blocked", reason: `${blocked}, an environment limit rather than a repo defect${move}` };
   }
   if (ev.result === "blocked") return { verdict: "blocked", reason: ev.summary };

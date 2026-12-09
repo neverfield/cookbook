@@ -278,7 +278,9 @@ const SENSITIVE_CATEGORIES: { category: SensitivePathCategory; match: (f: string
   },
   {
     category: "migrations",
-    match: (f) => /(^|\/)(?:migrations?|db\/migrate|prisma\/migrations|alembic\/versions|flyway|liquibase|drizzle)\//i.test(f),
+    match: (f) =>
+      (/(^|\/)(?:migrations?|db\/migrate|prisma\/migrations|alembic\/versions|flyway|liquibase|drizzle)\/|(^|\/)schemas?\/.+\.(?:sql|cql)$/i.test(f)) &&
+      !/_test\.\w+$|(?:^|\/)[^/]+Test\.(?:[cm]?[jt]sx?|go|py|rs|java|kt|kts|scala|groovy|cs|fs|vb|rb|php|swift|dart|ex|exs)$|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f),
     representative: (xs) => xs[0],
   },
   {
@@ -342,15 +344,36 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
 // ---------------------------------------------------------------------------
 
 // A job ships something when its name says so or a step does: a deploy or publish command, a cloud
-// login, or a release action. The bare words in a comment ("both projects publish static binaries"),
-// a download URL (".../releases/download/...") or an input name (`cosign-release:`) don't.
-const DEPLOY_STEP_RE = /\b(terraform\s+apply|kubectl\s+apply|helm\s+(?:upgrade|install)|vercel\s+[^\n]*--prod|fly(?:ctl)?\s+deploy|(?:npm|pnpm|yarn|cargo|poetry|uv|gem|dotnet\s+nuget)\s+(?:[\w-]+\s+)*publish|twine\s+upload|gh\s+release\s+(?:create|upload)|docker\s+(?:image\s+)?push|aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|actions\/deploy-pages|pypa\/gh-action-pypi-publish|softprops\/action-gh-release)\b|^\s*-?\s*run:\s*[^\n]*\b(?:deploy|publish|release)\b/im;
+// login, a release action, or a `run:` script/target invoking deploy/publish/release. The bare
+// words in a comment ("both projects publish static binaries"), a download URL
+// (".../releases/download/...") or an unrelated input key (`cosign-release:`) don't.
+const DEPLOY_STEP_RE = /\b(terraform\s+apply|kubectl\s+apply|helm\s+(?:upgrade|install)|vercel\s+[^\n]*--prod|fly(?:ctl)?\s+deploy|(?:npm|pnpm|yarn|cargo|poetry|uv|gem|dotnet\s+nuget)\s+(?:[\w-]+\s+)*publish|twine\s+upload|gh\s+release\s+(?:create|upload)|docker\s+(?:image\s+)?push|aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|actions\/deploy-pages|pypa\/gh-action-pypi-publish|softprops\/action-gh-release|ncipollo\/release-action)\b|goreleaser\/goreleaser-action[^\n]*(?:\n[^\n]*)*\bargs\s*:[^\n]*\brelease\b|^\s*-?\s*run:\s*(?![|>])[^\n]*\b(?:deploy|publish|release)\b/im;
+const RUN_BLOCK_DEPLOY_RE = /(?:^|[\s;&|])(?:(?:(?:ba|z|da|k)?sh|python3?|node)\s+)?(?:\.\/)?[\w./-]*(?:deploy|publish|release)[\w.-]*\.(?:sh|bash|py|mjs|cjs|js|ts|rb)\b|(?:^|[\s;&|])(?:make|just|task|rake|npm\s+run|pnpm(?:\s+run)?|yarn(?:\s+run)?|bun\s+run)\s+(?:-[^\s]+\s+)*[\w:./-]*(?:deploy|publish|release)[\w:./-]*\b|(?:^|[\s;&|])goreleaser\s+release\b/i;
 const DEPLOY_JOB_NAME = /^(?:deploy|publish|release)\b/i;
-// The code-scanning upload that `security-events: write` exists for (CodeQL, Scorecard, zizmor,
-// Grype, gitleaks and other SARIF producers): the minimal scope for the job, not a broad one.
-const SARIF_UPLOAD_RE = /codeql-action\/(?:upload-sarif|analyze)\b|\bsarif_file\s*:|\bpublish_results\s*:\s*true\b|--format[ =]sarif\b|\.sarif\b/i;
+// The code-scanning upload that `security-events: write` exists for (CodeQL, Scorecard, or an
+// upload step carrying `sarif_file:`): the minimal scope for the job, not a broad one. Writing a
+// local `.sarif` artifact without an upload action doesn't waive `security-events: write`.
+const SARIF_UPLOAD_RE = /codeql-action\/(?:upload-sarif|analyze)\b|\bsarif_file\s*:|(?:scorecard-action[\s\S]*\bpublish_results\s*:\s*true\b|\bpublish_results\s*:\s*true\b[\s\S]*scorecard-action)/i;
 
 const withoutComments = (body: string) => body.split("\n").map((l) => (/^\s*#/.test(l) ? "" : l.replace(/\s+#.*$/, ""))).join("\n");
+
+function hasRunBlockDeploy(bodyLines: string[]): boolean {
+  for (let i = 0; i < bodyLines.length; i++) {
+    const raw = bodyLines[i];
+    const m = raw.match(/^(\s*)(?:-\s+)?run:\s*([|>][-+]?)\s*(?:#.*)?$/);
+    if (!m) continue;
+    const baseIndent = m[1].length + (/^\s*-\s+/.test(raw) ? 2 : 0);
+    for (let j = i + 1; j < bodyLines.length; j++) {
+      const line = bodyLines[j];
+      if (!line.trim()) continue;
+      const indent = line.length - line.trimStart().length;
+      if (indent <= baseIndent) break;
+      const code = line.trim().replace(/^#.*$/, "").replace(/\s+#.*$/, "").replace(/https?:\/\/\S+/g, "");
+      if (code && RUN_BLOCK_DEPLOY_RE.test(code)) return true;
+    }
+  }
+  return false;
+}
 const OIDC_ACTION_RE = /\b(aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|workload_identity_provider|role-to-assume|--provenance|id-token\s*:\s*write)\b/i;
 const STATIC_CLOUD_SECRET_RE = /\$\{\{\s*secrets\.(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|GOOGLE_CREDENTIALS|AZURE_CREDENTIALS|DEPLOY_KEY|PROD_[A-Z0-9_]+)\s*\}\}/g;
 const BROAD_WRITE_SCOPES = new Set(["contents", "packages", "deployments", "actions", "security-events", "administration"]);
@@ -407,11 +430,12 @@ export function auditGithubWorkflowPermissions(file: string, text: string): Work
   const flushJob = () => {
     if (!currentJob) return;
     const joined = currentJob.body.join("\n");
+    const stripped = withoutComments(joined);
     jobs.push({
       name: currentJob.name,
       permissions: currentJob.permissions,
-      isDeploy: DEPLOY_JOB_NAME.test(currentJob.name) || DEPLOY_STEP_RE.test(withoutComments(joined)),
-      uploadsSarif: SARIF_UPLOAD_RE.test(withoutComments(joined)),
+      isDeploy: DEPLOY_JOB_NAME.test(currentJob.name) || DEPLOY_STEP_RE.test(stripped.replace(/https?:\/\/\S+/g, "")) || hasRunBlockDeploy(currentJob.body),
+      uploadsSarif: SARIF_UPLOAD_RE.test(stripped),
       hasEnvironmentGate: currentJob.hasEnvironmentGate,
     });
     currentJob = null;
