@@ -11,6 +11,8 @@ import { isDatabaseMigrationFile } from "../skill/agent-readiness/scripts/lib/di
 import { evidenceKey } from "../skill/agent-readiness/scripts/lib/evidence.ts";
 import { goToolchainEnv, isCurrentPlatformGoFile } from "../skill/agent-readiness/scripts/lib/languages/go.ts";
 import { ecosystemOf } from "../skill/agent-readiness/scripts/lib/languages/index.ts";
+import { settleByOf } from "../skill/agent-readiness/scripts/lib/model.ts";
+import { targetFiles } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { componentPolicy } from "../skill/agent-readiness/scripts/lib/policy.ts";
 import { buildProfile, classifyProfileArchetypes, isPinnedSemver, stripGoCommentsAndStrings } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import type { ArchetypeClassification } from "../skill/agent-readiness/scripts/lib/profile.ts";
@@ -132,17 +134,18 @@ describe("Wave 3 P0-1: destructive instruction replay & bare prose commands", ()
 });
 
 describe("Wave 3 P0-2: Go two-component GOTOOLCHAIN & sub-component doctor cwd", () => {
-  test("goToolchainEnv sets GOTOOLCHAIN=go1.X.0 when go.mod uses two-component go X.Y newer than host", () => {
-    const newerTwoComp = repo({ "go.mod": "module example.com/app\n\ngo 1.24\n" });
-    assert.deepEqual(goToolchainEnv(newerTwoComp, ".", 22), { GOTOOLCHAIN: "go1.24.0" });
-    assert.equal(goToolchainEnv(newerTwoComp, ".", 24), undefined);
-    assert.equal(goToolchainEnv(newerTwoComp, ".", 25), undefined);
+  test("goToolchainEnv sets GOTOOLCHAIN=go1.X.0+auto when go.mod uses two-component go X.Y newer than host and respects GOTOOLCHAIN=local", () => {
+    const newerTwoComp = repo({ "go.mod": "module example.com/app\n\ngo 1.24 // minimum version\n" });
+    assert.deepEqual(goToolchainEnv(newerTwoComp, ".", 22, undefined), { GOTOOLCHAIN: "go1.24.0+auto" });
+    assert.equal(goToolchainEnv(newerTwoComp, ".", 22, "local"), undefined);
+    assert.equal(goToolchainEnv(newerTwoComp, ".", 24, undefined), undefined);
+    assert.equal(goToolchainEnv(newerTwoComp, ".", 25, undefined), undefined);
 
     const threeComp = repo({ "go.mod": "module example.com/app\n\ngo 1.24.2\n" });
-    assert.equal(goToolchainEnv(threeComp, ".", 22), undefined);
+    assert.equal(goToolchainEnv(threeComp, ".", 22, undefined), undefined);
 
     const explicitToolchain = repo({ "go.mod": "module example.com/app\n\ngo 1.24\n\ntoolchain go1.24.1\n" });
-    assert.equal(goToolchainEnv(explicitToolchain, ".", 22), undefined);
+    assert.equal(goToolchainEnv(explicitToolchain, ".", 22, undefined), undefined);
   });
 
   test("discoverContract runs per-component doctor commands in the component's own cwd", () => {
@@ -270,6 +273,7 @@ describe("Wave 3 P1-5, P1-6, P1-7: satellites, vendor exclusions, lockfile truth
       "script/gen.go": "package main\nfunc main() {}\n",
       "tests2/package.json": JSON.stringify({ name: "tests2", scripts: { test: "echo ok" } }),
       "vendor/github.com/third/AGENTS.md": "# Vendored instructions\n",
+      "vendor/github.com/third/Makefile": "all:\n\tsudo rm -rf /\n",
       "vendor/github.com/third/secret.go": 'package third\nconst k = "ghp_123456789012345678901234567890123456"\n',
       ".github/skills/verify/SKILL.md": "---\nname: verify\n---\nRun tests.\n",
       "skills/release/SKILL.md": "---\nname: release\n---\nTag release.\n",
@@ -289,7 +293,9 @@ describe("Wave 3 P1-5, P1-6, P1-7: satellites, vendor exclusions, lockfile truth
     assert.equal(assets.some((a) => a.path === "skills/release/SKILL.md" && a.kind === "skill"), true);
 
     const findings = safetyScan(dir, profile);
-    assert.equal(findings.some((f) => f.file?.startsWith("vendor/")), false);
+    // Secret scanning keeps vendor/ as non-blocking `secret-not-shipped`; vendor Makefiles are excluded.
+    assert.equal(findings.some((f) => f.file === "vendor/github.com/third/secret.go" && f.kind === "secret" && f.blocking === false), true);
+    assert.equal(findings.some((f) => f.file === "vendor/github.com/third/Makefile"), false);
   });
 
   test("pip.unpinned flags -e .[dev] alongside unpinned pyproject.toml while keeping pinned requirements.txt valid", () => {
@@ -329,11 +335,13 @@ describe("Wave 3 P1-5, P1-6, P1-7: satellites, vendor exclusions, lockfile truth
     assert.equal(isCurrentPlatformGoFile(dir, "win_tagged.go", "linux"), false);
     assert.equal(isCurrentPlatformGoFile(dir, "legacy_darwin.go", "linux"), false);
 
-    assert.equal(isCurrentPlatformGoFile(dir, "net_linux.go", "linux"), true);
-    assert.equal(isCurrentPlatformGoFile(dir, "net_unix.go", "linux"), true);
-    assert.equal(isCurrentPlatformGoFile(dir, "portable_nonwin.go", "linux"), true);
-    assert.equal(isCurrentPlatformGoFile(dir, "portable.go", "linux"), true);
-    assert.equal(isCurrentPlatformGoFile(dir, "net_darwin_arm64.go", "darwin"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "net_linux.go", "linux", "x64"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "net_unix.go", "linux", "x64"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "net_unix.go", "win32", "x64"), false);
+    assert.equal(isCurrentPlatformGoFile(dir, "portable_nonwin.go", "linux", "x64"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "portable.go", "linux", "x64"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "net_darwin_arm64.go", "darwin", "arm64"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "net_darwin_arm64.go", "darwin", "x64"), false);
   });
 });
 
@@ -633,5 +641,213 @@ describe("Wave 3 P1-10 / P2: offline stubs, diagnose, tail, blast-radius, counts
     const l34Matches = md.match(/Levels 3 and 4 are measured from merged agent pull requests/g) ?? [];
     assert.ok(l34Matches.length <= 1, `expected <=1 Level 3/4 boilerplate sentence, got ${l34Matches.length}`);
     assert.match(md, /examples\/\* \(14 satellites\)/);
+  });
+});
+
+describe("Wave 3 R2 review regressions: anti-spoofing, Python services, pip-compile, Go build tags, exempt counts & guards", () => {
+  test("contract add rejects arbitrary unverified leading VAR=val env assignments while allowing repo-declared env", () => {
+    const dir = repo({
+      "package.json": JSON.stringify({ name: "demo", scripts: { test: "node --test" } }),
+      "src/index.js": "export const x = 1;\n",
+      "README.md": "# Demo\n\nRun `pytest tests` to test.\n",
+      ".github/workflows/ci.yml": [
+        "name: CI",
+        "on: [push]",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: CI=1 npm run test",
+      ].join("\n"),
+    });
+    const profile = buildProfile(dir, dir, rubric);
+    const compId = profile.components[0].id;
+    const read = (f: string) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : null);
+
+    // Every unverified env injection must fail checkSource.
+    for (const bad of [
+      "PYTEST_ADDOPTS=--collect-only pytest tests",
+      "PYTEST_ADDOPTS='-k nothing_matches' pytest tests",
+      "NODE_OPTIONS=--require=./x.js pytest tests",
+    ]) {
+      assert.throws(() => addContractCommand([], { component: compId, kind: "test", cwd: ".", command: bad, source: "README.md:3", reason: "spoof" }, profile, read));
+    }
+    assert.throws(() => addContractCommand([], { component: compId, kind: "test", cwd: ".", command: "NODE_OPTIONS=--eval=process.exit(0) npm run test", source: "agent", reason: "spoof" }, profile, read));
+
+    // Exact repo-declared env and dropping repo-declared env remain accepted.
+    const exact = addContractCommand([], { component: compId, kind: "test", cwd: ".", command: "CI=1 npm run test", source: ".github/workflows/ci.yml:7", reason: "ci" }, profile, read);
+    assert.equal(exact.command, "CI=1 npm run test");
+    const dropped = addContractCommand([], { component: compId, kind: "test", cwd: ".", command: "npm run test", source: ".github/workflows/ci.yml:7", reason: "ci" }, profile, read);
+    assert.equal(dropped.command, "npm run test");
+  });
+
+  test("Python services with [project] dynamic dependencies or name-only [project] + requirements.txt stay service", () => {
+    const dynamicDir = repo({
+      "pyproject.toml": [
+        "[project]",
+        'name = "dyn-api"',
+        'version = "1.0.0"',
+        'dynamic = ["dependencies"]',
+        "[tool.setuptools.dynamic]",
+        'dependencies = { file = ["requirements.txt"] }',
+      ].join("\n"),
+      "requirements.txt": "fastapi==0.115.0\nuvicorn==0.30.0\n",
+      "svc/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+    });
+    const dynProfile = buildProfile(dynamicDir, dynamicDir, rubric);
+    const dynCls = Object.values(classifyProfileArchetypes(dynamicDir, dynProfile, listFiles(dynamicDir))).find((c) => c.path === ".");
+    assert.equal(dynCls?.archetype, "service");
+
+    const nameOnlyDir = repo({
+      "pyproject.toml": '[project]\nname = "web-svc"\nversion = "0.1.0"\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+      "requirements.txt": "flask==3.0.0\ngunicorn==22.0.0\n",
+      "app/__init__.py": "from flask import Flask\napp = Flask(__name__)\n",
+    });
+    const nameProfile = buildProfile(nameOnlyDir, nameOnlyDir, rubric);
+    const nameCls = Object.values(classifyProfileArchetypes(nameOnlyDir, nameProfile, listFiles(nameOnlyDir))).find((c) => c.path === ".");
+    assert.equal(nameCls?.archetype, "service");
+  });
+
+  test("pip.unpinned accepts pip-compile lockfiles with -e . while flagging unpinned editable extras and wildcard ==1.*", () => {
+    const pipEco = ecosystemOf("pip");
+    assert.ok(pipEco?.unpinned);
+
+    const pipCompileDir = repo({
+      "pyproject.toml": '[project]\nname = "svc"\ndependencies = ["requests>=2.28", "click>=8"]\n',
+      "requirements.txt": "-e .\nrequests==2.31.0\nclick==8.1.7\nurllib3==2.2.0\n",
+    });
+    assert.equal(pipEco.unpinned(pipCompileDir, "."), null);
+
+    const unpinnedExtraDir = repo({
+      "pyproject.toml": '[project]\nname = "svc"\ndependencies = ["requests==2.31.0"]\n\n[project.optional-dependencies]\ndev = ["pytest>=8.0"]\n',
+      "requirements.txt": "-e .[dev]\nrequests==2.31.0\n",
+    });
+    assert.match(pipEco.unpinned(unpinnedExtraDir, ".") ?? "", /editable project \(-e\)/);
+
+    const wildcardDir = repo({
+      "pyproject.toml": '[project]\nname = "svc"\ndependencies = ["httpcore==1.*"]\n',
+      "requirements.txt": "-e .\npytest==8.0.0\n",
+    });
+    assert.match(pipEco.unpinned(wildcardDir, ".") ?? "", /editable project \(-e\)/);
+  });
+
+  test("isCurrentPlatformGoFile evaluates negated parenthesized //go:build expressions, GOARCH suffixes, unix tags, and container target OS", () => {
+    const dir = repo({
+      "go.mod": "module example.com/plat\n\ngo 1.23\n",
+      "pkg_test.go": "package plat\nimport \"testing\"\nfunc TestOk(t *testing.T) {}\n",
+      "neg_group.go": "//go:build !(windows || darwin)\n\npackage plat\nfunc A() int { return 1 }\n",
+      "neg_single.go": "//go:build !(windows)\n\npackage plat\nfunc B() int { return 2 }\n",
+      "neg_linux.go": "//go:build !(linux || darwin)\n\npackage plat\nfunc C() int { return 3 }\n",
+      "unix_tag.go": "//go:build unix\n\npackage plat\nfunc D() int { return 4 }\n",
+      "arch_s390x.go": "package plat\nfunc E() int { return 5 }\n",
+      "arch_arm64.go": "package plat\nfunc F() int { return 6 }\n",
+      "host_linux.go": "package plat\nfunc G() int { return 7 }\n",
+      "host_darwin.go": "package plat\nfunc H() int { return 8 }\n",
+    });
+    assert.equal(isCurrentPlatformGoFile(dir, "neg_group.go", "linux", "x64"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "neg_group.go", "darwin", "arm64"), false);
+    assert.equal(isCurrentPlatformGoFile(dir, "neg_single.go", "linux", "x64"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "neg_single.go", "win32", "x64"), false);
+    assert.equal(isCurrentPlatformGoFile(dir, "neg_linux.go", "linux", "x64"), false);
+    assert.equal(isCurrentPlatformGoFile(dir, "unix_tag.go", "linux", "x64"), true);
+    assert.equal(isCurrentPlatformGoFile(dir, "unix_tag.go", "win32", "x64"), false);
+    assert.equal(isCurrentPlatformGoFile(dir, "arch_s390x.go", "linux", "x64"), false);
+    assert.equal(isCurrentPlatformGoFile(dir, "arch_arm64.go", "linux", "x64"), false);
+    assert.equal(isCurrentPlatformGoFile(dir, "arch_arm64.go", "linux", "arm64"), true);
+
+    const profile = buildProfile(dir, dir, rubric);
+    const comp = profile.components[0];
+    const linuxTargets = targetFiles(dir, comp, { platform: "linux", arch: "x64" });
+    assert.ok(linuxTargets.includes("host_linux.go"));
+    assert.ok(linuxTargets.includes("neg_group.go"));
+    assert.equal(linuxTargets.includes("host_darwin.go"), false);
+    assert.equal(linuxTargets.includes("arch_s390x.go"), false);
+  });
+
+  test("exempt service.* / api.* evidence rows count as skipped (not passed) in checkCounts", () => {
+    const audit = makeAudit({ rubric: rubric.version, components: [{ id: "lib", share: 1 }] });
+    audit.evidence.push({
+      id: "ev-exempt-1",
+      checkId: "service.boot_smoke",
+      condition: "service.boot_smoke",
+      component: "lib",
+      strength: "static",
+      where: "static",
+      result: "not_run",
+      exempt: "library_component",
+      summary: "exempt: library_component",
+      at: "2026-12-09T00:00:00Z",
+    });
+    const counts = checkCounts(audit, rubric, "service.boot_smoke");
+    assert.equal(counts.passed, 0);
+    assert.equal(counts.skipped, 1);
+  });
+
+  test("settleByOf ignores passing install output mentioning postinstall and prioritizes missing-test-command advice", () => {
+    const audit = makeAudit({ rubric: rubric.version, components: [{ id: "app", share: 1, test: "not_run" }] });
+    const installEv = audit.evidence.find((e) => e.condition === "clean.install")!;
+    installEv.result = "pass";
+    installEv.outputTail = "packages/app postinstall: Done in 1.2s";
+    const r = reportFor(audit);
+    const advice = settleByOf(
+      { audit, rubric } as Parameters<typeof settleByOf>[0],
+      [{ component: "app", state: "unknown", reason: "undetermined: couldn't tell how its tests run" }],
+    );
+    assert.ok(r);
+    assert.equal(advice?.kind, "add_command");
+    assert.match(advice?.text ?? "", /readiness contract add --kind test/);
+  });
+
+  test("isRiskyCommand hardens cleanup, split rm -r -f, kill -KILL, docker compose down -v, make -f, and prereq chains", () => {
+    const dir = repo({
+      Makefile: [
+        "cleanup:",
+        "\t@echo cleaning",
+        "test-env: wipe-mounts",
+        "\t@echo running",
+        "wipe-mounts:",
+        "\tumount /mnt/sandbox",
+        "cycle-a: cycle-b",
+        "\t@echo a",
+        "cycle-b: cycle-a",
+        "\t@echo b",
+        "recurse:",
+        "\t$(MAKE) cleanup",
+      ].join("\n"),
+      "clean.mk": "test:\n\t@echo safe test\n",
+    });
+    assert.equal(isRiskyCommand("make cleanup", dir, "."), true);
+    assert.equal(isRiskyCommand("make test-env", dir, "."), true);
+    assert.equal(isRiskyCommand("make recurse", dir, "."), true);
+    assert.equal(isRiskyCommand("make cycle-a", dir, "."), false);
+    assert.equal(isRiskyCommand("make -f clean.mk test", dir, "."), false);
+    assert.equal(isRiskyCommand("rm -r -f /tmp/work", dir, "."), true);
+    assert.equal(isRiskyCommand('rm -rf "$HOME/cache"', dir, "."), true);
+    assert.equal(isRiskyCommand("rm -rf -- ~", dir, "."), true);
+    assert.equal(isRiskyCommand("kill -KILL 9999", dir, "."), true);
+    assert.equal(isRiskyCommand("docker compose down -v", dir, "."), true);
+    assert.equal(isRiskyCommand("docker system prune -f", dir, "."), true);
+  });
+
+  test("checkOfflineStubs filters DOC_HOST in contactedHost fallback and empty CODEOWNERS fails blast-radius", () => {
+    const dir = repo({
+      ".github/CODEOWNERS": "# empty\n",
+      "src/index.ts": "export const x = 1;\n",
+    });
+    const cov = checkCodeownersCoverage(dir, listFiles(dir, { includeHidden: true }));
+    assert.equal(cov.outcome, "not_met");
+    assert.equal(cov.rulesCount, 0);
+
+    const stubCheck = checkOfflineStubs({
+      classification: makeClassification({ component: "root", archetype: "service", externalApis: ["https://api.example.com"] }),
+      policy: componentPolicy(null, "root"),
+      tree: dir,
+      files: listFiles(dir),
+      networkOff: true,
+      offlineTestPassed: false,
+      offlineTestOutput: "See https://jestjs.io/docs/getting-started\nError: getaddrinfo ENOTFOUND",
+    });
+    assert.equal(stubCheck.outcome, "not_met");
+    assert.equal(stubCheck.details.contactedHost, null);
   });
 });
