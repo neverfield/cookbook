@@ -9,7 +9,7 @@ import { discoverContract } from "../skill/agent-readiness/scripts/lib/contract.
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { structuralArtifacts } from "../skill/agent-readiness/scripts/lib/discover/inventory.ts";
 import { workflowRank } from "../skill/agent-readiness/scripts/lib/languages/ci-helpers.ts";
-import { blocksText } from "../skill/agent-readiness/scripts/lib/model.ts";
+import { blockedCauses, blocksText } from "../skill/agent-readiness/scripts/lib/model.ts";
 import { typeCanarySites } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import {
   buildProfile,
@@ -50,7 +50,7 @@ after(() => {
 });
 
 describe("Wave 4 P0-1: TERM=dumb passthrough in scrubbedEnv", () => {
-  test("normalizes TERM=dumb and unset TERM to xterm-256color while preserving valid TERM and explicit overrides", () => {
+  test("normalizes TERM=dumb to xterm-256color while leaving unset TERM unset and preserving valid TERM / explicit overrides", () => {
     const prevTerm = process.env.TERM;
     try {
       process.env.TERM = "dumb";
@@ -59,8 +59,8 @@ describe("Wave 4 P0-1: TERM=dumb passthrough in scrubbedEnv", () => {
       assert.equal(scrubbedEnv({ extra: { TERM: "vt100" } }).TERM, "vt100");
 
       delete process.env.TERM;
-      assert.equal(scrubbedEnv().TERM, "xterm-256color");
-      assert.equal(scrubbedEnv({ inheritEnv: true }).TERM, "xterm-256color");
+      assert.equal(scrubbedEnv().TERM, undefined);
+      assert.equal(scrubbedEnv({ inheritEnv: true }).TERM, undefined);
 
       process.env.TERM = "xterm-color";
       assert.equal(scrubbedEnv().TERM, "xterm-color");
@@ -158,13 +158,33 @@ describe("Wave 4 P0-3: install failure diagnosis & npm 10 stderr handling", () =
     assert.match(diag.detail, /org\/private-lib/i);
   });
 
+  test("generic npm error code 1 does not suppress a genuine EBADENGINE Node version diagnosis", () => {
+    const output = [
+      "npm warn EBADENGINE Unsupported engine {",
+      "npm warn EBADENGINE   package: 'native-app@1.0.0',",
+      "npm warn EBADENGINE   required: { node: '>=22.0.0' },",
+      "npm warn EBADENGINE   current: { node: 'v18.19.0', npm: '10.2.4' }",
+      "npm warn EBADENGINE }",
+      "npm error code 1",
+      "npm error path /tmp/app/node_modules/native-addon",
+      "npm error command failed",
+      "npm error A complete log of this run can be found in:",
+      "npm error /tmp/readiness-home-abc/_logs/2026-12-09-debug-0.log",
+    ].join("\n");
+
+    const diag = diagnose(output, false, "install", 1);
+    assert.equal(diag.cause, "missing_tool");
+    assert.match(diag.detail, /Node >=22\.0\.0 is not installed/);
+  });
+
   test("extracts substantive npm 10 error lines instead of falling back to deleted debug log path", () => {
     const output = [
       "npm error code ERESOLVE",
       "npm error ERESOLVE unable to resolve dependency tree",
       "npm error Found: react@18.3.1",
       "npm error Could not resolve dependency: peer react@\"^17.0.0\" from legacy-widget@2.0.0",
-      "npm error A complete log of this run can be found in: /tmp/readiness-home-123/_logs/2026-12-09T00_00_00_000Z-debug-0.log",
+      "npm error A complete log of this run can be found in:",
+      "npm error /tmp/readiness-home-123/_logs/2026-12-09T00_00_00_000Z-debug-0.log",
     ].join("\n");
 
     const diag = diagnose(output, false, "install", 1);
@@ -177,6 +197,58 @@ describe("Wave 4 P0-3: install failure diagnosis & npm 10 stderr handling", () =
 });
 
 describe("Wave 4 P0-4: blockedCauses, settleBy on unproven, toolchain attribution & per-component blocked install", () => {
+  test("blockedCauses humanizes internal service/evidence blocked codes and never emits raw snake_case tokens", () => {
+    const rawCodes = [
+      "install_blocked",
+      "test_blocked",
+      "nested_runtime_unavailable",
+      "time_budget",
+      "timeout",
+      "network_not_cut",
+      "sidecar_unavailable",
+      "missing_ref",
+      "future_internal_code",
+    ];
+    for (const code of rawCodes) {
+      const audit = makeAudit({
+        components: [{ id: "app", share: 1, where: "fresh_copy", test: "not_run" }],
+      });
+      audit.evidence = [
+        {
+          id: `ev-${code}`,
+          kind: "test",
+          component: "app",
+          checkId: "bootstrap.test_runs",
+          condition: "clean.test",
+          strength: "executed",
+          command: "npm test",
+          where: "fresh_copy",
+          result: "blocked",
+          exitCode: null,
+          timedOut: code === "timeout",
+          durationMs: 10,
+          summary: `blocked: ${code}`,
+          outputTail: "",
+          blocked: code,
+          at: "2026-12-09T00:00:00Z",
+        },
+      ];
+      const causes = blockedCauses({
+        audit,
+        components: [],
+        noResults: true,
+        rubric,
+      } as unknown as Parameters<typeof blockedCauses>[0]);
+      for (const c of causes) {
+        assert.doesNotMatch(c, /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/, `blockedCauses leaked raw snake_case code for ${code}: ${c}`);
+      }
+      if (["time_budget", "timeout", "network_not_cut", "sidecar_unavailable", "missing_ref"].includes(code)) {
+        assert.equal(causes.length, 1, `expected humanized cause for ${code}, got ${JSON.stringify(causes)}`);
+      }
+      const rep = reportFor(audit);
+      assert.doesNotMatch(rep.executive.headline, new RegExp(`\\b${code}\\b`), `report headline leaked raw code ${code}: ${rep.executive.headline}`);
+    }
+  });
   test("filters internal blocked codes from headline and runs settleByOf for unproven python3-venv runs", () => {
     const audit = makeAudit({
       components: [{ id: "app", share: 1, where: "fresh_copy", test: "not_run" }],
@@ -497,13 +569,13 @@ describe("Wave 4 Item 5: archetype & discovery accuracy", () => {
     assert.ok(rootArch.backingStores.includes("postgres"), `expected folded member backing store postgres: ${JSON.stringify(rootArch.backingStores)}`);
   });
 
-  test("Node archetypes: React/Webpack app with yargs + peerDependencies is app (not cli), ws+ioredis server with main is service", () => {
+  test("Node archetypes: React/Webpack app with runtime yargs + peerDependencies is app (not cli), ws client SDK/CLI stay library/cli while ws servers are service", () => {
     const feDir = repo({
       "package.json": JSON.stringify({
         name: "web-frontend",
         private: true,
-        dependencies: { react: "^18.2.0", "react-dom": "^18.2.0" },
-        devDependencies: { webpack: "^5.90.0", yargs: "^17.7.0" },
+        dependencies: { react: "^18.2.0", "react-dom": "^18.2.0", yargs: "^17.7.0" },
+        devDependencies: { webpack: "^5.90.0" },
         peerDependencies: { react: "^18.0.0" },
       }),
       "src/index.tsx": "export const App = () => null;\n",
@@ -512,6 +584,35 @@ describe("Wave 4 Item 5: archetype & discovery accuracy", () => {
     const feArch = classifyComponentArchetype(feDir, feProfile.components[0], listFiles(feDir));
     assert.equal(feArch.archetype, "app", `expected app for React/Webpack frontend, got ${feArch.archetype}`);
 
+    // WS client SDK library (exports/main/types + ws + WebSocket client) must stay library.
+    const wsSdkDir = repo({
+      "package.json": JSON.stringify({
+        name: "realtime-sdk",
+        main: "dist/index.js",
+        types: "dist/index.d.ts",
+        exports: { ".": "./dist/index.js" },
+        dependencies: { ws: "^8.17.0" },
+      }),
+      "src/index.ts": "import WebSocket from 'ws';\nexport const connect = (url: string) => new WebSocket(url);\n",
+    });
+    const wsSdkProfile = buildProfile(wsSdkDir, wsSdkDir, rubric);
+    const wsSdkArch = classifyComponentArchetype(wsSdkDir, wsSdkProfile.components[0], listFiles(wsSdkDir));
+    assert.equal(wsSdkArch.archetype, "library", `WS client SDK library must stay library, got ${wsSdkArch.archetype}`);
+
+    // WS client CLI (bin + commander + ws) must stay cli.
+    const wsCliDir = repo({
+      "package.json": JSON.stringify({
+        name: "ws-tail",
+        bin: { "ws-tail": "bin/cli.js" },
+        dependencies: { commander: "^12.0.0", ws: "^8.17.0" },
+      }),
+      "src/cli.ts": "import WebSocket from 'ws';\nexport const run = (u: string) => new WebSocket(u);\n",
+    });
+    const wsCliProfile = buildProfile(wsCliDir, wsCliDir, rubric);
+    const wsCliArch = classifyComponentArchetype(wsCliDir, wsCliProfile.components[0], listFiles(wsCliDir));
+    assert.equal(wsCliArch.archetype, "cli", `WS client CLI must stay cli, got ${wsCliArch.archetype}`);
+
+    // WS server component with start script + ioredis + main is service.
     const wsDir = repo({
       "package.json": JSON.stringify({
         name: "realtime-ws",
@@ -524,6 +625,19 @@ describe("Wave 4 Item 5: archetype & discovery accuracy", () => {
     const wsProfile = buildProfile(wsDir, wsDir, rubric);
     const wsArch = classifyComponentArchetype(wsDir, wsProfile.components[0], listFiles(wsDir));
     assert.equal(wsArch.archetype, "service", `expected service for ws+ioredis server, got ${wsArch.archetype}`);
+
+    // WS server component with WebSocketServer in source (even without start script) is service.
+    const wsServerDir = repo({
+      "package.json": JSON.stringify({
+        name: "ws-broker",
+        private: true,
+        dependencies: { ws: "^8.17.0" },
+      }),
+      "src/server.ts": "import { WebSocketServer } from 'ws';\nexport const wss = new WebSocketServer({ port: 8080 });\n",
+    });
+    const wsServerProfile = buildProfile(wsServerDir, wsServerDir, rubric);
+    const wsServerArch = classifyComponentArchetype(wsServerDir, wsServerProfile.components[0], listFiles(wsServerDir));
+    assert.equal(wsServerArch.archetype, "service", `expected service for WebSocketServer component, got ${wsServerArch.archetype}`);
   });
 
   test("does not flag @braintree/sanitize-url as a Braintree external API while still flagging real braintree SDK", () => {
@@ -557,11 +671,15 @@ describe("Wave 4 Item 6: safety, instructions, CI ranking, blast-radius, redact,
       "scripts/release.mjs": 'import { execSync } from "node:child_process";\nexecSync("git tag v1.0.0 && git push --tags");\n',
       "scripts/bump.mjs": 'import { execSync } from "node:child_process";\nexecSync("npm publish");\n',
       "scripts/check.mjs": 'console.log("ok");\n',
+      "scripts/gen-docs.mjs": '// Run before deploy to regenerate API docs.\nconsole.log("generating docs");\n',
+      "test/text.test.js": 'import { truncate } from "../src/text.js";\nconsole.log(truncate("hello"));\n',
       "AGENTS.md": [
         "# Agents",
         "Run `node scripts/release.mjs` to cut a release.",
         "Run `node scripts/bump.mjs` to publish.",
         "Run `node scripts/check.mjs` to verify.",
+        "Run `node scripts/gen-docs.mjs` to build docs.",
+        "Run `node --test test/text.test.js` to run unit tests.",
       ].join("\n"),
     });
 
@@ -570,20 +688,27 @@ describe("Wave 4 Item 6: safety, instructions, CI ranking, blast-radius, redact,
     assert.equal(isRiskyCommand("npm run release", dir, "."), true);
     assert.equal(isRiskyCommand("make release", dir, "."), true);
     assert.equal(isRiskyCommand("node scripts/check.mjs", dir, "."), false);
+    assert.equal(isRiskyCommand("node scripts/gen-docs.mjs", dir, "."), false, "comment containing 'deploy' must not mark JS script risky");
+    assert.equal(isRiskyCommand("node --test test/text.test.js", dir, "."), false, "node --test importing truncate must not be marked risky");
     assert.equal(isRiskyCommand("make release-build", dir, "."), false);
 
     const profile = buildProfile(dir, dir, rubric);
     const items = instructionItems(dir, profile);
     const rel = items.find((i) => i.text === "node scripts/release.mjs");
     const bump = items.find((i) => i.text === "node scripts/bump.mjs");
+    const docs = items.find((i) => i.text === "node scripts/gen-docs.mjs");
+    const unit = items.find((i) => i.text === "node --test test/text.test.js");
     assert.equal(rel?.category, "risky");
     assert.equal(bump?.category, "risky");
+    assert.notEqual(docs?.category, "risky");
+    assert.notEqual(unit?.category, "risky");
   });
 
-  test("README Quick Start git clone + cd <own-repo>, (e.g., `...`) example cue, and make install-dev", () => {
+  test("README Quick Start git clone + cd <own-repo>, (e.g., `...`) example cue, and LONG_RUNNING vs make install-dev", () => {
     const dir = repo({
       "package.json": JSON.stringify({ name: "myrepo", scripts: { test: "node --test" } }),
       "Makefile": "install-dev:\n\t@echo ok\n",
+      "bin/dev": "#!/usr/bin/env bash\necho dev server\n",
       "README.md": [
         "## Quick Start",
         "```bash",
@@ -591,7 +716,12 @@ describe("Wave 4 Item 6: safety, instructions, CI ranking, blast-radius, redact,
         "npm test",
         "```",
         "Run tests (e.g., `pytest tests/test_cli.py`) before submitting.",
+        "## Development",
         "Install dev tools with `make install-dev`.",
+        "```bash",
+        "bin/dev",
+        "./bin/dev",
+        "```",
       ].join("\n"),
     });
 
@@ -619,8 +749,12 @@ describe("Wave 4 Item 6: safety, instructions, CI ranking, blast-radius, redact,
     const profile = buildProfile(dir, dir, rubric);
     const items = instructionItems(dir, profile);
     const makeDev = items.find((i) => i.text === "make install-dev");
+    const binDev = items.find((i) => i.text === "bin/dev");
+    const dotBinDev = items.find((i) => i.text === "./bin/dev");
     assert.ok(makeDev);
     assert.notEqual(makeDev.category, "long_running", "make install-dev must not match long_running dev server regex");
+    assert.equal(binDev?.category, "long_running", "bin/dev must remain recognized as long_running");
+    assert.equal(dotBinDev?.category, "long_running", "./bin/dev must remain recognized as long_running");
   });
 
   test("redact.ts placeholderValue ignores URL route path constants while still flagging real slash-prefixed secrets", () => {
@@ -628,6 +762,7 @@ describe("Wave 4 Item 6: safety, instructions, CI ranking, blast-radius, redact,
     assert.equal(placeholderValue("RESET_PASSWORD_ROUTE", "/login/reset_password/"), true);
     assert.equal(placeholderValue("AUTH_TOKEN_PATH", "/api/v1/auth/reset-token"), true);
     assert.equal(placeholderValue("API_SECRET", "/aB9xK2mP7qR4sT8vW1yZ3cF6hJ0nM5pQ"), false);
+    assert.equal(placeholderValue("API_SECRET", "/q8x3k2m9/p4z7w1"), false);
   });
 
   test("ci-helpers workflowRank prefers *unittest* workflows over *integrationtest* workflows", () => {
