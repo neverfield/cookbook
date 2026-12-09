@@ -187,6 +187,14 @@ export function assumptionLines(r: ReportJson): { label: string; text: string }[
     { label: "Where they ran", text: a.environment.text },
   ];
   if (a.toolchains.length) lines.push({ label: "Toolchains the doctor found", text: a.toolchains.map((t) => `${t.where}: ${t.versions}`).join("; ") });
+  if (a.bootstrappedTools?.length) {
+    const totalMs = a.bootstrappedTools.reduce((sum, t) => sum + Math.max(0, t.durationMs), 0);
+    const items = a.bootstrappedTools.map((t) => `${t.tool} (${fmtDuration(t.durationMs)}; ${t.reason})`).join("; ");
+    lines.push({
+      label: "Cloud Environment setup",
+      text: `auto-bootstrapped ${items} (${fmtDuration(totalMs)} total; efficiency gap, not a capability cap) — preinstall these in \`.cursor/environment.json\` (or explicit toolchain pins) so Cloud Agents start warm`,
+    });
+  }
   if (r.details.evidence.some((e) => e.repro)) lines.push({ label: "Reruns", text: `every step that ran has a command in part 5 that reruns it from a clean checkout of ${r.audit.commit}` });
   return lines;
 }

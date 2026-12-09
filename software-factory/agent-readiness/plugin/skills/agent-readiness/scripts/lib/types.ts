@@ -499,6 +499,8 @@ export interface Audit {
     // Toolchains copied in from another pinned image beside the image's own, such as a second JDK a
     // Gradle toolchain asks for, why, and whether it could be.
     toolchains?: { spec: string; image: string; reason: string; added: boolean }[];
+    // Standard tools auto-bootstrapped on a bare disposable Cloud Agent VM during online setup.
+    bootstrappedTools?: BootstrappedTool[];
     // The digest the audit's image was pulled at, when the audit pins it.
     imageDigest?: string;
     // The container's CPU, memory and process limits.
@@ -874,11 +876,20 @@ export interface ReportJson {
   waivers?: ReportWaivers | null;
 }
 
+export interface BootstrappedTool {
+  tool: string;
+  reason: string;
+  durationMs: number;
+  setupHint: string;
+  method?: string;
+}
+
 export interface ReportAssumptions {
   components: { id: string; path: string; manifest: string | null; assessed: boolean; note: string | null }[];
   commands: { component: string; kind: CommandKind; command: string; cwd: string; source: string; reason: string; tier?: CommandTier; confidence?: "declared" | "derived" | "guessed" }[];
   environment: { kind: "container" | "disposable_vm" | "fresh_copy" | "none"; text: string };
   toolchains: { where: string; command: string; versions: string }[];
+  bootstrappedTools?: BootstrappedTool[];
 }
 
 export interface Explanation {

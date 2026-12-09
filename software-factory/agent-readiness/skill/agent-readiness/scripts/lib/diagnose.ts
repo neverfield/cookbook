@@ -502,10 +502,13 @@ function toolchainGap(text: string): string | null {
   if (fetched) return `a corepack that can run ${fetched[1]} ${fetched[2]} is not installed`;
   const corepack = text.match(/This project is configured to use (\w+)(?: because [^\n]*)?/) ?? text.match(/Usage Error: This project's package\.json defines "packageManager": "(\w+)@/);
   if (corepack) return `${corepack[1]} is not installed`;
-  // Rust MSRV / edition2024 mismatch: Cargo / rustc on this machine is too old for the crate graph.
+  // Rust MSRV / edition2024 / Cargo.lock v4 mismatch: Cargo / rustc on this machine is too old for the crate graph.
   if (/feature [`'"]edition2024[`'"] is required|the Cargo feature called [`'"]edition2024[`'"]/i.test(text)) {
     const req = text.match(/requires rustc ([\d.]+)/i)?.[1];
     return `Rust ${req ?? "1.85"} or later (edition2024) is not installed`;
+  }
+  if (/lock file version [`'"]?4[`'"]? (?:was found, but this version of Cargo does not understand|requires [`'"]?-Znext-lockfile-bump)/i.test(text)) {
+    return "Rust 1.82 or later (Cargo.lock v4) is not installed";
   }
   const rustMsrv = text.match(/cannot be built because it requires rustc ([\d.]+) or newer/i) ?? text.match(/rustc [\d.]+ is not supported by the following packages?[\s\S]{0,300}?requires rustc ([\d.]+)/i);
   if (rustMsrv) return `Rust ${rustMsrv[1]} or later is not installed`;

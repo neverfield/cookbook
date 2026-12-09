@@ -1125,8 +1125,8 @@ const pip: Ecosystem = {
     const extraPkgs = [...extraPkgSet].sort();
     const extraFlags = extraPkgs.map((p) => ` ${formatPipPkg(p)}`).join("");
     const pipBase = `${VENV}/bin/pip install -q --disable-pip-version-check`;
-    // Fall back to `virtualenv` or `uv venv` when the host Python lacks `ensurepip`/`python3-venv`.
-    const makeVenv = `(python3 -m venv ${VENV} || (command -v virtualenv >/dev/null 2>&1 && virtualenv -q ${VENV}) || (command -v uv >/dev/null 2>&1 && uv venv -q ${VENV}))`;
+    // Fall back to `virtualenv` or `uv venv --seed` when the host Python lacks `ensurepip`/`python3-venv`.
+    const makeVenv = `(python3 -m venv ${VENV} || (rm -rf ${VENV} && ((command -v virtualenv >/dev/null 2>&1 && virtualenv -q ${VENV}) || (command -v uv >/dev/null 2>&1 && uv venv --seed -q ${VENV}))))`;
 
     let command: string;
     if (groups.length === 0) {

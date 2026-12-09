@@ -2,7 +2,7 @@ import { HOME_DIR, loginShell } from "./container.ts";
 import { serviceLabel } from "./diagnose.ts";
 import { currentEvidence } from "./evidence.ts";
 import { explanationsOf, imagesUsed, waiversOf } from "./explain.ts";
-import { list } from "./format.ts";
+import { fmtDuration, list } from "./format.ts";
 import { heldOutReport } from "./heldout.ts";
 import { baselineAndLastAudits } from "./history.ts";
 import { pinnedRef } from "./images.ts";
@@ -249,7 +249,16 @@ function vmEnvironmentNote(audit: Audit): string {
   const pe = audit.environment.proofEnv;
   const by = pe?.detectedBy?.length ? `, ${vmBasis(pe.detectedBy)}` : "";
   const net = pe?.network === "cut" ? "network cut for the tests" : pe?.network === "on" ? "network on for the tests, because the VM couldn't cut it" : "network not switched";
-  return `fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime${by}), ${net}${pe?.proves ? "" : "; this audit's rubric doesn't count a disposable VM as proof"}`;
+  const boot = bootstrappedToolsNote(audit.environment);
+  return `fresh copy on a disposable VM as provisioned, including its preinstalled tools and running services (no container runtime${by}), ${net}${pe?.proves ? "" : "; this audit's rubric doesn't count a disposable VM as proof"}${boot}`;
+}
+
+export function bootstrappedToolsNote(env: Audit["environment"]): string {
+  const tools = env.bootstrappedTools ?? [];
+  if (!tools.length) return "";
+  const names = list([...new Set(tools.map((t) => t.tool))]);
+  const totalMs = tools.reduce((sum, t) => sum + Math.max(0, t.durationMs), 0);
+  return `; auto-bootstrapped ${names} (${fmtDuration(totalMs)}) — add to .cursor/environment.json so Cloud Agents start warm`;
 }
 
 function canaryNote(c: NonNullable<Audit["environment"]["proofEnv"]>["canary"]): string {
@@ -1319,7 +1328,8 @@ export function buildReport(raw: ModelInput): ReportJson {
         }
       : null;
   const flaky = flakyReportOf(raw.audit);
-  const engineeringGaps = !none && L >= 2 ? postLevel2GapsOf(input) : [];
+  const bootstrappedGap = cloudEnvBootstrapGapOf(audit);
+  const engineeringGaps = !none && L >= 2 ? postLevel2GapsOf(input) : bootstrappedGap ? [bootstrappedGap] : [];
   const safetyGuidance = safetyGuidanceOf(audit);
   const signals = signalsWithFlaky(audit.signals ?? [], raw.audit, flaky);
   const scopePaths = audit.profile?.scope?.scopePaths?.length
@@ -1693,7 +1703,8 @@ function assumptionsOf(input: ModelInput): ReportJson["assumptions"] {
       seenToolchains.add(key);
       return true;
     });
-  return { components, commands, environment: { kind, text: replayEnvironment(input) }, toolchains };
+  const bootstrappedTools = audit.environment.bootstrappedTools?.length ? audit.environment.bootstrappedTools : undefined;
+  return { components, commands, environment: { kind, text: replayEnvironment(input) }, toolchains, ...(bootstrappedTools ? { bootstrappedTools } : {}) };
 }
 
 function plantedFaultsRecord(audit: Audit, rubric: Rubric): string {
@@ -1971,6 +1982,23 @@ export function faultReachOf(ev: Evidence): FaultReach | null {
   return null;
 }
 
+export function cloudEnvBootstrapGapOf(audit: Audit): PostLevel2Gap | null {
+  const tools = audit.environment.bootstrappedTools ?? [];
+  if (!tools.length) return null;
+  const names = [...new Set(tools.map((t) => t.tool))];
+  const totalMs = tools.reduce((sum, t) => sum + Math.max(0, t.durationMs), 0);
+  const hints = [...new Set(tools.map((t) => t.setupHint))];
+  const hasHooks = audit.assets.some((a) => a.kind === "hooks");
+  return {
+    id: "eng:cursor_setup",
+    kind: "cursor_setup",
+    title: `Preinstall ${list(names)} in \`.cursor/environment.json\` for Cloud Agents`,
+    why: `This run spent ${fmtDuration(totalMs)} auto-bootstrapping ${list(names)} on a disposable Cloud VM so the repo could build and run tests. That is an environment efficiency gap (not a capability cap), meaning every cold Cloud Agent session repeats the setup cost.`,
+    payoff: "Cloud Agents start warm with the exact runtime and tooling preinstalled, cutting startup latency and token burn on every run.",
+    action: `${hints.join(" ")}${!hasHooks ? " Consider also adding `.cursor/hooks.json` for lightweight automated guardrails." : ""}`,
+  };
+}
+
 // Concrete post-Level-2 engineering improvements with explicit "why it matters" and team payoff.
 function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
   const { audit, components, states } = input;
@@ -2043,9 +2071,12 @@ function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
     });
   }
 
+  const bootstrappedGap = cloudEnvBootstrapGapOf(audit);
   const hasEnv = audit.assets.some((a) => a.kind === "environment");
   const hasHooks = audit.assets.some((a) => a.kind === "hooks");
-  if (!hasEnv || !hasHooks) {
+  if (bootstrappedGap) {
+    gaps.push(bootstrappedGap);
+  } else if (!hasEnv || !hasHooks) {
     const missingNames = [...(!hasEnv ? ["`.cursor/environment.json`"] : []), ...(!hasHooks ? ["`.cursor/hooks.json`"] : [])];
     gaps.push({
       id: "eng:cursor_setup",

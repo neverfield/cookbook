@@ -1,6 +1,6 @@
 import { cpSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { statusFor } from "./assets.ts";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, SidecarCluster, detectTestcontainers, discoverEmulationPlan, evaluateSandboxSkips, isTestcontainersOutputFailure, parseSkippedTests, resolveTestcontainersPolicy, stopTrackedLoopbackProcesses, wrapLoopbackIsolatedCommand } from "./emulation.ts";
@@ -74,6 +74,7 @@ import { GIT_IDENTITY_CONFIG, canCutNetwork, canaryFailure, detectDisposableVm, 
 import type { Canary, MetadataEgressCheck, ProofEnv, VmDetection } from "./proofenv.ts";
 import { loadRubric } from "./rubric.ts";
 import { lease } from "./session.ts";
+import { DisposableVmBootstrapper } from "./vm-bootstrap.ts";
 
 export interface Executor {
   where: Where;
@@ -114,6 +115,10 @@ export interface Executor {
   metadataEgress?: MetadataEgressCheck | null;
   blockedBy?: string | null;
   checkMetadataEgress?(): Promise<MetadataEgressCheck>;
+  // Updates environment variables for subsequent commands in this executor (e.g. disposable-VM bootstrap).
+  setEnv?(vars: Record<string, string>): void;
+  // Prepends a directory to PATH for subsequent commands in this executor (idempotent).
+  prependPath?(dir: string): void;
 }
 
 export const RAN_OUT_BEFORE = "not run again: this command line timed out earlier in this audit";
@@ -224,6 +229,16 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
     },
     runUser: process.getuid ? String(process.getuid()) : null,
     homeDir: setupEnv.HOME,
+    setEnv: (vars) => {
+      Object.assign(setupEnv, vars);
+      Object.assign(env, vars);
+    },
+    prependPath: (dir) => {
+      for (const target of [setupEnv, env]) {
+        const parts = (target.PATH ?? "").split(delimiter).filter(Boolean);
+        if (!parts.includes(dir)) target.PATH = [dir, ...parts].join(delimiter);
+      }
+    },
   };
 }
 
@@ -681,7 +696,7 @@ export async function runContract(
   contract: ContractCommand[],
   // tree: the audited commit, to list the files a check must leave alone and put them back from.
   // reruns: the experiments a failed test run gets (lib/attribute.ts).
-  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult, priorResults?: PhaseResult[]) => GroundContext },
+  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult, priorResults?: PhaseResult[]) => GroundContext; vmBootstrap?: DisposableVmBootstrapper },
 ): Promise<PhaseResult[]> {
   const results: PhaseResult[] = [];
   const push = (r: PhaseResult) => {
@@ -793,6 +808,20 @@ export async function runContract(
     let out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmdEnv ? { env: cmdEnv } : {}) });
     charge(opts.budget, cmd.component, out.durationMs);
     if (out.timedOut && limit.byBudget) return cutOff();
+    // Disposable Cloud VM auto-bootstrap fallback for missing standard tools (uv, python3-venv,
+    // outdated VM rustc) during clean-replay mode only; never runs on developer laptops or read-only.
+    let bootstrapNote = "";
+    if (opts.vmBootstrap && out.exitCode !== 0 && !out.timedOut && !overBudget(opts.budget, cmd.component)) {
+      const recovered = await opts.vmBootstrap.recoverCommandFailure(ex, cmd, out, opts.tree ?? ex.root, contract);
+      if (recovered) {
+        const retryLimit = capped(opts.budget, cmd.component, effectiveTimeoutSec);
+        const retryOut = await ex.exec(recovered.retryCommand, cmd.cwd, retryLimit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmdEnv ? { env: cmdEnv } : {}) });
+        charge(opts.budget, cmd.component, retryOut.durationMs);
+        if (retryOut.timedOut && retryLimit.byBudget) return cutOff();
+        out = retryOut;
+        if (out.exitCode === 0 && !out.timedOut) bootstrapNote = recovered.note;
+      }
+    }
     // If a Python installer rejects PEP 735 `--group` / `--only-group` / `--all-groups` (e.g.
     // pip < 25.1), resolve the groups from pyproject.toml or upgrade pip in the venv and retry.
     let groupFallbackNote = "";
@@ -872,7 +901,7 @@ export async function runContract(
       }
     }
     if (ok && cmd.kind === "install" && cmd.fallbackFor) rescued.add(cmd.component);
-    const note = [cmd.fallbackFor && ok ? "ran on its own because the shared install was blocked on this machine" : "", groupFallbackNote].filter(Boolean).join("; ");
+    const note = [cmd.fallbackFor && ok ? "ran on its own because the shared install was blocked on this machine" : "", bootstrapNote, groupFallbackNote].filter(Boolean).join("; ");
     return { cmd, status: ok ? "pass" : "fail", outcome: out, diagnosis, note, blocked, ...(attribution ? { attribution } : {}) };
   };
   const run = async (cmd: ContractCommand) => {
@@ -3782,11 +3811,27 @@ async function replayIn(
     }
   }
   const preBuildLintCanary = new Map<string, { logs: string[]; entries: Omit<Evidence, "id" | "at">[] }>();
+  if (!opts.resume) delete audit.environment.bootstrappedTools;
+  const vmBootstrap = new DisposableVmBootstrapper({
+    tier: audit.tier,
+    log: opts.log,
+    onRecord: (entry) => {
+      (audit.environment.bootstrappedTools ??= []).push(entry);
+    },
+  });
   try {
+    if (components.size > 0) {
+      for (const g of exs.groups) {
+        const groupComps = new Set(g.components.filter((id) => components.has(id)));
+        if (groupComps.size === 0 && !(g.repoWide && activeContract.some((c) => c.component === "*"))) continue;
+        await vmBootstrap.ensureProactive(g.ex, copyDir, profile, activeContract, groupComps);
+      }
+    }
     const results = components.size > 0
       ? await runContracts(exs, activeContract, {
           components,
           reruns: rubric.attribution?.reruns ?? [],
+          vmBootstrap,
           ground: (rex, r, priorResults) => {
             const doc = priorResults?.find((p) => p.cmd.kind === "doctor" && (p.executor ?? rex) === rex);
             return groundContext(audit, rex, r, doc ? { status: doc.status, command: doc.cmd.command } : undefined);
