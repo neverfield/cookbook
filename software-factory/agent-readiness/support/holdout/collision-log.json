@@ -119,7 +119,7 @@
       "commit": "4892335e05f14bce8a98a69a577fcf3844a42623",
       "date": "2026-11-24",
       "by": "bc-ea29f187-3967-5a13-bc80-7e7fc913c148",
-      "why": "pinned trial: audited by npm run trials in CI; recorded on the PR A worker's VM, and audited in the Nov 24 first-run sims"
+      "why": "pinned trial: audited by npm run trials in CI; recorded on the PR A worker's VM, audited in the Nov 24 first-run sims, and re-audited in field:batch-4 (2026-12-09)"
     },
     {
       "repo": "Flexget/Flexget",
@@ -474,13 +474,6 @@
     {
       "repo": "kcosr/assistant",
       "commit": "a34199311e5c9b1b6a2c0c33ae3b73bdb974dfc3",
-      "date": "2026-12-09",
-      "by": "field:batch-4",
-      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
-    },
-    {
-      "repo": "uber-go/zap",
-      "commit": "4892335e05f14bce8a98a69a577fcf3844a42623",
       "date": "2026-12-09",
       "by": "field:batch-4",
       "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
