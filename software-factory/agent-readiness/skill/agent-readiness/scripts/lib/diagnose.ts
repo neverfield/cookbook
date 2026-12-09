@@ -494,20 +494,36 @@ function toolchainGap(text: string): string | null {
   const ebadReqNpm = ebadBlock?.match(/required:\s*\{[^}]*\bnpm:\s*['"]([^'"]+)['"]/)?.[1] ?? null;
   const ebadCurNode = ebadBlock?.match(/current:\s*\{[^}]*\bnode:\s*['"]v?(\d+(?:\.\d+)*)['"]/)?.[1] ?? null;
   const ebadCurNpm = ebadBlock?.match(/current:\s*\{[^}]*\bnpm:\s*['"]v?(\d+(?:\.\d+)*)['"]/)?.[1] ?? null;
-  const majorOf = (v: string | null): number | null => {
+  const minMajorOf = (req: string | null): number | null => {
+    if (!req) return null;
+    const trimmed = req.trim();
+    if (/^</.test(trimmed)) return null;
+    const m = trimmed.match(/^(?:>=|\^|~|=|v)?\s*(\d+)/);
+    return m ? Number(m[1]) : null;
+  };
+  const curMajorOf = (v: string | null): number | null => {
     const m = v?.match(/(\d+)/);
     return m ? Number(m[1]) : null;
   };
-  const npmMajorOlder = Boolean(ebadReqNpm && ebadCurNpm && majorOf(ebadCurNpm)! < majorOf(ebadReqNpm)!);
-  const nodeMajorOlder = Boolean(ebadReqNode && ebadCurNode && majorOf(ebadCurNode)! < majorOf(ebadReqNode)!);
+  const reqNpmMajor = minMajorOf(ebadReqNpm);
+  const curNpmMajor = curMajorOf(ebadCurNpm);
+  const reqNodeMajor = minMajorOf(ebadReqNode);
+  const curNodeMajor = curMajorOf(ebadCurNode);
+  const npmMajorOlder = Boolean(reqNpmMajor !== null && curNpmMajor !== null && curNpmMajor < reqNpmMajor);
+  const nodeMajorOlder = Boolean(reqNodeMajor !== null && curNodeMajor !== null && curNodeMajor < reqNodeMajor);
+  const explicitFatalEbadengine = /npm\s+(?:error|ERR!)\s+(?:code\s+EBADENGINE\b|notsup\b)/i.test(text);
   const fatalNpmOther =
     /npm\s+(?:error|ERR!)\s+code\s+(?:E(?!BADENGINE\b)[A-Z0-9_]+|128)\b/.test(text) &&
-    !/npm\s+(?:error|ERR!)\s+(?:code\s+EBADENGINE\b|notsup\b)/i.test(text) &&
+    !explicitFatalEbadengine &&
     !(npmMajorOlder && /npm\s+(?:error|ERR!)\s+code\s+EUSAGE\b/.test(text)) &&
     !(nodeMajorOlder && npmMajorOlder && /npm\s+(?:error|ERR!)\s+code\s+ERESOLVE\b/.test(text));
+  const nodeEngineMismatch =
+    !fatalNpmOther &&
+    Boolean(ebadReqNode) &&
+    (nodeMajorOlder || !ebadCurNode || (explicitFatalEbadengine && !npmMajorOlder));
   const engine =
     text.match(/The engine "node" is incompatible with this module\. Expected version "([^"]+)"/) ??
-    (fatalNpmOther ? null : text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: ['"]([^'"]+)['"]/)) ??
+    (nodeEngineMismatch ? text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: ['"]([^'"]+)['"]/) : null) ??
     text.match(/ERR_PNPM_UNSUPPORTED_ENGINE[\s\S]{0,200}?Expected version: ([^\n]+)/);
   if (engine) return `Node ${engine[1].trim()} is not installed`;
   if (!fatalNpmOther && npmMajorOlder && ebadReqNpm) return `npm ${ebadReqNpm.trim()} is not installed`;

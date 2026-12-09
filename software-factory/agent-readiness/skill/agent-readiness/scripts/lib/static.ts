@@ -32,7 +32,7 @@ const INSTALL = /^(npm (ci|install|i)\b|pnpm (install|i)\b|yarn( install)?\s*$|y
 // a command segment (optionally preceded by env vars or a runner wrapper) so path arguments like
 // `pytest tests/serve` or `cd docs/dev && make html` are never falsely skipped.
 const LONG_RUNNING =
-  /(?:^|[\s:])(?:run\s+)?(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|(?:^|(?:&&|\|\||;)\s*)(?:(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:bundle\s+exec|(?:npm|pnpm|yarn|bun)\s+exec|(?:poetry|pipenv|uv)\s+run|(?:ba|z)?sh|exec|npx|pnpx|bunx|ruby|node|python3?)\s+)*)?(?:\.{1,2}\/|\/)?(?:[\w.-]+\/)+(?:(?:start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|dev(?:[:_-][\w:.-]*)?(?=\s*(?:$|&&|\|\||;|-(?!-?help\b|-?version\b)|(?:dev|start|serve|watch|server|up)\b)))|--watch\b|compose up\b|docker run\b/;
+  /(?:^|[\s:])(?:run\s+)?(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|(?:^|(?:&&|\|\||;)\s*)(?:(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:bundle\s+exec|(?:npm|pnpm|yarn|bun)\s+exec|(?:poetry|pipenv|uv)\s+run|(?:ba|z)?sh|exec|npx|pnpx|bunx|ruby|node|python3?)\s+)*)?(?:\.{1,2}\/|\/)?(?:[\w.-]+\/)+(?:(?:start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|dev(?:[:_-][\w:.-]*)?(?=\s*(?:$|&&|\|\||;|-(?!-?help\b|-?version\b|h\b|V\b)|(?!(?:build|test|tests|lint|check|fmt|format|typecheck|bench|gen|generate|doc|docs|help|version|doctor|setup|init|clean|install|deps|compile|package|info|status|list|ls|diff|verify|audit|migrate|seed)(?=\s|$|&&|\|\||;))\w)))|--watch\b|compose up\b|docker run\b/;
 const NETWORK_PIPED = /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
 const DESTRUCTIVE = /\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+system\s+prune\b|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
 const DESTRUCTIVE_TARGET_NAME = /^(?:cleanup|clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;
@@ -424,11 +424,13 @@ const DELETED_CUE = /\b(is|are|was|were|has been|have been|got)\s+(now\s+)?(gone
 // or "`pnpm run test:prepare` in `dev-packages/e2e-tests`" at the end of a clause.
 const TRAILING_DIR = /^\s+(?:from\s+)?(?:in|inside|within)\s+(?:the\s+)?`([^`]+)`(?:\s+(?:module|package|crate|workspace|directory|folder|subdirectory|subfolder)\b|\s*(?=[.,;:)]|$))|^\s+\(from\s+`([^`]+)`\)/i;
 // A span that names an approach or tool rather than giving a step: "the `data.sql` + `make explain` approach",
-// "the `go test` command".
-const NAMES_APPROACH = /^\s+(?:approach|method|technique|workflow|command|tool|runner|subcommand|binary|cli|utility|invocation)\b/i;
+// "the `go test` command" (unless introduced by an imperative like "Run the `npm test` command").
+const NAMES_APPROACH = /^\s+(?:approach|method|technique|workflow)\b/i;
+const NAMES_TOOL_NOUN = /^\s+(?:command|tool|runner|subcommand|binary|cli|utility|invocation)\b/i;
+const IMPERATIVE_BEFORE = /\b(?:run|use|execute|invoke|call|try)\s+(?:the\s+|this\s+|a\s+|an\s+)?$/i;
 // An inline prose mention of a generic 2-word runner (`the `go test` command`, `using `go test``) or a
-// regex alternation (`go (build|test)`), not a concrete runnable step.
-const REGEX_ALTERNATION = /\([^()]*\|[^()]*\)/;
+// regex alternation (`go (build|test)`), not a concrete runnable step (and not shell `(a || b)`).
+const REGEX_ALTERNATION = /\([^()]*[^\s|]\|(?!\|)[^\s|][^()]*\)/;
 const BARE_GENERIC_RUNNER = /^(?:go|cargo|dotnet|npm|pnpm|yarn|uv|pytest|python3?)\s+(?:test|build|run|vet|lint|check)$/;
 const PROSE_BEFORE_RUNNER = /\b(?:the|a|an|like|or)\s*$/i;
 
@@ -704,8 +706,15 @@ export function extractFromMarkdown(text: string, opts: { exists?: (p: string) =
       const mapped = MAPS_FROM.test(after) || MAPS_TO.test(raw.slice(0, m.index)) || (!raw.slice(0, m.index).trim() && MAPS_TO.test(lines[i - 1] ?? ""));
       // In a table row, `a | | b` is `a || b` broken by the cell separator.
       const split = /^\s*\|/.test(raw) && /\|\s+\|/.test(span);
-      const proseRunner = BARE_GENERIC_RUNNER.test(span) && PROSE_BEFORE_RUNNER.test(before);
-      const isExampleSpan = EXAMPLE_CUE.test(before) || NAMES_APPROACH.test(after) || inExampleParenthetical(raw, m.index!) || REGEX_ALTERNATION.test(span) || proseRunner;
+      const imperative = IMPERATIVE_BEFORE.test(before);
+      const proseRunner = !imperative && BARE_GENERIC_RUNNER.test(span) && PROSE_BEFORE_RUNNER.test(before);
+      const isExampleSpan =
+        EXAMPLE_CUE.test(before) ||
+        NAMES_APPROACH.test(after) ||
+        (!imperative && NAMES_TOOL_NOUN.test(after)) ||
+        inExampleParenthetical(raw, m.index!) ||
+        REGEX_ALTERNATION.test(span) ||
+        proseRunner;
       const cue: Cue | undefined = inLinkText(raw, m.index!, m.index! + m[0].length) ? "link_text" : column && TOOL_COLUMN.test(column) ? "table_name" : split ? "table_split" : isExampleSpan ? "example" : NEGATED_CUE.test(before) ? "negated" : DELETED_CUE.test(sentenceAt(raw, m.index!)) ? "deleted" : undefined;
       const trailingMatch = after.match(TRAILING_DIR);
       const trailing = (trailingMatch?.[1] ?? trailingMatch?.[2])?.replace(/\/$/, "");

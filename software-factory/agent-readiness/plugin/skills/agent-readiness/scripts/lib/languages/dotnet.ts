@@ -247,7 +247,7 @@ function solutionProjects(tree: string, path: string): Set<string> | null {
   return own.length ? new Set(own) : null;
 }
 
-const DOTNET_SAT = /^(?:samples?|examples?|demos?|tools?)$/i;
+const DOTNET_SAT = /^(?:samples?|examples?|demos?)$/i;
 const isDotnetSatellite = (f: string) => f.split("/").slice(0, -1).some((s) => DOTNET_SAT.test(s));
 
 function solutionHasWindowsNativeProjects(tree: string, path: string): boolean {

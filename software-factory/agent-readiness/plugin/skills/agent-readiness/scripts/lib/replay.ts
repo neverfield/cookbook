@@ -60,7 +60,7 @@ import type { Attribution, Audit, AuditServiceCheckRecord, CommandKind, CondId, 
 import { onTeardown, removeOrphanedTempDirs, tempDir, tryRemoveTree } from "./teardown.ts";
 import type { TempDir } from "./teardown.ts";
 import { addDays, assertFreeSpace, containedPath, exists, fail, git, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
-import { commandsFor } from "./score.ts";
+import { blockedBy, commandsFor } from "./score.ts";
 import { structuralArtifacts } from "./discover/inventory.ts";
 import { BUDGET_OUT, CUT_OFF, completedReplayComponents, componentInstructions, componentsContract, needsRepoWideExecutor, needsRepoWideExecutorFor } from "./scope.ts";
 import { guideFolders, makeRecipe, ownPackageNames } from "./static.ts";
@@ -865,7 +865,7 @@ export async function runContract(
           bootstrapNote = `${recovered.note} (retry failed; kept original diagnosis)`;
         } else {
           out = retryOut;
-          bootstrapNote = recovered.note;
+          bootstrapNote = `${recovered.note} (retry failed)`;
         }
       }
     }
@@ -1264,7 +1264,7 @@ export function outputTail(redacted: string): string {
 }
 
 function missingPinAppliesTo(message: string, comp: Component): boolean {
-  const forComp = message.match(/\s+for\s+([^\s]+)$/);
+  const forComp = message.match(/\s+for\s+([^\s()]+)(?:\s+\([^)]*\))?$/);
   if (forComp) return forComp[1] === comp.id;
   if (/the Python version/i.test(message)) return comp.language === "py";
   if (/the (?:Node|npm|pnpm|yarn|bun) version/i.test(message)) return comp.language === "js" || comp.language === "ts";
@@ -4089,12 +4089,24 @@ async function replayIn(
         const affected = [...components].filter((id) => !ownRanInstalls.has(id));
         const recorded: Evidence[] = [];
         for (const comp of affected) recorded.push(evidenceFromPhase(audit, rex, { ...r, cmd: { ...r.cmd, component: comp } }, registryValues));
-        // Supersede any stale repo-wide `component: "*"` row for this contract command when the
-        // component-scoped rows replace it (e.g. Replay 1 blocked `*`, Replay 2 expanded per-component).
+        // Supersede stale repo-wide `component: "*"` install rows for this contract command only when:
+        // - on a subset replay (`isSubset`), every assessed component has active component-scoped
+        //   install evidence (so un-replayed siblings never lose their shared `*` install);
+        // - on a non-subset replay, only supersede `blocked` `*` rows so failed repo-wide installs
+        //   retain their `score.ts` repo-wide semantics.
         const replacer = recorded[0]?.id;
         if (replacer) {
-          for (const prev of audit.evidence) {
-            if (!prev.supersededBy && prev.component === "*" && prev.contractId === r.cmd.id && prev.kind === "install") {
+          const allAssessedIds = (audit.profile?.components ?? []).filter((c) => c.assessed).map((c) => c.id);
+          const allAssessedHaveOwnInstall =
+            allAssessedIds.length > 0 &&
+            allAssessedIds.every(
+              (id) => ownRanInstalls.has(id) || audit.evidence.some((e) => !e.supersededBy && e.kind === "install" && e.component === id),
+            );
+          if (!isSubset || allAssessedHaveOwnInstall) {
+            for (const prev of audit.evidence) {
+              if (prev.supersededBy || prev.component !== "*" || prev.contractId !== r.cmd.id || prev.kind !== "install") continue;
+              const prevBlocked = prev.result === "blocked" || Boolean(blockedBy(prev));
+              if (!isSubset && !prevBlocked) continue;
               prev.supersededBy = replacer;
             }
           }

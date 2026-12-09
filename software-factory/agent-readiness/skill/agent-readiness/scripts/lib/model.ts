@@ -650,14 +650,19 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   const order = chosen && rubric.level2.includes(chosen) ? [chosen, ...rubric.level2.filter((c) => c !== chosen)] : rubric.level2;
   const failing = order.filter((c) => why[c] && stateOf(c).includes("not_met")).map((c) => why[c]!);
   const blockedUnchecked: string[] = [];
+  const skippedUnchecked: string[] = [];
   const inconclusiveUnchecked: string[] = [];
+  const evById = new Map(input.audit.evidence.map((e) => [e.id, e]));
   for (const c of rubric.level2) {
     if (!UNCHECKED[c] || stateOf(c).includes("not_met")) continue;
     const states = stateOf(c);
     if (!states.some((s) => s === "blocked" || s === "unknown")) continue;
     const hasBlocked = states.includes("blocked");
-    const ranEvidence = rollup.setBy.some((id) => (input.states.get(id)?.[c]?.evidence.length ?? 0) > 0);
-    if (!hasBlocked && ranEvidence) inconclusiveUnchecked.push(UNCHECKED[c]!);
+    const evRows = rollup.setBy.flatMap((id) => (input.states.get(id)?.[c]?.evidence ?? []).map((eid) => evById.get(eid)).filter((e): e is Evidence => Boolean(e)));
+    const allSkipped = evRows.length > 0 && evRows.every((e) => Boolean(e.skipped));
+    const ranEvidence = evRows.some((e) => !e.skipped);
+    if (!hasBlocked && allSkipped) skippedUnchecked.push(UNCHECKED[c]!);
+    else if (!hasBlocked && ranEvidence) inconclusiveUnchecked.push(UNCHECKED[c]!);
     else blockedUnchecked.push(UNCHECKED[c]!);
   }
   // Nothing failed: a check that decides the next level didn't produce a result, which a step can
@@ -669,6 +674,10 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   if (failing.length && inconclusiveUnchecked.length) {
     const plural = inconclusiveUnchecked.length > 1 || inconclusiveUnchecked[0] === "planted faults" || inconclusiveUnchecked[0].startsWith("some ") || inconclusiveUnchecked[0].endsWith("s");
     offParts.push(`${list(inconclusiveUnchecked)} ${plural ? "were" : "was"} inconclusive`);
+  }
+  if (failing.length && skippedUnchecked.length) {
+    const plural = skippedUnchecked.length > 1 || skippedUnchecked[0] === "planted faults" || skippedUnchecked[0].startsWith("some ") || skippedUnchecked[0].endsWith("s");
+    offParts.push(`${list(skippedUnchecked)} ${plural ? "were" : "was"} skipped`);
   }
   if (failing.length && blockedUnchecked.length) {
     offParts.push(`${list(blockedUnchecked)} couldn't run on this machine`);

@@ -116,19 +116,62 @@ function isSafeRelativeVenvDir(rawDir: string): boolean {
   return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
 }
 
+function matchBalancedParens(s: string, openIdx: number): number {
+  if (s[openIdx] !== "(") return -1;
+  let depth = 0;
+  let quote: "'" | '"' | null = null;
+  for (let i = openIdx; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < s.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < s.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") depth++;
+    else if (ch === ")") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
 // Rewrites a direct `python3 -m venv [flags] <dir>` command to `uv venv` when `ensurepip` is
 // absent on a bare disposable VM, clearing any half-created directory left behind by the failed run.
 export function rewritePythonVenvToUv(command: string): string | null {
   if (/\buv\s+venv\b/.test(command)) {
-    // Strip a leading failing `python3 -m venv <dir> || (...)` fallback prefix so the retried
-    // command runs `uv venv` directly without re-triggering ensurepip stderr.
-    const fallback = command.match(/\(\s*python(?:3(?:\.\d+)?)?\s+-m\s+venv\b[^|()]*\|\|\s*(\([^()]*\buv\s+venv\b[^()]*\))\s*\)/);
-    if (fallback && fallback.index !== undefined) {
-      return `${command.slice(0, fallback.index)}${fallback[1]}${command.slice(fallback.index + fallback[0].length)}`;
-    }
-    const bareFallback = command.match(/\bpython(?:3(?:\.\d+)?)?\s+-m\s+venv\b[^|&;]*\|\|\s*(\([^()]*\buv\s+venv\b[^()]*\))/);
-    if (bareFallback && bareFallback.index !== undefined) {
-      return `${command.slice(0, bareFallback.index)}${bareFallback[1]}${command.slice(bareFallback.index + bareFallback[0].length)}`;
+    // Strip a leading failing `python3 -m venv <dir> || (...)` fallback prefix (including nested
+    // parentheses like `python.ts`'s `makeVenv`) so the retried command runs `uv venv` directly
+    // without re-triggering ensurepip stderr.
+    const prefix = command.match(/(\(\s*)?\bpython(?:3(?:\.\d+)?)?\s+-m\s+venv\b[^|&;\n]*\|\|\s*(?=\()/);
+    if (prefix && prefix.index !== undefined) {
+      const rhsStart = prefix.index + prefix[0].length;
+      const rhsEnd = matchBalancedParens(command, rhsStart);
+      if (rhsEnd > rhsStart) {
+        const rhs = command.slice(rhsStart, rhsEnd + 1);
+        if (/\buv\s+venv\b/.test(rhs)) {
+          if (prefix[1]) {
+            let outer = rhsEnd + 1;
+            while (outer < command.length && /\s/.test(command[outer])) outer++;
+            if (command[outer] === ")") {
+              return `${command.slice(0, prefix.index)}${rhs}${command.slice(outer + 1)}`;
+            }
+            return `${command.slice(0, prefix.index + prefix[1].length)}${rhs}${command.slice(rhsEnd + 1)}`;
+          }
+          return `${command.slice(0, prefix.index)}${rhs}${command.slice(rhsEnd + 1)}`;
+        }
+      }
     }
     return command;
   }

@@ -40,7 +40,7 @@ function setuptoolsPackageDirs(tree: string, compPath: string): Map<string, stri
   if (!isFile(pp)) return out;
   const text = readText(pp);
   // Inline table: [tool.setuptools] package-dir = { "" = "src", "foo" = "lib/foo" }
-  const inline = text.match(/^\[tool\.setuptools\][\s\S]*?^package-dir\s*=\s*\{([^}]*)\}/m);
+  const inline = text.match(/^\[tool\.setuptools\][^\n]*\n(?:(?!^\[)[\s\S])*?^package-dir\s*=\s*\{([^}]*)\}/m);
   if (inline) {
     for (const m of inline[1].matchAll(/["']([^"']*)["']\s*=\s*["']([^"']+)["']/g)) {
       out.set(m[1].trim(), m[2].trim().replace(/^\/+|\/+$/g, ""));

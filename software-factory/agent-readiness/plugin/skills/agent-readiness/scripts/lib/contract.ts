@@ -380,7 +380,7 @@ export function makeTargets(text: string | null): string[] {
   const out: string[] = [];
   for (const rawLine of text.split("\n")) {
     const clean = rawLine.replace(/#.*$/, "");
-    const m = clean.match(/^([\w.%/-]+(?:\s+[\w.%/-]+)*)\s*:{1,2}(?!=)/);
+    const m = clean.match(/^([\w.%/-]+(?:\s+[\w.%/-]+)*)\s*:{1,2}(?![:=])/);
     if (!m) continue;
     for (const t of m[1].split(/\s+/)) if (t) out.push(t);
   }
