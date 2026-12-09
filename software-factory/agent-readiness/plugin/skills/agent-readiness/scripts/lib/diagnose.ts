@@ -293,16 +293,25 @@ function extractGoFailingPart(lines: string[]): string | null {
   if (!lines.some((l) => /^--- FAIL: |^FAIL\t/.test(l))) return null;
   const out: string[] = [];
   let current: string[] = [];
+  let pkgBuf: string[] = [];
+  let buildBuf: string[] = [];
   let inRun = false;
   let inFailBody = false;
+  let inBuildErr = false;
   let sawPanic = false;
+  let pkgSawTestFail = false;
   for (const line of lines) {
     if (/^=== (?:RUN|CONT)\s/.test(line)) {
       if (sawPanic && current.length) out.push(...current);
       current = [line];
       inRun = true;
       inFailBody = false;
+      inBuildErr = false;
       sawPanic = false;
+      continue;
+    }
+    if (/^=== PAUSE\s/.test(line)) {
+      inBuildErr = false;
       continue;
     }
     if (/^\s*--- (?:PASS|SKIP): /.test(line)) {
@@ -310,6 +319,7 @@ function extractGoFailingPart(lines: string[]): string | null {
         current = [];
         inRun = false;
         inFailBody = false;
+        inBuildErr = false;
         sawPanic = false;
       } else if (inRun) {
         current.push(line);
@@ -317,6 +327,7 @@ function extractGoFailingPart(lines: string[]): string | null {
       continue;
     }
     if (/^\s*--- FAIL: /.test(line)) {
+      inBuildErr = false;
       if (inRun) {
         current.push(line);
         if (/^--- FAIL: /.test(line)) {
@@ -325,39 +336,68 @@ function extractGoFailingPart(lines: string[]): string | null {
           inRun = false;
           inFailBody = true;
           sawPanic = false;
+          pkgSawTestFail = true;
         }
       } else {
         out.push(line);
         inFailBody = true;
+        pkgSawTestFail = true;
       }
       continue;
     }
     if (/^FAIL\t/.test(line) || /^FAIL\s*$/.test(line)) {
+      if (buildBuf.length) {
+        out.push(...buildBuf);
+        buildBuf = [];
+      }
       if (current.length) {
         out.push(...current);
         current = [];
       }
+      if (!pkgSawTestFail && pkgBuf.length) {
+        out.push(...pkgBuf);
+      }
+      pkgBuf = [];
       inRun = false;
       inFailBody = false;
+      inBuildErr = false;
       sawPanic = false;
+      if (/^FAIL\t/.test(line)) pkgSawTestFail = false;
       out.push(line);
       continue;
     }
     if (/^ok\t|^PASS\s*$|\?\s+\S+\s+\[no test files\]/.test(line)) {
       current = [];
+      pkgBuf = [];
+      buildBuf = [];
       inRun = false;
       inFailBody = false;
+      inBuildErr = false;
       sawPanic = false;
+      pkgSawTestFail = false;
       continue;
     }
     if (/^panic: /.test(line)) sawPanic = true;
-    if (inRun) current.push(line);
-    else if (inFailBody && /^\s+/.test(line)) out.push(line);
-    else {
+    if (inRun) {
+      current.push(line);
+    } else if (inFailBody && /^\s+/.test(line)) {
+      out.push(line);
+    } else {
       inFailBody = false;
-      if (sawPanic || /^#\s+\S+/.test(line)) out.push(line);
+      if (/^#\s+\S+/.test(line)) {
+        inBuildErr = true;
+        buildBuf.push(line);
+      } else if (inBuildErr) {
+        if (line.trim() === "") inBuildErr = false;
+        else buildBuf.push(line);
+      } else if (sawPanic) {
+        out.push(line);
+      } else if (line.trim() !== "") {
+        pkgBuf.push(line);
+      }
     }
   }
+  if (buildBuf.length) out.push(...buildBuf);
   if (sawPanic && current.length) out.push(...current);
   const kept = out.filter((l) => !PASSED_LINE.test(l));
   return kept.length ? kept.join("\n") : null;

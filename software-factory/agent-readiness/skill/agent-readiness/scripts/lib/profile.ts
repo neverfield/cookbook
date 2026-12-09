@@ -765,11 +765,15 @@ function toolchain(tree: string, files: string[], pm: PackageManager | null, com
   const found: string[] = [];
   let missing: string[] = [];
   const activeComponents = components.some((c) => c.assessed) ? components.filter((c) => c.assessed) : components;
-  const isNode = exists(join(tree, "package.json")) && (activeComponents.length === 0 || activeComponents.some((c) => c.path === "." && (c.language === "ts" || c.language === "js")));
+  const nodeLang = (c: Component) => c.language === "ts" || c.language === "js";
+  const hasRootNodeWorkspace = Boolean(readPackageJson(tree)?.workspaces) || exists(join(tree, "pnpm-workspace.yaml"));
+  const isNode =
+    exists(join(tree, "package.json")) &&
+    (activeComponents.length === 0 ||
+      activeComponents.some((c) => nodeLang(c) && (c.path === "." || !c.packageManager || hasRootNodeWorkspace)));
   // Python's pin matters when an assessed Python component is built and tested, not because a .py file
   // sits in testdata/, an example, a helper script, or an unassessed excluded component.
   const isPy = activeComponents.length ? activeComponents.some((c) => c.language === "py") : files.some((f) => f.endsWith(".py") && !isNonProductPath(f) && !isTestFile(f));
-  const nodeLang = (c: Component) => c.language === "ts" || c.language === "js";
   if (isNode) nodePins(tree, ".", pm, "", found, missing);
   for (const c of activeComponents.filter((x) => x.path !== "." && nodeLang(x))) {
     if (c.packageManager || !isNode) nodePins(tree, c.path, c.packageManager ?? null, ` for ${c.id}`, found, missing);
@@ -840,9 +844,10 @@ export function instructionFiles(files: string[]): string[] {
     .map((x) => x.f);
 }
 
-// All ecosystem lockfiles (Go, Rust, Ruby, PHP, JVM, .NET, Bun, etc.) beyond the rubric's
-// JS/Python list, so frozen installs and `.cursor/environment.json` overrides recognize them.
-const LATER_LOCKFILES = [...new Set(LANGUAGES.flatMap((l) => [...(l.detect.lockfiles ?? []), ...l.ecosystems.flatMap((e) => e.lockfiles)]))];
+// Genuine ecosystem lockfiles (Go, Rust, Ruby, PHP, JVM, .NET, Bun, etc.) beyond the rubric's
+// JS/Python list, excluding manifest/CPM files (`go.mod`, `Directory.Packages.props`), so frozen
+// installs and `.cursor/environment.json` overrides recognize real lockfiles without passing manifest-only repos.
+const LATER_LOCKFILES = [...new Set(LANGUAGES.flatMap((l) => l.detect.lockfiles ?? []).filter((f) => f !== "Directory.Packages.props"))];
 
 const RUNNER_DEPS = /^(vitest|jest|mocha|jasmine|ava|tap|uvu|karma|@playwright\/test|cypress|pytest|nose2?|tox|nox|rspec|minitest|phpunit\/phpunit|pestphp\/pest)$/;
 

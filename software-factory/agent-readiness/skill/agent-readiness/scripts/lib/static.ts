@@ -1159,7 +1159,7 @@ function categorize(cmd: string, tree?: string, dir?: string): InstructionItem["
 }
 
 // A path the build writes, so a fresh checkout doesn't have it: "baselines are written below `out/`".
-const GENERATED = /\b(?:(?:is|are|gets?|get|will\s+be)\s+)?(?:written|generated|emitted|produced)\s+(?:below|under|to|into|in)\b/i;
+const GENERATED = /\b(?:(?:is|are|gets?|get|will\s+be)\s+written\s+(?:below|under|to|into)|(?:(?:is|are|gets?|get|will\s+be)\s+)?(?:generated|emitted|produced)\s+(?:below|under|to|into|in))\b/i;
 // A path that lives only on a contributor's machine: "configs generated locally and not committed".
 const NOT_COMMITTED = /\b(not (committed|checked in|tracked)|generated locally|git-?ignored)\b/i;
 // Folders a tool writes as it runs: caches, virtualenvs, build and output folders, such as

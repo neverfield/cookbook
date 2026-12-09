@@ -6,7 +6,7 @@ import type { Rubric } from "./rubric.ts";
 import { provingPlace } from "./rubric.ts";
 import { agentFacing } from "./profile.ts";
 import { SECRET_PATTERN_COUNT } from "./secrets.ts";
-import type { Audit, AuditServiceCheckRecord, CondId, CondState, Evidence, Ground, Profile } from "./types.ts";
+import type { Audit, AuditServiceCheckRecord, CondId, CondState, Evidence, Ground, Language, Profile } from "./types.ts";
 import { UNDETERMINED, belowProof, blockedBy, countVerdicts, judge, judgeServiceCheck, verdictOf } from "./verdict.ts";
 
 export { UNDETERMINED, blockedBy, hostToolMissing } from "./verdict.ts";
@@ -65,10 +65,12 @@ function latest(evs: Evidence[]): Evidence | undefined {
 
 const replayed = (e: Evidence) => e.where === "container" || e.where === "fresh_copy" || e.where === "disposable_vm";
 
+export type CommandLanguage = Exclude<Language, "ts" | "js" | "java" | "kotlin" | "other"> | "js_ts" | "jvm";
+
 // Language family implied by a repo-wide (`component: "*"`) command, or null when language-neutral
 // (such as `make`, `just`, or a custom shell script). Prevents a language-specific root command
 // (e.g. `ruff`, `mypy`, `golangci-lint`, `cargo clippy`) from blocking an unrelated language component.
-export function commandLanguage(command: string): string | null {
+export function commandLanguage(command: string): CommandLanguage | null {
   const s = command
     .trim()
     .replace(/^export\s+[^;]+;\s*/i, "")
@@ -76,12 +78,12 @@ export function commandLanguage(command: string): string | null {
     .trim();
   if (/^(?:(?:\.\.\/)*(?:\.venv|\.readiness-venv)\/bin\/)?(?:python(?:3(?:\.\d+)?)?|pytest|ruff|mypy|pyright|basedpyright|flake8|pylint|black|isort|tox|nox|uv|poetry|pdm|pipenv|hatch)\b/.test(s)) return "py";
   if (/^(?:go\s+|golangci-lint|staticcheck|govulncheck)\b/.test(s)) return "go";
-  if (/^cargo\b/.test(s)) return "rs";
+  if (/^cargo\b/.test(s)) return "rust";
   if (/^(?:(?:npx|pnpx|bunx|corepack)\s+)?(?:eslint|biome|oxlint|tsc|vitest|jest|mocha|npm|pnpm|yarn|bun|node)\b/.test(s)) return "js_ts";
-  if (/^(?:bundle|rubocop|rspec|rake)\b/.test(s)) return "rb";
+  if (/^(?:bundle|rubocop|rspec|rake)\b/.test(s)) return "ruby";
   if (/^(?:composer|phpunit|phpstan|psalm)\b/.test(s)) return "php";
   if (/^(?:\.\/)?(?:mvn|mvnw|gradle|gradlew)\b/.test(s)) return "jvm";
-  if (/^dotnet\b/.test(s)) return "dotnet";
+  if (/^dotnet\b/.test(s)) return "csharp";
   return null;
 }
 
@@ -90,6 +92,7 @@ function repoCommandAppliesToLanguage(command: string, compLang: string | undefi
   const cmdLang = commandLanguage(command);
   if (!cmdLang) return true;
   if (cmdLang === "js_ts") return compLang === "js" || compLang === "ts";
+  if (cmdLang === "jvm") return compLang === "java" || compLang === "kotlin";
   return cmdLang === compLang;
 }
 

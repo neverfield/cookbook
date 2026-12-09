@@ -701,7 +701,10 @@ interface CiInstallHints {
 
 const DOCS_REQ = /(^|\/)docs?\//i;
 const AUXILIARY_REQ = /(?:min[-_]?constraints?|oldest|lowest|docs?\/)/i;
-const NON_TEST_JOB = /(^|[-_.])(lint|linter|format|fmt|style|docs?|documentation|publish|release|deploy|typecheck|typing|mypy|ruff|flake8|black|pre-commit|codeql|security|label|stale|build-docs|min[-_]?deps?|oldest|lowest|compat|perf|performance|meta[-_]?skill|skill[-_]?discovery|constraints|check[-_]?links?|link[-_]?check)([-_.]|$)/i;
+const NON_TEST_JOB_EXACT = /^(?:lint|linter|format|fmt|style|docs?|documentation|publish|release|deploy|typecheck|typing|mypy|ruff|flake8|black|pre-commit|codeql|security|label|stale|build-docs|compat|constraints|check[-_]?links?|link[-_]?check)$/i;
+const NON_TEST_JOB_SEGMENT = /(^|[-_.])(min[-_]?deps?|oldest|lowest|perf|performance|bench|benchmarks?|build[-_]?docs|check[-_]?links?|link[-_]?check)([-_.]|$)/i;
+const isNonTestJob = (job: string): boolean => NON_TEST_JOB_EXACT.test(job) || NON_TEST_JOB_SEGMENT.test(job);
+const isSingleFilePytest = (cmd: string): boolean => /\bpytest\b[^\n]*\.py(?:\s|$)/.test(cmd);
 const SKIP_CI_PKGS = new Set(["pip", "uv", "poetry", "pipx", "twine", "build", "flit", "hatch", "pdm", "pipenv", "pre-commit", "ruff", "black", "isort", "flake8", "mypy", "pyright", "pylint", "bandit", "sphinx", "mkdocs", "wheel", "setuptools"]);
 const GHA_CONTEXT_PREFIX = /^(?:env|matrix|github|inputs|steps|needs|runner|secrets|vars|strategy|job)\./i;
 const PIP_VALUE_FLAGS = new Set([
@@ -781,10 +784,10 @@ function parseGroupSpec(raw: string): { filePath: string; group: string } | null
 }
 
 function parsePipInstallWords(words: string[], startIdx: number, dir: string, reqSeen: Set<string>, hints: CiInstallHints): void {
-  // Skip auxiliary constraint/downgrade installs (e.g. `py-min-deps` `--force-reinstall -r min-constraints.txt`)
+  // Skip auxiliary constraint/downgrade installs (e.g. `-r min-constraints.txt`, `oldest-requirements.txt`)
   // so they never append unpinned packages onto a frozen `uv sync --frozen` install.
   const slice = words.slice(startIdx);
-  if (slice.some((w) => w === "--force-reinstall" || AUXILIARY_REQ.test(w))) return;
+  if (slice.some((w) => AUXILIARY_REQ.test(w))) return;
   const addReqFile = (raw: string) => {
     const f = raw.replace(/^\.\//, "");
     if (!f.includes("$") && !f.includes("{") && !DOCS_REQ.test(f) && !AUXILIARY_REQ.test(f) && exists(join(dir, f)) && !reqSeen.has(f)) {
@@ -1000,23 +1003,33 @@ function ciPythonInstall(ci: CiCommand[] | undefined, tree: string, paths: strin
     const allSteps = ciForPath(ci, tree, path).filter((c) => workflowRank(c.file) < 3);
     const primaryEventSteps = allSteps.filter((c) => !c.scheduleOrDispatchOnly);
     const steps = primaryEventSteps.length > 0 ? primaryEventSteps : allSteps;
-    const testJobRanks = new Map<string, number>();
+    const testJobRanks = new Map<string, { rank: number; singleFile: boolean }>();
     for (const c of steps) {
-      if (!c.job || stepRank(c) >= 2 || NON_TEST_JOB.test(c.job)) continue;
-      if (matchCiPython(c, "python3") !== null || matchCiPythonScript(c, tree, path) !== null || ciMakeTest([c], tree, path, PY_MAKE_RUNNER) !== null) {
+      if (!c.job || stepRank(c) >= 2 || isNonTestJob(c.job)) continue;
+      const direct = matchCiPython(c, "python3");
+      const script = direct === null ? matchCiPythonScript(c, tree, path) : null;
+      const makeHit = direct === null && script === null ? ciMakeTest([c], tree, path, PY_MAKE_RUNNER) : null;
+      const matched = direct ?? script ?? makeHit;
+      if (matched !== null) {
         const key = `${c.file}\u0000${c.job}`;
         const rank = workflowRank(c.file);
-        if (!testJobRanks.has(key) || rank < testJobRanks.get(key)!) testJobRanks.set(key, rank);
+        const singleFile = direct !== null && isSingleFilePytest(direct);
+        const prev = testJobRanks.get(key);
+        if (!prev || rank < prev.rank || (rank === prev.rank && prev.singleFile && !singleFile)) {
+          testJobRanks.set(key, { rank, singleFile });
+        }
       }
     }
-    const bestTestRank = testJobRanks.size > 0 ? Math.min(...testJobRanks.values()) : Infinity;
-    const testJobs = new Set([...testJobRanks.entries()].filter(([, r]) => r === bestTestRank).map(([k]) => k));
+    const bestTestRank = testJobRanks.size > 0 ? Math.min(...[...testJobRanks.values()].map((v) => v.rank)) : Infinity;
+    const bestEntries = [...testJobRanks.entries()].filter(([, v]) => v.rank === bestTestRank);
+    const hasFullSuite = bestEntries.some(([, v]) => !v.singleFile);
+    const testJobs = new Set(bestEntries.filter(([, v]) => !hasFullSuite || !v.singleFile).map(([k]) => k));
     for (const c of steps) {
       // A step behind its own `if:` usually installs for some matrix cells or events only (such as
       // the lowest supported version of a dependency); keep Linux OS gates (`runner.os == 'Linux'`,
       // `matrix.os` ubuntu) since the audit runs on Linux, and skip matrix/event/non-Linux gates.
       if (c.conditional && !isLinuxOsGate(c.ifExpr)) continue;
-      if (c.job && NON_TEST_JOB.test(c.job)) continue;
+      if (c.job && isNonTestJob(c.job)) continue;
       if (testJobs.size > 0 && c.job) {
         if (!testJobs.has(`${c.file}\u0000${c.job}`)) continue;
       }
@@ -1816,8 +1829,6 @@ function matchCiPythonScript(c: CiCommand, tree: string, path: string): string |
   if (!exists(file) || !PY_MAKE_RUNNER.test(readText(file))) return null;
   return prefix ? `${prefix} ${unwrapped}` : unwrapped;
 }
-
-const isSingleFilePytest = (cmd: string) => /\bpytest\b[^\n]*\.py(?:\s|$)/.test(cmd);
 
 const rankPythonHit = (a: { c: CiCommand; index: number; cmd: string }, b: { c: CiCommand; index: number; cmd: string }) =>
   workflowRank(a.c.file) - workflowRank(b.c.file) ||

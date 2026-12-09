@@ -143,10 +143,12 @@ export function scopedCommand(command: string, cwd: string, tests: string[], roo
   const rel = tests.map((t) => (base === "." ? t : t.startsWith(base + "/") ? t.slice(base.length + 1) : null));
   if (rel.some((r) => r === null || !/^[\w./@+-]+$/.test(r))) return null;
 
-  // Package-manager script backed directly by vitest (`yarn run test`, `pnpm test`, `npm test`, etc.).
-  const pmMatch = body.match(/^(npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)$/);
+  // Package-manager script backed directly by vitest (`yarn run test`, `corepack pnpm test`, `npm test`, `bun run test`, etc.).
+  // `bun test` without `run` invokes Bun's built-in test runner rather than package.json's "test" script.
+  const pmMatch = body.match(/^(?:corepack\s+)?(npm|pnpm|yarn|bun)\s+(run\s+)?([\w:.-]+)$/);
   if (pmMatch) {
-    const [, pm, script] = pmMatch;
+    const [, pm, hasRun, script] = pmMatch;
+    if (pm === "bun" && !hasRun) return null;
     if (isVitestPackageScript(root, cwd, script)) {
       return pm === "npm" ? `${prefix}${body} -- ${rel.join(" ")}` : `${prefix}${body} ${rel.join(" ")}`;
     }

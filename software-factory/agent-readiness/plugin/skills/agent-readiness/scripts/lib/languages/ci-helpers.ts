@@ -15,7 +15,7 @@ export function workflowRank(file: string): number {
   return 1;
 }
 
-const NON_TEST_JOB_NAME = /(^|[-_.])(release|publish|deploy|bench|benchmarks?|perf|performance|docs?|nightly|codeql|fuzz|docker|examples?|demos?|samples?|min[-_]?deps?|oldest|lowest|meta[-_]?skill|skill[-_]?discovery)([-_.]|$)/i;
+const NON_TEST_JOB_NAME = /(^|[-_.])(release|publish|deploy|bench|benchmarks?|perf|performance|docs?|nightly|codeql|fuzz|docker|examples?|demos?|samples?|min[-_]?deps?|oldest|lowest)([-_.]|$)/i;
 
 // Within one workflow, how far a command is from the repo's own test step: 0 for an unconditional
 // run step, more for one in a benchmark, docs, release or examples job, a schedule/dispatch-only

@@ -1453,11 +1453,67 @@ function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: 
 
 export const NO_MUTANTS = "planted faults skipped by --no-mutants";
 
+// Runner-wrapper options (e.g. `uv run --with pytest pytest tests/`) that consume the following word.
+const WRAPPER_VALUE_FLAGS = new Set([
+  "--with", "--with-editable", "--with-requirements", "--python", "-p", "--group", "--only-group", "--no-group",
+  "--extra", "--directory", "-C", "--project", "--env-file", "--index", "--default-index", "--extra-index-url",
+  "--find-links", "-f", "--script", "-m", "--module", "--env", "-e",
+]);
+
 // Stop pytest at the first failing test during mutant runs so catching a fault in a large suite
 // doesn't waste minutes running the remaining thousands of tests.
 export function failFastMutantCommand(cmd: string): string {
   if (/(?:^|\s)(?:-x|--exitfirst|--maxfail(?:=|\s|$))/.test(cmd)) return cmd;
-  return cmd.replace(/((?:^|[\s/])(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?pytest)(?=\s|$)/, "$1 -x");
+  // Scan shell segments separated by `&&`, `||`, or `;` so `-x` is injected only after an actual
+  // pytest command invocation (never after `--with pytest` or `cd pytest`).
+  const sepRe = /&&|\|\||;/g;
+  const bounds: { start: number; end: number }[] = [];
+  let last = 0;
+  for (const m of cmd.matchAll(sepRe)) {
+    bounds.push({ start: last, end: m.index! });
+    last = m.index! + m[0].length;
+  }
+  bounds.push({ start: last, end: cmd.length });
+
+  for (const { start, end } of bounds) {
+    const seg = cmd.slice(start, end);
+    const tokens = [...seg.matchAll(/\S+/g)].map((m) => ({ word: m[0], end: start + m.index! + m[0].length }));
+    let i = 0;
+    // Skip leading env assignments (`FOO=bar`), `env`, `exec`, and `timeout <n>`.
+    while (i < tokens.length) {
+      const w = tokens[i].word;
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || w === "env" || w === "exec") {
+        i++;
+      } else if (w === "timeout" && i + 1 < tokens.length) {
+        i += 2;
+      } else {
+        break;
+      }
+    }
+    if (i >= tokens.length) continue;
+    // Unwrap runner prefixes such as `uv run [flags]`, `poetry run`, `pdm run`, `pipenv run`, `hatch run`.
+    const head = tokens[i].word.replace(/^.*\//, "");
+    if ((head === "uv" || head === "poetry" || head === "pdm" || head === "pipenv" || head === "hatch") && tokens[i + 1]?.word === "run") {
+      i += 2;
+      while (i < tokens.length && tokens[i].word.startsWith("-")) {
+        const flag = tokens[i].word;
+        i++;
+        if (flag === "--") break;
+        if (!flag.includes("=") && WRAPPER_VALUE_FLAGS.has(flag) && i < tokens.length) i++;
+      }
+    }
+    if (i >= tokens.length) continue;
+    const bin = tokens[i].word;
+    if (/(?:^|\/)pytest$/.test(bin)) {
+      const pos = tokens[i].end;
+      return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+    }
+    if (/(?:^|\/)python(?:3(?:\.\d+)?)?$/.test(bin) && tokens[i + 1]?.word === "-m" && tokens[i + 2]?.word === "pytest") {
+      const pos = tokens[i + 2].end;
+      return `${cmd.slice(0, pos)} -x${cmd.slice(pos)}`;
+    }
+  }
+  return cmd;
 }
 
 // How to tell whether a planted fault compiles, on its own, by the component's language file.

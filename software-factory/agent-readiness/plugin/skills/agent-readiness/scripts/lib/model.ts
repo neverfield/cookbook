@@ -1230,7 +1230,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         const blockedCaps = capReasons(input).filter((c) => c.state === "blocked");
         const budgetOnly = blockedCaps.length > 0 && blockedCaps.every((c) => /time budget|budget/i.test(c.reason));
         const base = budgetOnly
-          ? `Decision needed: whether to rerun this audit with a larger time budget (for example \`--budget-component 30\`) so Level ${L + 1} can finish.`
+          ? `Decision needed: whether to rerun this audit with a larger time budget (for example --budget-component 30) so Level ${L + 1} can finish.`
           : `Decision needed: where to rerun this audit so it can prove Level ${L + 1}, for example a CI job.`;
         return `${base}${top.some((t) => t.status === "start_now") ? ` Meanwhile, ${lower(gapText(top.find((t) => t.status === "start_now")!))} can start now.` : ""}`;
       })()
