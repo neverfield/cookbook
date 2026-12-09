@@ -286,7 +286,7 @@ describe("part 1 rules", () => {
     assert.equal(ex.nextLine, "Next: Level 1, bootable, once a component can be assessed. No condition has been checked yet.");
     assert.deepEqual(ex.numbers.map((n) => n.value), ["none assessed", "not measured", "100%"]);
     assert.doesNotMatch(JSON.stringify(ex), /Met:|0 of 0/);
-    assert.match(ex.ask, /^Decision needed: which component this audit should cover, since it can't assess services\./);
+    assert.match(ex.ask, /^Decision needed: whether to track services with static checks only until its toolchain is supported/);
     assert.doesNotMatch(scaleLine(r), /\[/);
     const md = renderMarkdown(r, rubric);
     assert.match(md, /No actions can be planned yet: no component could be assessed/);

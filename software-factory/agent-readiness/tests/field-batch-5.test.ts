@@ -574,12 +574,12 @@ describe("Wave 5 P1-11: Archetype, service-checks, static, test-paths, secrets, 
   });
 
   test("checkOfflineStubs handles missing test command cleanly, and evaluateSandboxSkips tolerates tiny skips when no deps exist", () => {
-    const dir = repo({ "main.go": "package main\n" });
+    const dir = repo({ "main.go": "package main\n", "tests/stubs/stripe.json": "{}\n" });
     const stubs = checkOfflineStubs({
-      classification: { component: "svc", archetype: "service", source: "structural", exempt: null, requiresServiceGates: true, settleBy: null, signals: [], backingStores: [], externalApis: [], path: "." },
+      classification: { component: "svc", archetype: "service", source: "structural", exempt: null, requiresServiceGates: true, settleBy: null, signals: [], backingStores: [], externalApis: ["stripe"], path: "." },
       policy: { archetype: "service", inheritRoot: false, backingStores: [], commands: [], sandboxSkipTags: [], maxSkippedOffline: 5 },
       tree: dir,
-      files: ["main.go"],
+      files: ["main.go", "tests/stubs/stripe.json"],
       networkOff: true,
       offlineTestOutput: "",
       offlineTestPassed: false,
