@@ -470,6 +470,41 @@
       "date": "2026-12-09",
       "by": "field:batch-3",
       "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-3.test.ts"
+    },
+    {
+      "repo": "kcosr/assistant",
+      "commit": "a34199311e5c9b1b6a2c0c33ae3b73bdb974dfc3",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "uber-go/zap",
+      "commit": "4892335e05f14bce8a98a69a577fcf3844a42623",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "fastapi/typer",
+      "commit": "ffcf321fe35a9bd9ecf73439bbda607718cd945c",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "aio-libs/aiohttp",
+      "commit": "719cbefb370bcee89449d55680969edf23a10931",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "apache/superset",
+      "commit": "402b929ba4b6d6cb07cbc1f8e640f14d4fd446e9",
+      "date": "2026-12-09",
+      "by": "field:batch-4",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
     }
   ]
 }
