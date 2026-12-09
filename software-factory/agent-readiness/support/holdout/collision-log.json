@@ -533,6 +533,41 @@
       "date": "2026-12-09",
       "by": "field:batch-5",
       "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "realzachi/whisperswift",
+      "commit": "5113246a99a2848bba25a4b00069cd073c5ce932",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "kcosr/build-service",
+      "commit": "25c47b39f97044fc170439769a5ad71f60a59c70",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "mellow-artificial-intelligence/open-xtract",
+      "commit": "f66e61e1eef5b8f9edd66f6791379df2da7ecd35",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "sudz/sam-lms",
+      "commit": "8312a1453236077cdd212242e3b891a01e098c1d",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "montrellcruse/quorum-sql",
+      "commit": "71a2b2c0efe59e246849f295d7743a705de63df0",
+      "date": "2026-12-09",
+      "by": "field:batch-6",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
     }
   ]
 }
