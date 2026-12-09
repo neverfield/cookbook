@@ -117,6 +117,9 @@ export interface Executor {
   checkMetadataEgress?(): Promise<MetadataEgressCheck>;
   // Updates environment variables for subsequent commands in this executor (e.g. disposable-VM bootstrap).
   setEnv?(vars: Record<string, string>): void;
+  // Registers conditional env overrides evaluated per command (cwd, command) so overrides like
+  // RUSTUP_TOOLCHAIN=stable never leak into sibling crates that declare a rust-toolchain.toml pin.
+  setScopedEnv?(vars: Record<string, string>, appliesTo: (cwd: string, command: string) => boolean): void;
   // Prepends a directory to PATH for subsequent commands in this executor (idempotent).
   prependPath?(dir: string): void;
 }
@@ -209,6 +212,7 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
   // ends with the replay, or when it is stopped, instead of outliving the audit.
   const groups = new Set<number>();
   const dropGroups = onTeardown(() => endGroups(groups));
+  const scopedEnvs: { vars: Record<string, string>; appliesTo: (cwd: string, command: string) => boolean }[] = [];
   return {
     where,
     strength: "executed",
@@ -216,7 +220,15 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
     imageSource: null,
     root,
     allowSudo,
-    exec: (command, cwd, timeoutSec, opts) => (!allowSudo && SUDO.test(command) ? Promise.resolve({ exitCode: null, timedOut: false, durationMs: 0, output: `readiness: ${SUDO_REFUSED}` }) : runCommand(command, join(root, cwd), { ...(opts?.registry ? setupEnv : env), ...opts?.env }, timeoutSec, groups)),
+    exec: (command, cwd, timeoutSec, opts) => {
+      if (!allowSudo && SUDO.test(command)) return Promise.resolve({ exitCode: null, timedOut: false, durationMs: 0, output: `readiness: ${SUDO_REFUSED}` });
+      let runEnv: Record<string, string> = opts?.registry ? setupEnv : env;
+      for (const s of scopedEnvs) {
+        if (s.appliesTo(cwd, command)) runEnv = { ...runEnv, ...s.vars };
+      }
+      if (opts?.env) runEnv = { ...runEnv, ...opts.env };
+      return runCommand(command, join(root, cwd), runEnv, timeoutSec, groups);
+    },
     offline: () => false,
     networkOff: null,
     close: () => {
@@ -232,6 +244,9 @@ export function hostExecutor(root: string, registryEnv: string[], inheritEnv: bo
     setEnv: (vars) => {
       Object.assign(setupEnv, vars);
       Object.assign(env, vars);
+    },
+    setScopedEnv: (vars, appliesTo) => {
+      scopedEnvs.push({ vars, appliesTo });
     },
     prependPath: (dir) => {
       for (const target of [setupEnv, env]) {
@@ -326,6 +341,7 @@ export function vmExecutor(root: string, registryEnv: string[], inheritEnv: bool
       reconnectedOnline = true;
     }
     cut = false;
+    ex.networkOff = false;
     return true;
   };
   ex.close = () => {
@@ -822,11 +838,18 @@ export async function runContract(
       const recovered = await opts.vmBootstrap.recoverCommandFailure(ex, cmd, out, opts.tree ?? ex.root, contract);
       if (recovered) {
         const retryLimit = capped(opts.budget, cmd.component, effectiveTimeoutSec);
-        const retryOut = await ex.exec(recovered.retryCommand, cmd.cwd, retryLimit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmdEnv ? { env: cmdEnv } : {}) });
+        const retryEnv = recovered.retryEnv || cmdEnv ? { ...cmdEnv, ...recovered.retryEnv } : undefined;
+        const retryOut = await ex.exec(recovered.retryCommand, cmd.cwd, retryLimit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(retryEnv ? { env: retryEnv } : {}) });
         charge(opts.budget, cmd.component, retryOut.durationMs);
         if (retryOut.timedOut && retryLimit.byBudget) return cutOff();
-        out = retryOut;
-        if (out.exitCode === 0 && !out.timedOut) bootstrapNote = recovered.note;
+        if (retryOut.exitCode === 0 && !retryOut.timedOut) {
+          out = retryOut;
+          bootstrapNote = recovered.note;
+        } else if (recovered.preserveOriginalOnFailure) {
+          bootstrapNote = `${recovered.note} (retry failed; kept original diagnosis)`;
+        } else {
+          out = retryOut;
+        }
       }
     }
     // If a Python installer rejects PEP 735 `--group` / `--only-group` / `--all-groups` (e.g.
@@ -3869,12 +3892,20 @@ async function replayIn(
     }
   }
   const preBuildLintCanary = new Map<string, { logs: string[]; entries: Omit<Evidence, "id" | "at">[] }>();
-  if (!opts.resume) delete audit.environment.bootstrappedTools;
+  if (!opts.resume && !isSubset) delete audit.environment.bootstrappedTools;
   const vmBootstrap = new DisposableVmBootstrapper({
     tier: audit.tier,
     log: opts.log,
     onRecord: (entry) => {
-      (audit.environment.bootstrappedTools ??= []).push(entry);
+      const list = (audit.environment.bootstrappedTools ??= []);
+      const existing = list.find((e) => e.tool === entry.tool && e.method === entry.method);
+      if (existing) {
+        if (entry.components?.length) {
+          existing.components = [...new Set([...(existing.components ?? []), ...entry.components])];
+        }
+        return;
+      }
+      list.push(entry);
     },
   });
   try {

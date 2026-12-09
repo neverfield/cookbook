@@ -1,9 +1,10 @@
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { toolchainFile } from "./languages/rust.ts";
 import { VM_DETECT_ENV } from "./proofenv.ts";
 import type { Executor } from "./replay.ts";
 import type { RunOutcome } from "./run.ts";
+import { tempDir } from "./teardown.ts";
+import type { TempDir } from "./teardown.ts";
 import type { BootstrappedTool, ContractCommand, Profile } from "./types.ts";
 import { ensureDir, exists, shellQuote } from "./util.ts";
 
@@ -11,7 +12,8 @@ export const AUTO_BOOTSTRAP_ENV = "SA_READINESS_AUTO_BOOTSTRAP";
 
 const UV_INSTALL_URL = "https://astral.sh/uv/install.sh";
 const UV_COMMAND_RE = /(?:^|[\s;&|(])(?:env\s+(?:\S+=\S+\s+)*)?uv\s+(?:sync|run|pip|lock|export|tool|python)\b/;
-const MISSING_UV_RE = /(?:^|\n)(?:[^\n:]*: line \d+: |[^\n:]*: \d+: |(?:ba)?sh: )?uv: (?:command )?not found\b|\buv\b[^\n]{0,30}\b(?:was |is )?not (?:found|installed|available)\b/i;
+const MISSING_UV_RE =
+  /(?:^|\n)(?:[^\n:]*: line \d+: |[^\n:]*: \d+: |(?:ba)?sh: )?uv: (?:command )?not found\b|(?<![./\w-])(?:`uv`|'uv'|"uv"|\buv\b(?![.\w-]))[ \t]+(?:was |is )?not (?:found|installed|available)\b(?![ \t]+globally\b)/i;
 const MISSING_PYTHON_VENV_RE = /ensurepip is not\s+available|No module named venv\b/i;
 const EDITION_2024_RE = /feature [`'"]edition2024[`'"] is required|the Cargo feature called [`'"]edition2024[`'"]/i;
 const CARGO_LOCK_V4_RE = /lock file version [`'"]?4[`'"]? (?:was found, but this version of Cargo does not understand|requires [`'"]?-Znext-lockfile-bump)/i;
@@ -20,6 +22,17 @@ const RUST_MSRV_RE = /cannot be built because it requires rustc ([\d.]+) or newe
 const UV_SETUP_HINT = "Preinstall `uv` in `.cursor/environment.json` (for example `curl -LsSf https://astral.sh/uv/install.sh | sh`) so Cloud Agents start warm.";
 const VENV_SETUP_HINT = "Install `python3-venv` (for example `apt-get install -y python3-venv`) or `uv` in `.cursor/environment.json` so Python virtual environments work without runtime bootstrapping.";
 const RUST_SETUP_HINT = "Pin the Rust toolchain in `rust-toolchain.toml` and preinstall it in `.cursor/environment.json` so Cloud Agents start warm with the required `rustc`.";
+
+const VENV_ZERO_ARG_FLAGS = new Set([
+  "--system-site-packages",
+  "--symlinks",
+  "--copies",
+  "--clear",
+  "--upgrade",
+  "--without-pip",
+  "--upgrade-deps",
+  "--without-scm-ignore-files",
+]);
 
 // Auto-bootstrap runs ONLY in disposable-VM clean-replay mode (never read-only, never developer
 // hosts, never containers, and never when SA_READINESS_VM_DETECT=off or SA_READINESS_AUTO_BOOTSTRAP=off).
@@ -33,7 +46,7 @@ export function isAutoBootstrapEnabled(
   if (ex.where !== "disposable_vm" || ex.strength !== "clean_replay") return false;
   if (env[VM_DETECT_ENV] === "off") return false;
   const raw = env[AUTO_BOOTSTRAP_ENV]?.trim().toLowerCase();
-  if (raw === "off" || raw === "0" || raw === "false") return false;
+  if (raw === "off" || raw === "0" || raw === "false" || raw === "no" || raw === "disabled") return false;
   return true;
 }
 
@@ -70,22 +83,100 @@ export function isMissingPythonVenvError(output: string): boolean {
   return MISSING_PYTHON_VENV_RE.test(output);
 }
 
+function readShellToken(s: string, start: number): { raw: string; end: number } | null {
+  let i = start;
+  while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+  if (i >= s.length || /[;&|)\n<>]/.test(s[i])) return null;
+  const tokStart = i;
+  const ch = s[i];
+  if (ch === "'" || ch === '"') {
+    i++;
+    while (i < s.length && s[i] !== ch) i++;
+    if (i >= s.length) return null;
+    i++;
+    if (i < s.length && !/[\s;&|)\n<>]/.test(s[i])) return null;
+    return { raw: s.slice(tokStart, i), end: i };
+  }
+  while (i < s.length && !/[\s;&|)\n<>]/.test(s[i])) i++;
+  return { raw: s.slice(tokStart, i), end: i };
+}
+
+function unwrapQuotes(tok: string): string {
+  if ((tok.startsWith("'") && tok.endsWith("'") && tok.length >= 2) || (tok.startsWith('"') && tok.endsWith('"') && tok.length >= 2)) {
+    return tok.slice(1, -1);
+  }
+  return tok;
+}
+
+function isSafeRelativeVenvDir(rawDir: string): boolean {
+  if (!rawDir || rawDir.startsWith("/") || rawDir.startsWith("~") || rawDir.startsWith("-")) return false;
+  const normalized = rawDir.startsWith("./") ? rawDir.slice(2) : rawDir;
+  if (!normalized || !/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(normalized)) return false;
+  const segments = normalized.split("/");
+  return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+}
+
 // Rewrites a direct `python3 -m venv [flags] <dir>` command to `uv venv` when `ensurepip` is
 // absent on a bare disposable VM, clearing any half-created directory left behind by the failed run.
 export function rewritePythonVenvToUv(command: string): string | null {
   if (/\buv\s+venv\b/.test(command)) return command;
-  const re = /\bpython(?:3(?:\.\d+)?)?\s+-m\s+venv\b((?:\s+--[a-z-]+)*)\s+([^\s;&|)]+)/;
-  const m = command.match(re);
-  if (!m) return null;
-  const flags = m[1] ?? "";
-  const dir = m[2];
-  const withoutPip = /\b--without-pip\b/.test(flags);
-  const keptFlags = flags
-    .split(/\s+/)
-    .filter((f) => f === "--system-site-packages")
-    .join(" ");
-  const uvFlags = ["--clear", ...(withoutPip ? [] : ["--seed"]), ...(keptFlags ? [keptFlags] : [])].join(" ");
-  return command.replace(re, `(rm -rf ${dir} && uv venv ${uvFlags} ${dir})`);
+  const head = command.match(/\bpython(?:3(?:\.\d+)?)?\s+-m\s+venv\b/);
+  if (!head || head.index === undefined) return null;
+
+  let pos = head.index + head[0].length;
+  let withoutPip = false;
+  let systemSitePackages = false;
+  let targetTok: { raw: string; end: number } | null = null;
+
+  while (true) {
+    const tok = readShellToken(command, pos);
+    if (!tok) break;
+    pos = tok.end;
+    if (tok.raw === "--prompt") {
+      const val = readShellToken(command, pos);
+      if (!val) return null;
+      pos = val.end;
+      continue;
+    }
+    if (tok.raw.startsWith("--prompt=")) continue;
+    if (VENV_ZERO_ARG_FLAGS.has(tok.raw)) {
+      if (tok.raw === "--without-pip") withoutPip = true;
+      if (tok.raw === "--system-site-packages") systemSitePackages = true;
+      continue;
+    }
+    if (tok.raw.startsWith("-")) return null;
+    targetTok = tok;
+    break;
+  }
+
+  if (!targetTok) return null;
+  // Require the target dir to be the final token of this simple command (no extra positional args
+  // or split command substitutions like `$(mktemp -d)`).
+  let after = targetTok.end;
+  while (after < command.length && (command[after] === " " || command[after] === "\t")) after++;
+  if (after < command.length && !/[;&|)\n]/.test(command[after])) return null;
+
+  const rawDir = unwrapQuotes(targetTok.raw);
+  if (!isSafeRelativeVenvDir(rawDir)) return null;
+
+  const quoted = shellQuote(rawDir);
+  const uvFlags = ["--clear", ...(withoutPip ? [] : ["--seed"]), ...(systemSitePackages ? ["--system-site-packages"] : [])].join(" ");
+  return `${command.slice(0, head.index)}(rm -rf -- ${quoted} && uv venv ${uvFlags} ${quoted})${command.slice(targetTok.end)}`;
+}
+
+function rustCommandTargetDir(cwd: string, command: string): string {
+  const mp = command.match(/--manifest-path(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/);
+  const rawMp = mp?.[1] ?? mp?.[2] ?? mp?.[3];
+  if (rawMp && !rawMp.startsWith("/")) {
+    const dir = dirname(rawMp);
+    return cwd === "." ? dir : join(cwd, dir);
+  }
+  const cd = command.match(/^\s*(?:\(\s*)?cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&/);
+  const rawCd = cd?.[1] ?? cd?.[2] ?? cd?.[3];
+  if (rawCd && !rawCd.startsWith("/")) {
+    return cwd === "." ? rawCd : join(cwd, rawCd);
+  }
+  return cwd;
 }
 
 export function outdatedRustReason(output: string): string | null {
@@ -117,6 +208,8 @@ export interface VmBootstrapDeps {
 
 export interface BootstrapRecovery {
   retryCommand: string;
+  retryEnv?: Record<string, string>;
+  preserveOriginalOnFailure?: boolean;
   note: string;
 }
 
@@ -129,6 +222,9 @@ export class DisposableVmBootstrapper {
   private readonly runCmd: (ex: Executor, command: string, timeoutSec: number) => Promise<RunOutcome>;
   private readonly hasToolchainFile: (tree: string, cwd: string) => boolean;
   private readonly attempted = new Set<string>();
+  private uvVenvReady = false;
+  private rustStableInstalled = false;
+  private fallbackUvBin: TempDir | null = null;
   readonly records: BootstrappedTool[] = [];
 
   constructor(deps: VmBootstrapDeps = {}) {
@@ -137,7 +233,9 @@ export class DisposableVmBootstrapper {
     this.log = deps.log ?? (() => {});
     this.now = deps.now ?? (() => Date.now());
     this.onRecord = deps.onRecord;
-    this.runCmd = deps.run ?? ((ex, command, timeoutSec) => ex.exec(command, ".", timeoutSec, { registry: true }));
+    // Never pass `{ registry: true }` here: third-party bootstrap installers (`curl ... uv/install.sh | sh`,
+    // `apt-get`, `rustup`) must run with secret-stripped `env`, never `--registry-env` credentials.
+    this.runCmd = deps.run ?? ((ex, command, timeoutSec) => ex.exec(command, ".", timeoutSec));
     this.hasToolchainFile = deps.hasToolchainFile ?? ((tree, cwd) => toolchainFile(tree, cwd) !== null);
   }
 
@@ -160,9 +258,8 @@ export class DisposableVmBootstrapper {
       ensureDir(dir);
       return dir;
     }
-    const dir = join(tmpdir(), "readiness-uv-bin");
-    ensureDir(dir);
-    return dir;
+    if (!this.fallbackUvBin) this.fallbackUvBin = tempDir("readiness-uv-bin-");
+    return this.fallbackUvBin.path;
   }
 
   async ensureProactive(
@@ -214,13 +311,21 @@ export class DisposableVmBootstrapper {
 
   private async recoverPythonVenv(ex: Executor, cmd: ContractCommand): Promise<BootstrapRecovery | null> {
     if (!this.enabled(ex)) return null;
+    const rewritten = rewritePythonVenvToUv(cmd.command);
+    if (this.uvVenvReady && rewritten) {
+      return {
+        retryCommand: rewritten,
+        preserveOriginalOnFailure: true,
+        note: "recovered missing python3-venv via uv venv on disposable VM",
+      };
+    }
     if (this.attempted.has("python3-venv")) return null;
     this.attempted.add("python3-venv");
 
-    const rewritten = rewritePythonVenvToUv(cmd.command);
     if (rewritten) {
       const uvRes = await this.ensureUv(ex, "python3 -m venv failed (ensurepip unavailable); bootstrapped uv for uv venv fallback", { record: false });
       if (uvRes.ok) {
+        this.uvVenvReady = true;
         this.record({
           tool: "python3-venv",
           reason: uvRes.installed
@@ -230,7 +335,11 @@ export class DisposableVmBootstrapper {
           setupHint: VENV_SETUP_HINT,
           method: "uv-venv",
         });
-        return { retryCommand: rewritten, note: "recovered missing python3-venv via uv venv on disposable VM" };
+        return {
+          retryCommand: rewritten,
+          preserveOriginalOnFailure: true,
+          note: "recovered missing python3-venv via uv venv on disposable VM",
+        };
       }
     }
 
@@ -268,8 +377,17 @@ export class DisposableVmBootstrapper {
     contract: ContractCommand[],
   ): Promise<BootstrapRecovery | null> {
     if (!this.enabled(ex, true)) return null;
-    // Respect repos that already pin a toolchain via rust-toolchain.toml / rust-toolchain.
-    if (this.hasToolchainFile(tree, cmd.cwd)) return null;
+    // Respect repos and sibling crates that pin a toolchain via rust-toolchain.toml / rust-toolchain.
+    const effectiveCwd = rustCommandTargetDir(cmd.cwd, cmd.command);
+    if (this.hasToolchainFile(tree, cmd.cwd) || (effectiveCwd !== cmd.cwd && this.hasToolchainFile(tree, effectiveCwd))) return null;
+
+    if (this.rustStableInstalled) {
+      return {
+        retryCommand: cmd.command,
+        retryEnv: { RUSTUP_TOOLCHAIN: "stable" },
+        note: "retried with auto-installed rustup stable toolchain (RUSTUP_TOOLCHAIN=stable)",
+      };
+    }
     if (this.attempted.has("rustc-stable")) return null;
     this.attempted.add("rustc-stable");
 
@@ -277,6 +395,8 @@ export class DisposableVmBootstrapper {
     if (wasOffline) {
       if (!ex.online?.()) return null;
     }
+    let recovery: BootstrapRecovery | null = null;
+    let reOfflineOk = true;
     try {
       const hasRustup = await this.runCmd(ex, "command -v rustup >/dev/null 2>&1", 10);
       if (hasRustup.exitCode !== 0 || hasRustup.timedOut) return null;
@@ -295,7 +415,25 @@ export class DisposableVmBootstrapper {
         await this.runCmd(ex, "rustup component add clippy --toolchain stable", 60);
       }
 
-      ex.setEnv?.({ RUSTUP_TOOLCHAIN: "stable" });
+      // Scope RUSTUP_TOOLCHAIN=stable strictly to commands whose cwd (and manifest/cd target) has no
+      // rust-toolchain.toml / rust-toolchain pin so pinned sibling crates never lose their pin.
+      const applies = (cwd: string, command: string) => {
+        if (this.hasToolchainFile(tree, cwd)) return false;
+        const target = rustCommandTargetDir(cwd, command);
+        return target === cwd || !this.hasToolchainFile(tree, target);
+      };
+      ex.setScopedEnv?.({ RUSTUP_TOOLCHAIN: "stable" }, applies);
+      this.rustStableInstalled = true;
+
+      const unpinnedComponents = [
+        ...new Set(
+          contract
+            .filter((c) => c.component !== "*" && applies(c.cwd, c.command))
+            .map((c) => c.component),
+        ),
+      ];
+      if (cmd.component !== "*" && !unpinnedComponents.includes(cmd.component)) unpinnedComponents.push(cmd.component);
+
       const durationMs = Math.max(0, this.now() - started || installRes.durationMs);
       this.record({
         tool: "rustc (stable via rustup)",
@@ -303,11 +441,21 @@ export class DisposableVmBootstrapper {
         durationMs,
         setupHint: RUST_SETUP_HINT,
         method: "rustup-stable",
+        ...(unpinnedComponents.length ? { components: unpinnedComponents } : {}),
       });
-      return { retryCommand: cmd.command, note: "auto-installed rustup stable toolchain on disposable VM and retried with RUSTUP_TOOLCHAIN=stable" };
+      recovery = {
+        retryCommand: cmd.command,
+        retryEnv: { RUSTUP_TOOLCHAIN: "stable" },
+        note: "auto-installed rustup stable toolchain on disposable VM and retried with RUSTUP_TOOLCHAIN=stable",
+      };
     } finally {
-      if (wasOffline) ex.offline();
+      if (wasOffline) reOfflineOk = ex.offline();
     }
+    if (!reOfflineOk) {
+      this.log("  bootstrap rustc stable succeeded, but restoring offline network failed; skipping offline retry");
+      return null;
+    }
+    return recovery;
   }
 
   async recoverCommandFailure(

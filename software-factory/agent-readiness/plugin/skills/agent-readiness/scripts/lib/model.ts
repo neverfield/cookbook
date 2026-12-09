@@ -1701,8 +1701,32 @@ export function reproOf(audit: Pick<Audit, "evidence" | "environment">, e: Evide
   }
   const dir = (d: string) => (/^[\w./@+-]+$/.test(d) ? d : shellQuote(d));
   const step = (x: Evidence) => (x.cwd && x.cwd !== "." ? `(cd ${dir(x.cwd)} && ${x.command})` : x.command!);
-  const script = [...setup.values(), e].map(step).join(" && ");
-  if (e.where !== "container") return `bash -lc ${shellQuote(script)}`;
+  const steps = [...setup.values(), e];
+  const script = steps.map(step).join(" && ");
+  if (e.where !== "container") {
+    const envExports: string[] = [];
+    if (e.where === "disposable_vm") {
+      const booted = audit.environment.bootstrappedTools ?? [];
+      const hasUvBoot = booted.some((b) => b.method === "uv-unmanaged-install");
+      const hasVenvBoot = booted.some((b) => b.method === "uv-venv");
+      const needsUvPath =
+        (hasUvBoot && steps.some((x) => x.command && /\buv\b/.test(x.command))) ||
+        (hasVenvBoot && steps.some((x) => x.command && /\buv\b|\bpython(?:3(?:\.\d+)?)?\s+-m\s+venv\b/.test(x.command)));
+      if (needsUvPath) {
+        envExports.push('export PATH="$HOME/.local/bin:$PATH"');
+      }
+      const hasRustStep = steps.some((x) => x.command && (commandEcosystem(x.command) === "rust" || /\b(?:cargo|rustc)\b/.test(x.command)));
+      const rustBoot = booted.find((b) => b.method === "rustup-stable");
+      const rustApplies =
+        rustBoot &&
+        (!rustBoot.components?.length || !e.component || e.component === "*" || rustBoot.components.includes(e.component));
+      if (hasRustStep && rustApplies) {
+        envExports.push("export RUSTUP_TOOLCHAIN=stable");
+      }
+    }
+    const full = envExports.length ? `${envExports.join(" && ")} && ${script}` : script;
+    return `bash -lc ${shellQuote(full)}`;
+  }
   const rt = audit.environment.containerRuntime ?? "docker";
   const image = pinnedRef(e.image ?? audit.environment.image ?? "<image>");
   const shell = loginShell(`mkdir -p "$HOME" && ${script}`, false).map((w, i) => (i < 2 ? w : shellQuote(w))).join(" ");

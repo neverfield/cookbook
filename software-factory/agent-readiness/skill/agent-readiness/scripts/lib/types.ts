@@ -882,6 +882,7 @@ export interface BootstrappedTool {
   durationMs: number;
   setupHint: string;
   method?: string;
+  components?: string[];
 }
 
 export interface ReportAssumptions {
