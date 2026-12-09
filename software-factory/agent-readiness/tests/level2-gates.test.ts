@@ -325,7 +325,7 @@ describe("planting faults within the budget", () => {
     assert.deepEqual(planted.slice(5).filter((id) => isNamed.has(id)), [], "a named fault past the carry cap is never planted as a new one");
   });
 
-  test("two runs with planted faults that time out stop planting only when they come in a row", async () => {
+  test("faults that make the tests hang count neither way; planting stops only when the unmutated tests hang too", async () => {
     const run = async (timesOut: (i: number) => boolean) => {
       const repo = gitRepo(files);
       const audit = faultAudit(repo, "2026-12-beta");
@@ -334,9 +334,15 @@ describe("planting faults within the budget", () => {
     };
     const apart = await run((i) => i === 0 || i === 4);
     assert.deepEqual([apart.estimate?.decided, apart.estimate?.verdict, apart.blocked], [5, "strong", undefined], apart.summary);
+    assert.match(apart.summary, /2 planted faults made the tests run past their time limit and count neither way/);
+    // Runs 1 and 2 hang in a row; run 3 is the unmutated tests, which pass, so planting goes on.
     const together = await run((i) => i === 1 || i === 2);
-    assert.equal(together.estimate?.decided, 1);
-    assert.match(together.blocked ?? "", /kept timing out/);
+    assert.equal(together.blocked, undefined, together.summary);
+    assert.ok((together.estimate?.decided ?? 0) > 1, together.summary);
+    // The unmutated tests hang as well: the runs stall whatever the fault.
+    const stalled = await run((i) => i === 1 || i === 2 || i === 3);
+    assert.equal(stalled.estimate?.decided, 1);
+    assert.match(stalled.blocked ?? "", /kept timing out, with a planted fault and again without one/);
   });
 
   test("a run with a planted fault gets ten times the clean run, at least 30 seconds, never more than the fixed limit", async () => {
