@@ -706,6 +706,34 @@ describe("Wave 3 R2 review regressions: anti-spoofing, Python services, pip-comp
     const nameProfile = buildProfile(nameOnlyDir, nameOnlyDir, rubric);
     const nameCls = Object.values(classifyProfileArchetypes(nameOnlyDir, nameProfile, listFiles(nameOnlyDir))).find((c) => c.path === ".");
     assert.equal(nameCls?.archetype, "service");
+
+    // Empty `dependencies = []` (the `uv init` default) must NOT suppress sibling requirements.txt
+    // or bypass the source-import scan.
+    const emptyDepsSvcDir = repo({
+      "pyproject.toml": '[project]\nname = "uv-api"\nversion = "0.1.0"\ndependencies = []\n',
+      "requirements.txt": "fastapi==0.115.0\nuvicorn==0.30.0\n",
+      "svc/main.py": "from fastapi import FastAPI\napp = FastAPI()\n",
+    });
+    const emptyDepsSvcProfile = buildProfile(emptyDepsSvcDir, emptyDepsSvcDir, rubric);
+    const emptyDepsSvcCls = Object.values(classifyProfileArchetypes(emptyDepsSvcDir, emptyDepsSvcProfile, listFiles(emptyDepsSvcDir))).find((c) => c.path === ".");
+    assert.equal(emptyDepsSvcCls?.archetype, "service");
+
+    const emptyDepsLibDir = repo({
+      "pyproject.toml": '[project]\nname = "uv-lib"\nversion = "0.1.0"\ndependencies = []\n',
+      "requirements.txt": "uvicorn==0.30.0\n",
+      "mylib/__init__.py": "def add(a: int, b: int) -> int:\n    return a + b\n",
+    });
+    const emptyDepsLibProfile = buildProfile(emptyDepsLibDir, emptyDepsLibDir, rubric);
+    const emptyDepsLibCls = Object.values(classifyProfileArchetypes(emptyDepsLibDir, emptyDepsLibProfile, listFiles(emptyDepsLibDir))).find((c) => c.path === ".");
+    assert.equal(emptyDepsLibCls?.archetype, "library");
+
+    const staticDepsSvcDir = repo({
+      "pyproject.toml": '[project]\nname = "static-api"\nversion = "0.1.0"\ndependencies = ["fastapi>=0.115"]\n',
+      "svc/__init__.py": "VERSION = '0.1.0'\n",
+    });
+    const staticDepsSvcProfile = buildProfile(staticDepsSvcDir, staticDepsSvcDir, rubric);
+    const staticDepsSvcCls = Object.values(classifyProfileArchetypes(staticDepsSvcDir, staticDepsSvcProfile, listFiles(staticDepsSvcDir))).find((c) => c.path === ".");
+    assert.equal(staticDepsSvcCls?.archetype, "service");
   });
 
   test("pip.unpinned accepts pip-compile lockfiles with -e . while flagging unpinned editable extras and wildcard ==1.*", () => {
@@ -778,9 +806,21 @@ describe("Wave 3 R2 review regressions: anti-spoofing, Python services, pip-comp
       summary: "exempt: library_component",
       at: "2026-12-09T00:00:00Z",
     });
+    audit.evidence.push({
+      id: "ev-exempt-2",
+      checkId: "service.boot_smoke",
+      condition: "service.boot_smoke",
+      component: "cli",
+      strength: "static",
+      where: "static",
+      result: "not_run",
+      exempt: "cli_component",
+      summary: "exempt: cli_component",
+      at: "2026-12-09T00:00:00Z",
+    });
     const counts = checkCounts(audit, rubric, "service.boot_smoke");
     assert.equal(counts.passed, 0);
-    assert.equal(counts.skipped, 1);
+    assert.equal(counts.skipped, 2);
   });
 
   test("settleByOf ignores passing install output mentioning postinstall and prioritizes missing-test-command advice", () => {
@@ -803,6 +843,8 @@ describe("Wave 3 R2 review regressions: anti-spoofing, Python services, pip-comp
       Makefile: [
         "cleanup:",
         "\t@echo cleaning",
+        "cleanup-danger:",
+        "\trm -rf /run/sandbox",
         "test-env: wipe-mounts",
         "\t@echo running",
         "wipe-mounts:",
@@ -812,7 +854,7 @@ describe("Wave 3 R2 review regressions: anti-spoofing, Python services, pip-comp
         "cycle-b: cycle-a",
         "\t@echo b",
         "recurse:",
-        "\t$(MAKE) cleanup",
+        "\t$(MAKE) cleanup-danger",
       ].join("\n"),
       "clean.mk": "test:\n\t@echo safe test\n",
     });
@@ -827,6 +869,56 @@ describe("Wave 3 R2 review regressions: anti-spoofing, Python services, pip-comp
     assert.equal(isRiskyCommand("kill -KILL 9999", dir, "."), true);
     assert.equal(isRiskyCommand("docker compose down -v", dir, "."), true);
     assert.equal(isRiskyCommand("docker system prune -f", dir, "."), true);
+  });
+
+  test("isRiskyCommand applies target-name heuristic only to direct invocations, not benign transitive Make prereqs or nested npm scripts", () => {
+    const dir = repo({
+      Makefile: [
+        "clean:",
+        "\trm -rf build",
+        "clean-test:",
+        "\t@echo wiping test state",
+        "clean-danger:",
+        "\trm -rf /run/app",
+        "test: clean",
+        "\tgo test ./...",
+        "ci:",
+        "\t$(MAKE) clean",
+        "\tgo test ./...",
+        "test-danger: clean-danger",
+        "\tgo test ./...",
+        "test-kill:",
+        "\t$(MAKE) reset-proc",
+        "reset-proc:",
+        "\tkill -9 1234",
+      ].join("\n"),
+      "package.json": JSON.stringify({
+        name: "app",
+        scripts: {
+          cleanup: "rimraf dist",
+          "reset-cache": "rm -rf .cache",
+          "cleanup-danger": "docker compose down -v",
+          test: "npm run cleanup && jest",
+          verify: "npm run reset-cache && vitest run",
+          "test-danger": "npm run cleanup-danger && jest",
+        },
+      }),
+    });
+    // Benign transitive Make prereq / recursive $(MAKE) and nested npm cleanup scripts are NOT risky.
+    assert.equal(isRiskyCommand("make test", dir, "."), false);
+    assert.equal(isRiskyCommand("make ci", dir, "."), false);
+    assert.equal(isRiskyCommand("npm test", dir, "."), false);
+    assert.equal(isRiskyCommand("npm run verify", dir, "."), false);
+
+    // Direct destructive-named targets/scripts ARE still risky.
+    assert.equal(isRiskyCommand("make clean-test", dir, "."), true);
+    assert.equal(isRiskyCommand("make clean", dir, "."), true);
+    assert.equal(isRiskyCommand("npm run cleanup", dir, "."), true);
+
+    // Transitive bodies containing real destructive commands ARE still risky.
+    assert.equal(isRiskyCommand("make test-danger", dir, "."), true);
+    assert.equal(isRiskyCommand("make test-kill", dir, "."), true);
+    assert.equal(isRiskyCommand("npm run test-danger", dir, "."), true);
   });
 
   test("checkOfflineStubs filters DOC_HOST in contactedHost fallback and empty CODEOWNERS fails blast-radius", () => {
