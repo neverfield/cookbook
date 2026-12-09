@@ -121,7 +121,7 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
   // A failing repo-wide lint, type-check or build is one fix for the repo, not one per component,
   // for the components it stands in for: those with no command of that kind of their own.
   const repoWide = audit.contract.filter((k) => k.component === "*" && ["build", "lint", "typecheck"].includes(k.kind) && faulted(resultOf(k.id)));
-  const heldByRepoWide = assessed.filter((c) => ctx.states.get(c.id)?.commands.state === "not_met" && repoWide.some((k) => commandsFor(audit.contract, c.id, k.kind).includes(k)));
+  const heldByRepoWide = assessed.filter((c) => ctx.states.get(c.id)?.commands.state === "not_met" && repoWide.some((k) => commandsFor(audit.contract, c.id, k.kind, c.language).includes(k)));
   if (repoWide.length && heldByRepoWide.length) {
     const ev = resultOf(repoWide[0].id);
     out.push({ id: "commands:repo", template: "commands", kind: "fix", component: "*", fixes: heldByRepoWide.map((c) => ({ condition: "commands" as CondId, component: c.id })), vars: { component: "the repo", kinds: [...new Set(repoWide.map((k) => k.kind))].join(" and "), diagnosis: ev?.diagnosis?.detail ?? "the command fails" }, evidence: ev ? [ev.id] : [] });
@@ -134,13 +134,13 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
       out.push({ id: `clean.build:${c.id}`, template: "clean.build", kind: "fix", component: c.id, fixes: [{ condition: "clean.build", component: c.id }], vars: { component: c.id, diagnosis: ev?.diagnosis?.detail ?? "the build failed" }, evidence: ev ? [ev.id] : [] });
     }
     const failedKinds = ["build", "lint", "typecheck", "test"]
-      .flatMap((kind) => commandsFor(audit.contract, c.id, kind))
+      .flatMap((kind) => commandsFor(audit.contract, c.id, kind, c.language))
       .filter((k) => faulted(resultOf(k.id)))
       .map((k) => k.kind);
     if (s["clean.test"].state === "not_met" && s["clean.install"].state !== "not_met") {
       const ev = latestEvidence(audit, (e) => e.kind === "test" && mine(e.component) && faulted(e) && replayed(e));
       const d = ev?.diagnosis;
-      const missing = commandsFor(audit.contract, c.id, "test").length === 0;
+      const missing = commandsFor(audit.contract, c.id, "test", c.language).length === 0;
       const template = missing ? "clean.test:missing" : d?.cause === "service" ? "clean.test:service" : d?.cause === "credential" ? "clean.test:credential" : "clean.test";
       const fixes: Fix[] = [{ condition: "clean.test", component: c.id }];
       if (failedKinds.filter((k) => k !== "test").length === 0) fixes.push({ condition: "commands", component: c.id });
@@ -151,7 +151,7 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
       out.push({ id: `clean.test:${c.id}`, template, kind: "fix", component: c.id, fixes, vars: { component: c.id, service, diagnosis }, evidence: ev ? [ev.id] : s["clean.test"].evidence });
     }
     // Repo-wide lint, type-check and build failures are the commands:repo item above.
-    const ownFailed = ["build", "lint", "typecheck", "test"].flatMap((kind) => commandsFor(audit.contract, c.id, kind)).filter((k) => (k.component === c.id || k.kind === "test") && faulted(resultOf(k.id))).map((k) => k.kind);
+    const ownFailed = ["build", "lint", "typecheck", "test"].flatMap((kind) => commandsFor(audit.contract, c.id, kind, c.language)).filter((k) => (k.component === c.id || k.kind === "test") && faulted(resultOf(k.id))).map((k) => k.kind);
     const otherKinds = ownFailed.filter((k) => k !== "test" || s["clean.test"].state !== "not_met");
     if (s.commands.state === "not_met" && otherKinds.length > 0) {
       const ev = latestEvidence(audit, (e) => mine(e.component) && faulted(e) && e.contractId !== undefined && e.kind !== undefined && otherKinds.includes(e.kind));
@@ -236,8 +236,9 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
   }
   if (anyRepo?.toolchain.state === "not_met" && audit.profile) {
     const missing = audit.profile.toolchain.missing;
-    const advice = missing.map(pinAdvice).join("; ");
-    out.push({ id: "toolchain:repo", template: "toolchain", kind: "fix", component: "*", fixes: [{ condition: "toolchain", component: "*" }], vars: { missing: missing.join(" and "), advice }, evidence: [] });
+    const advice = [...new Set(missing.map(pinAdvice))].join("; ");
+    const missingText = missing.length > 6 ? `${missing.slice(0, 5).join(", ")} and ${missing.length - 5} more` : missing.join(" and ");
+    out.push({ id: "toolchain:repo", template: "toolchain", kind: "fix", component: "*", fixes: [{ condition: "toolchain", component: "*" }], vars: { missing: missingText, advice }, evidence: [] });
   }
   const unlocked = assessed.filter((c) => ctx.states.get(c.id)?.lockfile.state === "not_met");
   if (unlocked.length && audit.profile) {

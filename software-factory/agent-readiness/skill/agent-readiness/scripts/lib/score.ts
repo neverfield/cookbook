@@ -65,12 +65,41 @@ function latest(evs: Evidence[]): Evidence | undefined {
 
 const replayed = (e: Evidence) => e.where === "container" || e.where === "fresh_copy" || e.where === "disposable_vm";
 
+// Language family implied by a repo-wide (`component: "*"`) command, or null when language-neutral
+// (such as `make`, `just`, or a custom shell script). Prevents a language-specific root command
+// (e.g. `ruff`, `mypy`, `golangci-lint`, `cargo clippy`) from blocking an unrelated language component.
+export function commandLanguage(command: string): string | null {
+  const s = command
+    .trim()
+    .replace(/^export\s+[^;]+;\s*/i, "")
+    .replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)+/, "")
+    .trim();
+  if (/^(?:(?:\.\.\/)*(?:\.venv|\.readiness-venv)\/bin\/)?(?:python(?:3(?:\.\d+)?)?|pytest|ruff|mypy|pyright|basedpyright|flake8|pylint|black|isort|tox|nox|uv|poetry|pdm|pipenv|hatch)\b/.test(s)) return "py";
+  if (/^(?:go\s+|golangci-lint|staticcheck|govulncheck)\b/.test(s)) return "go";
+  if (/^cargo\b/.test(s)) return "rs";
+  if (/^(?:(?:npx|pnpx|bunx|corepack)\s+)?(?:eslint|biome|oxlint|tsc|vitest|jest|mocha|npm|pnpm|yarn|bun|node)\b/.test(s)) return "js_ts";
+  if (/^(?:bundle|rubocop|rspec|rake)\b/.test(s)) return "rb";
+  if (/^(?:composer|phpunit|phpstan|psalm)\b/.test(s)) return "php";
+  if (/^(?:\.\/)?(?:mvn|mvnw|gradle|gradlew)\b/.test(s)) return "jvm";
+  if (/^dotnet\b/.test(s)) return "dotnet";
+  return null;
+}
+
+function repoCommandAppliesToLanguage(command: string, compLang: string | undefined): boolean {
+  if (!compLang) return true;
+  const cmdLang = commandLanguage(command);
+  if (!cmdLang) return true;
+  if (cmdLang === "js_ts") return compLang === "js" || compLang === "ts";
+  return cmdLang === compLang;
+}
+
 // A component's own commands of a kind decide it. A repo-wide command fills in only where the
-// component has none of that kind: a root `npm test` that fails in one workspace can't be pinned
-// on the others, and a component with no test of its own still gets the repo's.
-export function commandsFor(contract: Audit["contract"], componentId: string, kind: string): Audit["contract"] {
+// component has none of that kind and the command is compatible with the component's language:
+// a root `npm test` that fails in one workspace can't be pinned on the others, and a Python-only
+// root `ruff check` can't block a TypeScript frontend component.
+export function commandsFor(contract: Audit["contract"], componentId: string, kind: string, compLang?: string): Audit["contract"] {
   const own = contract.filter((c) => c.component === componentId && c.kind === kind);
-  return own.length ? own : contract.filter((c) => c.component === "*" && c.kind === kind);
+  return own.length ? own : contract.filter((c) => c.component === "*" && c.kind === kind && repoCommandAppliesToLanguage(c.command, compLang));
 }
 
 // A replay result for a command outranks a later diagnostic run of it on the host, so
@@ -341,13 +370,14 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   const repoBlocked = Boolean(repoInstall && (repoInstall.result === "blocked" || blockedBy(repoInstall)));
   const install = ownInstall && (repoBlocked || !(repoInstall && repoInstall.result !== "pass")) ? ownInstall : (repoInstall ?? ownInstall);
   states["clean.install"] = fromEvidence(rubric, install, "bootstrap.cold_replay", "the clean install hasn't run");
-  const builds = commandsFor(contract, componentId, "build");
+  const compLang = audit.profile?.components.find((c) => c.id === componentId)?.language;
+  const builds = commandsFor(contract, componentId, "build", compLang);
   if (builds.length === 0) {
     states["clean.build"] = { ...states["clean.install"], reason: "no build step; follows the install" };
   } else {
     states["clean.build"] = allPass(builds.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, true), "bootstrap.cold_replay", "the clean build hasn't run", componentId)), `${builds.length} build commands pass`);
   }
-  const tests = commandsFor(contract, componentId, "test");
+  const tests = commandsFor(contract, componentId, "test", compLang);
   if (tests.length === 0) {
     states["clean.test"] = noTestCommand(audit, rubric, componentId);
   } else {
@@ -355,7 +385,7 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   }
   states["clean.offline"] = offlineState(audit, rubric, evs, componentId, states["clean.test"]);
   const cmdKinds = ["build", "lint", "typecheck", "test"] as const;
-  const discovered = cmdKinds.flatMap((k) => commandsFor(contract, componentId, k));
+  const discovered = cmdKinds.flatMap((k) => commandsFor(contract, componentId, k, compLang));
   if (!discovered.some((c) => c.kind === "test")) {
     states.commands = noTestCommand(audit, rubric, componentId);
   } else {
@@ -368,7 +398,7 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
     const lintCanary = rubricCanary?.lint && lintsMet.length && lintsMet.every((p) => p.state === "met") ? canaryPart(rubric, evs, componentId, "lint") : null;
     const canaries = [typeCanary, lintCanary].filter((c): c is CondDetail & { exempt?: boolean } => c !== null);
     const caught = (typeCanary ? canaryMetPhrase("typecheck", typeCanary) : "") + (lintCanary ? canaryMetPhrase("lint", lintCanary) : "");
-    states.commands = allPass([...parts, ...canaries], `${discovered.length} commands pass${caught}`, true);
+    states.commands = allPass([...parts, ...canaries], `${discovered.length} ${discovered.length === 1 ? "command passes" : "commands pass"}${caught}`, true);
   }
   states.faults = faultsState(rubric, evs, componentId, states["clean.test"]);
   states.lockfile = lockfileState(audit, rubric, componentId);

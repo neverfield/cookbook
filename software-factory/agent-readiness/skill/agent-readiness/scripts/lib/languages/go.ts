@@ -133,7 +133,8 @@ export function braceSites(line: string, syn: BraceSyntax): Draft[] {
   const r = first(line, /\breturn (true|false)\b/, syn, end);
   if (r) out.push({ operator: "swap_return", before: line, after: at(r.index, r[0].length, `return ${r[1] === "true" ? "false" : "true"}`) });
   const c = first(line, /(?<![\w.$])(\d+)(?![\w.])/, syn, end);
-  if (c && !/^(case |default\b)/.test(trimmed) && !TIMING.test(line)) {
+  const goErrorZeroReturn = c?.[1] === "0" && /\breturn\b[^;]*,\s*(?!nil\b)(?:err\w*|[\w.]*Err[\w.]*|fmt\.Errorf|errors\.|io\.EOF)/.test(line);
+  if (c && !/^(case |default\b)/.test(trimmed) && !TIMING.test(line) && !goErrorZeroReturn) {
     const n = Number(c[1]);
     if (Number.isSafeInteger(n)) out.push({ operator: "change_constant", before: line, after: at(c.index, c[0].length, String(n + 1)) });
   }

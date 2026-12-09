@@ -857,6 +857,7 @@ export function evaluateSandboxSkips(opts: {
   policy: Pick<ResolvedComponentPolicy, "sandboxSkipTags" | "maxSkippedOffline">;
   tree: string;
   testFiles: string[];
+  hasDependencies?: boolean;
 }): SandboxSkipEvaluation {
   const counts = parseSkippedTests(opts.output);
   if (!counts) {
@@ -870,6 +871,14 @@ export function evaluateSandboxSkips(opts: {
   }
   if (counts.skipped === 0) {
     return { ok: true, counts, matchedTags: [], reason: `${counts.passed} passed, 0 skipped` };
+  }
+  if (opts.hasDependencies === false && opts.policy.sandboxSkipTags.length === 0 && counts.skipped <= Math.max(opts.policy.maxSkippedOffline, 5) && counts.passed > counts.skipped) {
+    return {
+      ok: true,
+      counts,
+      matchedTags: [],
+      reason: `${counts.passed} passed, ${counts.skipped} skipped (no backing services or external APIs detected)`,
+    };
   }
   if (opts.policy.sandboxSkipTags.length === 0) {
     return {

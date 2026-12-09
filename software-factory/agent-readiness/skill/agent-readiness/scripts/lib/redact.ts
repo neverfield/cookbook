@@ -138,8 +138,12 @@ export const RUNTIME_VALUE = /^(?:\s*\{\{\s*[^}\s][^}]*\}\}\s*|\$\([^()\n]+\)|\$
 // mixed-case or random alphanumeric secrets starting with `/` are never exempted.
 const ROUTE_PATH = /^\/(?:[a-z][a-z_-]*|v\d+|:[a-z][a-z0-9_]*)(?:\/(?:[a-z][a-z_-]*|v\d+|:[a-z][a-z0-9_]*))+\/?$/;
 
+// JSON Schema / API schema type descriptors (e.g. "non-empty-string", "nullable-string") that name
+// a field's value type rather than holding a literal credential.
+const SCHEMA_TYPE_DESCRIPTOR = /^(?:(?:non[-_]?empty|nullable|optional|trimmed|lowercase|uppercase|hex|base64|uuid|ascii|utf8|secret)[-_])?(?:string|boolean|integer|number|object|array)$/i;
+
 export function placeholderValue(name: string, value: string): boolean {
-  return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || ROUTE_PATH.test(value) || namesItself(name, value);
+  return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || SCHEMA_TYPE_DESCRIPTOR.test(value) || ROUTE_PATH.test(value) || namesItself(name, value);
 }
 
 export function isSecretEnvAssignmentName(name: string): boolean {

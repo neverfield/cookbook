@@ -133,7 +133,7 @@ function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadma
       ? `Takes ${item.unlocks}${item.impact > 0 ? `, covering ${pct(item.impact, 1)}% of recent changes` : ""}`
       : item.impact > 0
         ? `Takes ${item.unlocks}, covering ${pct(item.impact, 1)}% of recent changes`
-        : `Changes no level on its own: ${item.unlocks}`;
+        : `Changes no level on its own: ${item.unlocks.replace(/^no level change yet:\s*/i, "")}`;
   return {
     rank,
     itemId: item.id,
@@ -871,7 +871,12 @@ function coverageLine(input: ModelInput): string {
   const assessed = components.filter((c) => c.assessed);
   const skipped = components.filter((c) => !c.assessed);
   const parts = [`The level covers ${assessed.length} ${assessed.length === 1 ? "component" : "components"}`];
-  if (skipped.length) parts.push(`and ignores ${list(skipped.map((c) => `${c.id} (${pct(c.changeShare, 1)}% of changes, ${c.notAssessedReason})`))}`);
+  if (skipped.length) {
+    const orderedSkipped = [...skipped].sort((a, b) => b.changeShare - a.changeShare);
+    const items = orderedSkipped.slice(0, 8).map((c) => `${c.id} (${pct(c.changeShare, 1)}% of changes, ${c.notAssessedReason})`);
+    if (orderedSkipped.length > 8) items.push(`${orderedSkipped.length - 8} more`);
+    parts.push(`and ignores ${list(items)}`);
+  }
   let line = parts.join(" ") + ".";
   const threshold = input.rubric.repoLevel.activeShare;
   const share = `${Math.round(threshold * 100)}%`;
@@ -1221,7 +1226,14 @@ export function buildReport(raw: ModelInput): ReportJson {
     : unproven(input) && notMachineCause(input)
     ? `Decision needed: how the audit can check Level ${L + 1} in ${list(capComps(input))}, since ${lower(notMachineCause(input)!)}.`
     : unproven(input)
-    ? `Decision needed: where to rerun this audit so it can prove Level ${L + 1}, for example a CI job.${top.some((t) => t.status === "start_now") ? ` Meanwhile, ${lower(gapText(top.find((t) => t.status === "start_now")!))} can start now.` : ""}`
+    ? (() => {
+        const blockedCaps = capReasons(input).filter((c) => c.state === "blocked");
+        const budgetOnly = blockedCaps.length > 0 && blockedCaps.every((c) => /time budget|budget/i.test(c.reason));
+        const base = budgetOnly
+          ? `Decision needed: whether to rerun this audit with a larger time budget (for example \`--budget-component 30\`) so Level ${L + 1} can finish.`
+          : `Decision needed: where to rerun this audit so it can prove Level ${L + 1}, for example a CI job.`;
+        return `${base}${top.some((t) => t.status === "start_now") ? ` Meanwhile, ${lower(gapText(top.find((t) => t.status === "start_now")!))} can start now.` : ""}`;
+      })()
     : first?.decision
       ? `Decision needed: ${lower(first.decision)}.`
         : noBlocker
@@ -1452,15 +1464,16 @@ export function buildReport(raw: ModelInput): ReportJson {
       ...(flaky ? { flaky } : {}),
       evidence: raw.audit.evidence.map((e) => {
         const blocked = blockedBy(e);
+        const ranSomeFaults = (e.estimate?.decided ?? 0) > 0;
         return {
           id: e.id,
           check: e.checkId,
           component: e.component && e.component !== "*" ? e.component : null,
           ran: e.command ?? e.summary,
-          where: e.result === "not_run" ? "not run" : evidenceLabel(rubric, e),
+          where: e.result === "not_run" && !ranSomeFaults ? "not run" : evidenceLabel(rubric, e),
           result: RECORD_WORD[verdictOf(e, rubric)],
           summary: blocked && e.result === "fail" ? `${e.kind ?? "step"} blocked: ${blocked}` : blocked && !e.summary.includes(blocked) ? `${e.summary}; blocked: ${blocked}` : e.summary,
-          durationMs: e.result === "not_run" ? null : (e.durationMs ?? null),
+          durationMs: e.result === "not_run" && !ranSomeFaults ? null : (e.durationMs ?? null),
           repro: reproOf(raw.audit, e),
           supersededBy: e.supersededBy ?? null,
         };
@@ -1687,7 +1700,9 @@ export function unprovenHeading(blocked: number): string {
 }
 
 function blockedHeld(components: ReportJson["components"]): number {
-  return components.included.flatMap((c) => c.capReasons).filter((k) => k.state === "blocked").length;
+  const unprovenComps = components.included.filter((c) => c.unproven);
+  const pool = unprovenComps.length ? unprovenComps : components.included;
+  return pool.flatMap((c) => c.capReasons).filter((k) => k.state === "blocked").length;
 }
 
 // No level is named: the heading's level would be one the audit couldn't decide.

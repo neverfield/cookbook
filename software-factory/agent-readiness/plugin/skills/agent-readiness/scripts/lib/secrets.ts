@@ -355,7 +355,7 @@ export interface SecretFinding {
 // The review hold is for the app's own code. CI workflows and scripts, a docs site's config, seed
 // data and generated files ship with the repo but not with the app, so a generic value there is
 // listed only. A provider-shaped token in them still blocks: this narrows the hold, not notShipped.
-const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)(docs?(?:[-._]v?\d+)?|codelabs?|examples?|vendor)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\//i;
+const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)(docs?(?:[-._]v?\d+)?|codelabs?|examples?|vendor)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\/|(^|\/)[^/]*schema[^/]*\.json$/i;
 
 export function appCode(file: string): boolean {
   return !NOT_APP_CODE.test(file) && !/(^|\/)\.gitlab-ci\.ya?ml$/i.test(file);

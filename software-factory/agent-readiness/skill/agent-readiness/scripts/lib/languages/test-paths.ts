@@ -18,9 +18,9 @@ export function isPythonTestFile(path: string): boolean {
   return PY_TEST_PATH.test(path);
 }
 
-// Path-based test-file rule for language-agnostic callers (mutate.ts, imports.ts, static.ts).
-// Matches canonical Node and Python test files as well as generic test/ or __tests__/ paths.
-const GENERIC_TEST_FILE = /(\.test\.|\.spec\.|(^|\/)tests?\/|(^|\/)__tests__\/|(^|\/)tests?\.(?:[cm]?[jt]s|[jt]sx|py)$|(^|\/)test_[^/]*\.py$|_test\.py$)/;
+// Path-based test-file rule for language-agnostic callers (mutate.ts, imports.ts, static.ts, signals.ts).
+// Matches canonical Node, Python, Go, Ruby, and E2E test files as well as generic test/testing paths.
+const GENERIC_TEST_FILE = /(\.test\.|\.spec\.|(^|\/)(?:tests?|__tests__|testing|e2e[-_][^/]+|[^/]+[-_]e2e)\/|(^|\/)tests?\.(?:[cm]?[jt]s|[jt]sx|py)$|(^|\/)test_[^/]*\.py$|_test\.(?:py|go)$|_spec\.rb$)/i;
 
 export function isTestFile(path: string): boolean {
   if (NODE_IGNORED.test(path)) return false;
@@ -28,12 +28,12 @@ export function isTestFile(path: string): boolean {
 }
 
 // Folders that hold code the product doesn't ship: runnable examples, demos and samples and the
-// docs with their code snippets at the top of a component, and test data at any depth (Go's
-// testdata/ convention). Planted faults, sensitive-path ownership and toolchain manifests read only
-// what the product is built from, so none of them reads these. A package path such as Java's
-// src/main/java/com/example/ is product code, so the first kind counts only at the top.
+// docs with their code snippets at the top of a component, and test data / E2E suites at any depth.
+// Planted faults, sensitive-path ownership and toolchain manifests read only what the product is
+// built from, so none of them reads these. A package path such as Java's src/main/java/com/example/
+// is product code, so the first kind counts only at the top.
 const NON_PRODUCT_TOP = /^(?:examples?|demos?|samples?|docs?(?:[-._]v?\d+)?|docs_src|documentation|codelabs?)\//i;
-const TEST_DATA_DIR = /(?:^|\/)(?:testdata|test[-_]data)\//i;
+const TEST_DATA_DIR = /(?:^|\/)(?:testdata|test[-_]data|e2e[-_][^/]+|[^/]+[-_]e2e)\//i;
 
 // `rel` is relative to the component (or the repo), so a component rooted in examples/ still counts.
 export function isNonProductPath(rel: string): boolean {

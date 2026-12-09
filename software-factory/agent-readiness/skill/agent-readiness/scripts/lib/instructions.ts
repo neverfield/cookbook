@@ -302,7 +302,7 @@ const VALUE_FLAGS = new Set(["-run", "-skip", "-timeout", "-tags", "-p", "-paral
 // What a test run selects, without its flags: the tool and the packages or paths it names.
 // `go test ./...` and `go test -count=1 -v ./...` are one run; so are `pytest` and
 // `uv run pytest -q`, `./gradlew test` and `gradle test --no-daemon`.
-function testRunKey(cmd: string): string | null {
+export function testRunKey(cmd: string): string | null {
   const words = cmd.trim().split(/\s+/).filter((w) => !/^[A-Za-z_]\w*=/.test(w));
   while (words.length > 1 && /^(uv|poetry|pipenv|hatch|pdm) run$|^bundle exec$/.test(`${words[0]} ${words[1]}`)) words.splice(0, 2);
   const tool = words[0]?.replace(/^\.\//, "").replace(/^.*\/(python3?|pytest|phpunit|rspec|rake|rails)$/, "$1");
@@ -319,7 +319,10 @@ function testRunKey(cmd: string): string | null {
     }
     return out.sort().join(" ");
   };
-  if (tool === "go" && words[1] === "test") return `go-test:${positional(2) || "."}`;
+  if (tool === "go" && words[1] === "test") {
+    const mode = words.includes("-short") || words.includes("-test.short") ? ":short" : "";
+    return `go-test${mode}:${positional(2) || "."}`;
+  }
   if (tool === "cargo" && words[1] === "test") {
     // Which packages run is part of what the run selects. Bare `cargo test` and `cargo test --workspace`
     // both select the whole workspace when no `-p` or positional target is given.
@@ -476,7 +479,7 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
   const attributed = attributes(loadRubric(audit.rubric));
   const phaseStartedAt = Date.now();
   const phaseCapMs = Math.min(INSTRUCTION_PHASE_BUDGET_MS, Math.max(30_000, Math.floor(budget.totalMs / 4)));
-  for (const item of audit.instructions.filter((i) => i.category === "replay" && i.staticResult === "pass")) {
+  for (const item of audit.instructions.filter((i) => (i.category === "replay" || (i.category === "skipped" && i.rule === "same-as-check")) && i.staticResult === "pass")) {
     if (notInstalled) {
       item.result = "not_run";
       item.reason = notInstalled.blocked ? "not replayed because the install was blocked on this machine" : "not replayed because the install failed";
@@ -529,6 +532,7 @@ async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd:
   if (same) {
     item.cwd = cwd;
     if (same.result === "pass") {
+      item.category = "replay";
       item.result = "pass";
       item.reason = `it runs the same command as the ${same.kind} check, which passed`;
       item.rule = "same-as-check";
@@ -541,6 +545,10 @@ async function replayOne(audit: Audit, item: InstructionItem, ex: Executor, cwd:
       item.rule = "same-as-check";
     }
     return;
+  }
+  if (item.category === "skipped" && item.rule === "same-as-check") {
+    item.category = "replay";
+    item.rule = undefined;
   }
   const mutating = parseMutatingCli(item.text, copyDir, cwd);
   if (mutating) {

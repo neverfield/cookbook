@@ -401,10 +401,10 @@ export function countTestsDetailed(profile: Profile | null | undefined, componen
   return { ...basic, skipped: Math.max(0, basic.total - basic.passed - basic.failed) };
 }
 
-export function validateOfflineSkips(tree: string, profile: Profile | null | undefined, component: string, output: string, testFiles: string[]): SandboxSkipEvaluation {
+export function validateOfflineSkips(tree: string, profile: Profile | null | undefined, component: string, output: string, testFiles: string[], hasDependencies?: boolean): SandboxSkipEvaluation {
   const loaded = loadPolicy(tree, profile ?? undefined);
   const policy = componentPolicy(loaded, component);
-  return evaluateSandboxSkips({ output, policy, tree, testFiles });
+  return evaluateSandboxSkips({ output, policy, tree, testFiles, hasDependencies });
 }
 
 // Whether output says the code doesn't compile, by the component's language file when it has a rule.
@@ -680,7 +680,7 @@ export async function runContract(
   contract: ContractCommand[],
   // tree: the audited commit, to list the files a check must leave alone and put them back from.
   // reruns: the experiments a failed test run gets (lib/attribute.ts).
-  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult) => GroundContext },
+  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult, priorResults?: PhaseResult[]) => GroundContext },
 ): Promise<PhaseResult[]> {
   const results: PhaseResult[] = [];
   const push = (r: PhaseResult) => {
@@ -896,23 +896,25 @@ export async function runContract(
     else push(r);
   }
   await runAfterLint();
-  const firstOffline = results.length;
-  const wentOffline = ex.offline();
   for (const first of beforeBuild.values()) {
     // One build that passed is enough to try again: a sibling package's failing build shouldn't keep
     // a lint that needs the root build's types from its second run.
     const built = results.filter((r) => r.cmd.kind === "build" && (r.cmd.component === first.cmd.component || r.cmd.component === "*" || first.cmd.component === "*"));
     const again = built.some((r) => r.status === "pass") ? await attempt(first.cmd) : null;
     if (again?.status === "pass") push({ ...again, note: "failed before the build and passed after it" });
-    else push({ ...first, note: again ? "failed before the build and again after it" : first.note });
+    else if (again) push({ ...again, note: "failed before the build and again after it" });
+    else push(first);
   }
+  const firstOffline = results.length;
+  const wentOffline = ex.offline();
   const offlineBaselines = new Map<string, WorktreeArtifactSnapshot | null>();
   for (const cmd of offlineCmds) {
     offlineBaselines.set(cmd.id, snapshotWorktreeArtifacts(ex.root));
     await run(cmd);
   }
   if (opts.reruns?.includes("tool")) await toolExperiment(ex, results.slice(firstOffline), attempt, push);
-  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, opts.ground, offlineBaselines);
+  const liveGround = opts.ground ? (rex: Executor, r: PhaseResult) => opts.ground!(rex, r, results) : undefined;
+  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, liveGround, offlineBaselines, opts.profile);
   // A container whose network wouldn't go down failed a check of the audit's own environment, so
   // nothing from the offline phase counts, pass or fail. A disposable VM that can't cut its network
   // runs the tests with it on, and the report says so.
@@ -991,6 +993,7 @@ export async function networkExperiment(
   push: (r: PhaseResult) => void,
   ground?: (ex: Executor, r: PhaseResult) => GroundContext,
   baselines: Map<string, WorktreeArtifactSnapshot | null> | WorktreeArtifactSnapshot | null = null,
+  profile: Profile | null = null,
 ): Promise<void> {
   const baselineFor = (cmdId: string): WorktreeArtifactSnapshot | null => (baselines instanceof Map ? (baselines.get(cmdId) ?? null) : baselines);
   const judged = (r: PhaseResult) => attribute(phaseAttributionInput(ex, r, ground?.(ex, r)), ex.imageSource);
@@ -1028,11 +1031,16 @@ export async function networkExperiment(
       const lastOnline: PhaseResult | null = last ? { ...last, networkOn: true } : null;
       const flaky = lastOnline?.status === "pass" ? failedOnline : null;
       const stillFailing = failedPhase(lastOnline) ? lastOnline : failedPhase(againOnline) && !lastOnline ? againOnline : null;
-      r.attribution = networkVerdict(first, againOnline.status === "pass" || flaky !== null, stillFailing ? judged(stillFailing) : null, failedOnline ?? "", [r, againOnline, ...(lastOnline ? [lastOnline] : [])].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })));
-      push({ ...againOnline, attribution: failedPhase(againOnline) && !flaky ? r.attribution : undefined, note: againOnline.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
+      const offCounts = r.outcome ? countTests(profile, r.cmd.component, r.outcome.output) : null;
+      const onCounts = stillFailing?.outcome ? countTests(profile, r.cmd.component, stillFailing.outcome.output) : null;
+      const fixedOnline = offCounts && onCounts && onCounts.failed > 0 && offCounts.failed > onCounts.failed ? offCounts.failed - onCounts.failed : 0;
+      const deltaNote = fixedOnline > 0 ? ` (${fixedOnline} fewer ${fixedOnline === 1 ? "test" : "tests"} failed with the network on: ${onCounts!.failed} vs ${offCounts!.failed} offline)` : "";
+      const onlineDetail = `${failedOnline ?? ""}${deltaNote}`;
+      r.attribution = networkVerdict(first, againOnline.status === "pass" || flaky !== null, stillFailing ? judged(stillFailing) : null, onlineDetail, [r, againOnline, ...(lastOnline ? [lastOnline] : [])].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })));
+      push({ ...againOnline, attribution: failedPhase(againOnline) && !flaky ? r.attribution : undefined, note: againOnline.status === "pass" ? NETWORK_RERUN_PASSED : `failed again with the network on${deltaNote}` });
       if (againOnline.status === "pass" && !r.diagnosis?.fetchFrom) confirm.push(r);
       if (!lastOnline || lastOnline.status === "not_run") continue;
-      push({ ...lastOnline, attribution: flaky ? undefined : r.attribution, note: flaky ? FLAKY_RERUN_PASSED : "failed a third time with the network on", ...(flaky ? { flaky } : {}) });
+      push({ ...lastOnline, attribution: flaky ? undefined : r.attribution, note: flaky ? FLAKY_RERUN_PASSED : `failed a third time with the network on${deltaNote}`, ...(flaky ? { flaky } : {}) });
     }
   } finally {
     cut = ex.offline();
@@ -1153,7 +1161,17 @@ export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor
       ? { ok: false, why: `the toolchain check (\`${check.command}\`) failed` }
       : unadded.length
         ? { ok: false, why: `the audit couldn't add ${unadded.map((t) => t.spec).join(", ")}` }
-        : { ok: true, what: ex.imageSource === "repo" ? "the repo's declared image" : check?.status === "pass" ? `the toolchain check (\`${check.command}\`) passed` : "the audit's image, with no toolchain check" };
+        : {
+            ok: true,
+            what:
+              ex.imageSource === "repo"
+                ? "the repo's declared image"
+                : check?.status === "pass"
+                  ? `the toolchain check (\`${check.command}\`) passed`
+                  : ex.where === "container"
+                    ? "the audit's image, with no toolchain check"
+                    : "this machine's toolchain, with no toolchain check",
+          };
   const counts = r.cmd.kind === "test" && r.outcome ? countTests(audit.profile, r.cmd.component, r.outcome.output) : null;
   const mod = missingModuleName(r.diagnosis);
   const compLang = audit.profile?.components.find((c) => c.id === r.cmd.component)?.language;
@@ -1193,7 +1211,10 @@ export function evidenceFromPhase(audit: Audit, ex: Executor, r: PhaseResult, re
   if (r.status === "fail" && !blockedInstall && r.diagnosis?.detail === "registry credentials not provided" && audit.environment.registryEnv.length === 0) summary = `${r.cmd.kind} failed: registry credentials not provided (pass them with --registry-env)`;
   if (r.cmd.declared && r.status !== "not_run") summary += `; ran check-only, without the write flags in \`${r.cmd.declared}\``;
   if (r.flaky) summary = `${summary}, with the network on, on a second try: the first with it on failed (${r.flaky}), so the tests are flaky`;
-  else if (r.networkOn) summary = r.status === "pass" ? `${summary}, with the network on, after failing with it cut` : `${summary}; it failed again with the network on`;
+  else if (r.networkOn) {
+    const delta = r.note.match(/\(\d+ fewer tests? failed with the network on: [^)]+\)/)?.[0];
+    summary = r.status === "pass" ? `${summary}, with the network on, after failing with it cut` : `${summary}; it failed again with the network on${delta ? ` ${delta}` : ""}`;
+  }
   else if (/once the audit added /.test(r.note)) summary += `, ${r.note.replace(/^(passed|ran) /, "")}`;
   const attribution = r.attribution ?? attribute(phaseAttributionInput(ex, r, groundContext(audit, ex, r)), ex.imageSource) ?? undefined;
   const zeroPassed = r.cmd.kind === "test" && counts !== null && counts.passed === 0;
@@ -1355,11 +1376,15 @@ function installEcosystem(profile: Profile, cmd: ContractCommand) {
   return ecosystemOf(cmd.component === "*" ? profile.packageManager : (comp?.packageManager ?? profile.packageManager));
 }
 
-// The lockfiles to compare after the install: the ones the scan listed, and each install's own
-// ecosystem's, as the audited commit has them.
+// The lockfiles to compare after the install: the ones the scan listed, each component's declared
+// lockfile, and each install's own ecosystem's (including `.cursor/environment.json` installs),
+// as the audited commit has them.
 export function lockfilesToCompare(profile: Profile, tree: string, installCmds: ContractCommand[]): string[] {
   const out = new Set(profile.lockfiles);
-  for (const cmd of installCmds.filter((c) => c.kind === "install" && c.source === "readiness")) {
+  for (const comp of profile.components) {
+    if (comp.lockfile && exists(join(tree, comp.lockfile))) out.add(comp.lockfile);
+  }
+  for (const cmd of installCmds.filter((c) => c.kind === "install")) {
     for (const f of installEcosystem(profile, cmd)?.lockfiles ?? []) {
       const rel = cmd.cwd === "." ? f : join(cmd.cwd, f);
       if (exists(join(tree, rel))) out.add(rel);
@@ -1384,14 +1409,15 @@ function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: 
   for (const comp of profile.components.filter((c) => components.has(c.id))) {
     const cex = exs.forComponent(comp.id);
     const own = installCmds.filter((c) => c.component === comp.id);
-    const units = (own.length ? own : installCmds.filter((c) => c.component === "*")).filter((c) => c.source === "readiness");
+    const allUnits = own.length ? own : installCmds.filter((c) => c.component === "*");
+    const units = allUnits.filter((c) => c.source === "readiness");
     let result: "pass" | "fail" = "pass";
     let summary = "frozen install reproduced the lockfile";
     const failWith = (why: string, cwd = ".") => {
       result = "fail";
       summary = units.length > 1 && cwd !== "." ? `${cwd}: ${why}` : why;
     };
-    if (units.length === 0 && profile.lockfiles.length === 0) failWith("no lockfile is committed");
+    if (units.length === 0 && profile.lockfiles.length === 0 && !comp.lockfile) failWith("no lockfile is committed");
     for (const u of units) {
       const eco = installEcosystem(profile, u);
       const gemfile = eco?.id === "bundler" ? bundleGemfileOfCommand(u.command, u.env) : "";
@@ -1413,7 +1439,7 @@ function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: 
       }
     }
     if (result === "pass") {
-      const folders = [comp.path, ...units.map((u) => u.cwd)];
+      const folders = [comp.path, ...allUnits.map((u) => u.cwd)];
       for (const [f, digest] of before) {
         if (!folders.some((d) => (d === "." ? dirname(f) === "." : within(d, dirname(f))))) continue;
         const bytes = readBytesOrNull(join(cex.root, f));
@@ -1426,6 +1452,13 @@ function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: 
 }
 
 export const NO_MUTANTS = "planted faults skipped by --no-mutants";
+
+// Stop pytest at the first failing test during mutant runs so catching a fault in a large suite
+// doesn't waste minutes running the remaining thousands of tests.
+export function failFastMutantCommand(cmd: string): string {
+  if (/(?:^|\s)(?:-x|--exitfirst|--maxfail(?:=|\s|$))/.test(cmd)) return cmd;
+  return cmd.replace(/((?:^|[\s/])(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?pytest)(?=\s|$)/, "$1 -x");
+}
 
 // How to tell whether a planted fault compiles, on its own, by the component's language file.
 function compileProbe(audit: Audit, ex: Executor, comp: Component): { command: string; cwd: string } | null {
@@ -1763,19 +1796,21 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   // file's setup can't read as a caught fault.
   const scopes = new Map<string, boolean>();
   let reach: ReturnType<typeof testsReaching> | undefined;
+  const baseMutantCmd = failFastMutantCommand(testCmd.command);
   const testCommandFor = async (file: string): Promise<string> => {
-    if (!rubric.mutation.scoped) return testCmd.command;
+    if (!rubric.mutation.scoped) return baseMutantCmd;
     reach ??= testsReaching(tree, comp);
     const tests = reach ? reach(file) : null;
-    const scoped = tests ? scopedCommand(testCmd.command, testCmd.cwd, tests) : null;
-    if (!scoped) return testCmd.command;
+    const scopedRaw = tests ? scopedCommand(testCmd.command, testCmd.cwd, tests, ex.root) : null;
+    const scoped = scopedRaw ? failFastMutantCommand(scopedRaw) : null;
+    if (!scoped) return baseMutantCmd;
     if (!scopes.has(scoped)) {
       const clean = await fresh(scoped, testCmd.cwd, capped(budget, comp.id, faultSec).sec);
       charge(budget, comp.id, clean.durationMs);
       const counts = countTests(audit.profile, comp.id, clean.output);
       scopes.set(scoped, clean.exitCode === 0 && !clean.timedOut && (counts === null || counts.total > 0));
     }
-    return scopes.get(scoped) ? scoped : testCmd.command;
+    return scopes.get(scoped) ? scoped : baseMutantCmd;
   };
   let lookedAt = 0;
   let memoryStops = 0;
@@ -2189,9 +2224,9 @@ export function revealMutants(audit: Audit, tree: string, repo?: string): void {
     const details = new Map(readJson<Mutant[]>(f).map((m) => [m.id, m]));
     audit.mutants = audit.mutants.map((m) => ({ ...details.get(m.id), ...m }));
     for (const e of audit.evidence) {
-      if (!e.missedFaults?.length || !e.summary.endsWith(MISSED_AFTER_SEAL)) continue;
+      if (!e.missedFaults?.length || !e.summary.includes(MISSED_AFTER_SEAL)) continue;
       const where = e.missedFaults.map((id) => details.get(id)).filter((m): m is Mutant => Boolean(m)).map((m) => `${m.operator} at ${m.file}:${m.line}`);
-      if (where.length) e.summary = e.summary.replace(/; missed \d+ \(the sealed report says where\)$/, `; missed: ${where.join(", ")}`);
+      if (where.length) e.summary = e.summary.replace(/; missed \d+ \(the sealed report says where\)/, `; missed: ${where.join(", ")}`);
     }
   }
   const rubric = loadRubric(audit.rubric);
@@ -3470,7 +3505,8 @@ export async function runServiceChecks(
     } else {
       const blockedTest = testRuns.find((r) => Boolean(r.blocked))?.blocked ?? null;
       const passedOnlineOnly = results.some((r) => mine.has(r.cmd.id) && r.networkOn && r.status === "pass");
-      const skipEval = offlineTestPassed ? validateOfflineSkips(tree, profile, compId, offlineTestOutput, compTestFiles) : null;
+      const hasExternalDeps = classification.externalApis.length > 0 || Boolean(policy.externalApis && policy.externalApis !== "none");
+      const skipEval = offlineTestPassed ? validateOfflineSkips(tree, profile, compId, offlineTestOutput, compTestFiles, hasExternalDeps) : null;
       const stubs = checkOfflineStubs({
         classification,
         policy,
@@ -3479,6 +3515,7 @@ export async function runServiceChecks(
         networkOff,
         offlineTestOutput,
         offlineTestPassed,
+        hasTestCommand: Boolean(testRes),
         offlineTestCounts: offlineTestPassed ? countTests(profile, compId, offlineTestOutput) : null,
         offlineTestBlocked: blockedTest,
         offlineTestFailedOnlyOffline: passedOnlineOnly,
@@ -3635,7 +3672,10 @@ async function replayIn(
       ? await runContracts(exs, activeContract, {
           components,
           reruns: rubric.attribution?.reruns ?? [],
-          ground: (rex, r) => groundContext(audit, rex, r),
+          ground: (rex, r, priorResults) => {
+            const doc = priorResults?.find((p) => p.cmd.kind === "doctor" && (p.executor ?? rex) === rex);
+            return groundContext(audit, rex, r, doc ? { status: doc.status, command: doc.cmd.command } : undefined);
+          },
           budget,
           registryValues,
           tree,

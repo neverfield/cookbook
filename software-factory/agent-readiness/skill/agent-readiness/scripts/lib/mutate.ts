@@ -10,7 +10,7 @@ import { DEFAULT_TYPE_CANARY_DIRS, LINT_CANARIES, TYPE_CANARIES, lintCanaryLineF
 import type { CanarySite } from "./languages/probes.ts";
 import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
 import type { Component, FaultEstimate, Language, Mutant } from "./types.ts";
-import { lastChanged, listFiles, readText, sha256 } from "./util.ts";
+import { exists, lastChanged, listFiles, readText, sha256 } from "./util.ts";
 
 export { isTestFile };
 export { FILE_STRATA, SENTINEL_OPERATOR_PRIORITY, cosmetic, fileStratum, pickSentinelSite, quotedLines, sitesForLine, stratifySites } from "./languages/fault-sites.ts";
@@ -114,20 +114,50 @@ const RUNNER_VALUE_FLAGS = new Set(["-k", "-m", "-c", "-p", "-n", "-o", "-W", "-
 // Leading environment-setup prefix emitted by withVenvPath (e.g. `export PATH="$PWD/.venv/bin:$PATH" VIRTUAL_ENV="$PWD/.venv"; `).
 const VENV_EXPORT_PREFIX = /^(export\s+(?:(?:PATH|VIRTUAL_ENV|PYTHONPATH)=[^\s;]+\s*)+;\s*)/;
 
-// The test command narrowed to the given test files, or null when it can't be done safely: only a
-// direct pytest or `node --test` run that names no paths of its own, and test files inside the
-// folder it runs in.
-export function scopedCommand(command: string, cwd: string, tests: string[]): string | null {
+const DIRECT_VITEST_SCRIPT = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:(?:npx|pnpm\s+exec|yarn|bunx)\s+)?(?:(?:\.\/)?node_modules\/\.bin\/)?vitest(?:\s+run)?(?:\s+-[-\w=.:]+)*$/;
+
+function isVitestPackageScript(root: string | undefined, cwd: string, scriptName: string): boolean {
+  if (!root) return false;
+  const pkgPath = join(root, cwd, "package.json");
+  if (!exists(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(readText(pkgPath)) as { scripts?: Record<string, string> };
+    const body = pkg.scripts?.[scriptName]?.trim();
+    return Boolean(body && DIRECT_VITEST_SCRIPT.test(body));
+  } catch {
+    return false;
+  }
+}
+
+// The test command narrowed to the given test files, or null when it can't be done safely: a direct
+// pytest, `node --test`, direct vitest run, or package script backed directly by vitest that names
+// no paths of its own, with test files inside the folder it runs in.
+export function scopedCommand(command: string, cwd: string, tests: string[], root?: string): string | null {
   const trimmed = command.trim();
   const prefixMatch = trimmed.match(VENV_EXPORT_PREFIX);
   const prefix = prefixMatch ? prefixMatch[1] : "";
   const body = prefix ? trimmed.slice(prefix.length).trim() : trimmed;
   const words = body.split(/\s+/);
   if (words.some((w) => /[|&;<>()$`"'\\*?]/.test(w))) return null;
+  const base = normalize(cwd).replace(/\/$/, "");
+  const rel = tests.map((t) => (base === "." ? t : t.startsWith(base + "/") ? t.slice(base.length + 1) : null));
+  if (rel.some((r) => r === null || !/^[\w./@+-]+$/.test(r))) return null;
+
+  // Package-manager script backed directly by vitest (`yarn run test`, `pnpm test`, `npm test`, etc.).
+  const pmMatch = body.match(/^(npm|pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)$/);
+  if (pmMatch) {
+    const [, pm, script] = pmMatch;
+    if (isVitestPackageScript(root, cwd, script)) {
+      return pm === "npm" ? `${prefix}${body} -- ${rel.join(" ")}` : `${prefix}${body} ${rel.join(" ")}`;
+    }
+    return null;
+  }
+
   let at = -1;
   for (let i = 0; i < words.length && at < 0; i++) {
     if (/(^|\/)pytest$/.test(words[i])) at = i;
     else if (/(^|\/)python3?$/.test(words[i]) && words[i + 1] === "-m" && words[i + 2] === "pytest") at = i + 2;
+    else if (/(^|\/)vitest$/.test(words[i])) at = words[i + 1] === "run" ? i + 1 : i;
   }
   if (at < 0 && /(^|\/)node$/.test(words[0] ?? "") && words.includes("--test")) at = 0;
   if (at < 0) return null;
@@ -139,9 +169,6 @@ export function scopedCommand(command: string, cwd: string, tests: string[]): st
     }
     return null;
   }
-  const base = normalize(cwd).replace(/\/$/, "");
-  const rel = tests.map((t) => (base === "." ? t : t.startsWith(base + "/") ? t.slice(base.length + 1) : null));
-  if (rel.some((r) => r === null || !/^[\w./@+-]+$/.test(r))) return null;
   return `${prefix}${body} ${rel.join(" ")}`;
 }
 

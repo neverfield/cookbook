@@ -286,9 +286,86 @@ const MISSING_MODULE = [
 // Check marks as escapes: U+2714 is an emoji code point, which the skill's files never contain.
 const PASSED_LINE = /^\s*(ok \d+\b|[\u2713\u2714\u221a]|PASS\s|PASSED\b|--- PASS:|test [^\n]* \.\.\. ok$)/;
 
-// The part of the output that explains the failure: the TAP `not ok` blocks, the first failing
-// jest, vitest or pytest section, or else the output without the lines of tests that passed, so a
-// passing test named "handles network errors" never reads as a network failure.
+// Extract only failing Go test and package blocks so stdout/stderr from passing Go tests
+// (e.g. a passing test logging `localhost:8002` or `connection refused` on a closed ephemeral port)
+// never enters `failingPart()` or `outputTail()`.
+function extractGoFailingPart(lines: string[]): string | null {
+  if (!lines.some((l) => /^--- FAIL: |^FAIL\t/.test(l))) return null;
+  const out: string[] = [];
+  let current: string[] = [];
+  let inRun = false;
+  let inFailBody = false;
+  let sawPanic = false;
+  for (const line of lines) {
+    if (/^=== (?:RUN|CONT)\s/.test(line)) {
+      if (sawPanic && current.length) out.push(...current);
+      current = [line];
+      inRun = true;
+      inFailBody = false;
+      sawPanic = false;
+      continue;
+    }
+    if (/^\s*--- (?:PASS|SKIP): /.test(line)) {
+      if (/^--- (?:PASS|SKIP): /.test(line)) {
+        current = [];
+        inRun = false;
+        inFailBody = false;
+        sawPanic = false;
+      } else if (inRun) {
+        current.push(line);
+      }
+      continue;
+    }
+    if (/^\s*--- FAIL: /.test(line)) {
+      if (inRun) {
+        current.push(line);
+        if (/^--- FAIL: /.test(line)) {
+          out.push(...current);
+          current = [];
+          inRun = false;
+          inFailBody = true;
+          sawPanic = false;
+        }
+      } else {
+        out.push(line);
+        inFailBody = true;
+      }
+      continue;
+    }
+    if (/^FAIL\t/.test(line) || /^FAIL\s*$/.test(line)) {
+      if (current.length) {
+        out.push(...current);
+        current = [];
+      }
+      inRun = false;
+      inFailBody = false;
+      sawPanic = false;
+      out.push(line);
+      continue;
+    }
+    if (/^ok\t|^PASS\s*$|\?\s+\S+\s+\[no test files\]/.test(line)) {
+      current = [];
+      inRun = false;
+      inFailBody = false;
+      sawPanic = false;
+      continue;
+    }
+    if (/^panic: /.test(line)) sawPanic = true;
+    if (inRun) current.push(line);
+    else if (inFailBody && /^\s+/.test(line)) out.push(line);
+    else {
+      inFailBody = false;
+      if (sawPanic || /^#\s+\S+/.test(line)) out.push(line);
+    }
+  }
+  if (sawPanic && current.length) out.push(...current);
+  const kept = out.filter((l) => !PASSED_LINE.test(l));
+  return kept.length ? kept.join("\n") : null;
+}
+
+// The part of the output that explains the failure: the TAP `not ok` blocks, Go failing test/package
+// blocks, the first failing jest, vitest or pytest section, or else the output without the lines of
+// tests that passed, so a passing test named "handles network errors" never reads as a network failure.
 export function failingPart(output: string): string {
   const lines = output.split("\n");
   const blocks: string[] = [];
@@ -306,7 +383,10 @@ export function failingPart(output: string): string {
     blocks.push(block.join("\n"));
   }
   if (blocks.length) return blocks.join("\n");
-  const section = lines.findIndex((l) => /^\s*(FAIL |\u25cf\s|[\u00d7\u2717\u2715]\s|=+ (FAILURES|ERRORS) =+$)/.test(l));
+  const goFail = extractGoFailingPart(lines);
+  if (goFail !== null) return goFail;
+  // Do not slice off pnpm 12's `Error: ERR_PNPM_...` header above its `× installing dependencies` tree line.
+  const section = lines.findIndex((l) => /^\s*(FAIL |\u25cf\s|[\u00d7\u2717\u2715]\s(?!installing\b)|=+ (FAILURES|ERRORS) =+$)/.test(l));
   const kept = (section >= 0 ? lines.slice(section) : lines).filter((l) => !PASSED_LINE.test(l));
   return kept.join("\n");
 }
@@ -751,10 +831,17 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const python = pythonMismatch(output);
   if (python) return { cause: "missing_tool", detail: python };
   if (PLAYWRIGHT.test(output)) return { cause: "missing_tool", detail: "Playwright's browsers are not installed" };
+  if (/Cannot connect to the Docker daemon|Is the docker daemon running|Couldn't get a valid docker connection|no DOCKER_HOST and an invalid container socket|Got permission denied while trying to connect to the Docker daemon socket|docker daemon is not running/i.test(output)) {
+    return { cause: "missing_tool", detail: "Docker daemon is not running on this machine" };
+  }
+  if (/'minversion' requires [^\n]+ actual [^\n]*0\.1\.dev\d+|setuptools[-_]scm was unable to detect version|LookupError: setuptools[-_]scm.*(?:git|tag|version)/i.test(output)) {
+    return { cause: "missing_tool", detail: "shallow git clone broke setuptools_scm version detection (0.1.dev fallback); fetch full git tags (`git fetch --unshallow --tags`)" };
+  }
   // A port in the ephemeral range that no known service uses is one the test bound itself, as Go's
   // httptest servers and closed listeners do, and changes from run to run: no service the machine
-  // lacks.
-  const refused = [...output.matchAll(/ECONNREFUSED (?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d+)|connect(?:ion)? refused[^\n]*?:(\d{2,5})|(?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d{2,5})[^\n]*?connect(?:ion)? refused/gi)].find((m) => !isEphemeralPort(m[1] ?? m[2] ?? m[3]));
+  // lacks. Match only on line-preserving `focus` with a bounded gap so `unwrap(focus)` can never
+  // bridge a host:port in one log line with `connection refused` hundreds of lines away.
+  const refused = [...focus.matchAll(/ECONNREFUSED (?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d+)|connect(?:ion)? refused[^\n]{0,160}?:(\d{2,5})|(?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d{2,5})[^\n]{0,160}?connect(?:ion)? refused/gi)].find((m) => !isEphemeralPort(m[1] ?? m[2] ?? m[3]));
   if (refused) {
     const port = refused[1] ?? refused[2] ?? refused[3];
     const service = PORTS[port] ?? `a service on port ${port}`;
@@ -839,9 +926,9 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|\d+(?:\.\d+)?(?:ms|s)\s+\S+|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$|=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|SKIP):|ok\s+\S+|\S*\s*(?:postinstall|preinstall|install|prepare|build|test):\s+Failed$)/i;
   const meaningful = lines.filter((l) => !noise.test(l));
   // In npm 10+, every stderr line begins with `npm error ` / `npm warn `. When npm itself fails
-  // (e.g. `npm ci` EUSAGE lockfile mismatch), `meaningful` is empty; extract substantive `npm error`
-  // lines instead of falling back to the trailing deleted `/tmp/readiness-home-...debug-0.log` path.
-  const npmNoise = /^npm\s+(?:error|ERR!)\s+(?:A complete log of this run can be found in:|Please include the following file|Log files were not written|code\s+\d+\s*$|path\s+|command\s+|errno\s+|syscall\s+|Clean install a project|Usage:|Options:|Run "npm help|\S*\/_logs\/[^\s]+debug-\d+\.log)/i;
+  // (e.g. `npm ci` EUSAGE lockfile mismatch or ERESOLVE peer conflict), `meaningful` is empty;
+  // extract substantive `npm error` lines instead of falling back to deleted temp log/report paths.
+  const npmNoise = /^npm\s+(?:error|ERR!)\s+(?:A complete log of this run can be found in:|Please include the following file|Log files were not written|For a full report see:|code\s+\d+\s*$|path\s+|command\s+|errno\s+|syscall\s+|Clean install a project|Usage:|Options:|Run "npm help|\S*\/_logs\/[^\s]+(?:debug-\d+\.log|eresolve-report\.txt))/i;
   const npmMeaningful = meaningful.length === 0
     ? lines
         .filter((l) => /^npm\s+(?:error|ERR!)\s+\S/i.test(l) && !npmNoise.test(l))
@@ -849,8 +936,8 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
     : [];
   const pool = meaningful.length > 0 ? meaningful : npmMeaningful;
   const errLine =
-    [...pool].reverse().find((l) => /\b(?:DOMException|TypeError|ReferenceError|RangeError|SyntaxError|NotSupportedError|Error:|Exception:|FATAL)\b/.test(l)) ??
-    [...pool].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected|in sync|lock file/i.test(l)) ??
+    [...pool].reverse().find((l) => /\b(?:DOMException|TypeError|ReferenceError|RangeError|SyntaxError|NotSupportedError|Error:|Exception:|FATAL|ERR_PNPM_[A-Z0-9_]+)\b/.test(l)) ??
+    [...pool].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected|in sync|lock file|ERESOLVE|Could not resolve dependency|Conflicting peer dependency/i.test(l)) ??
     pool[pool.length - 1] ??
     lines[lines.length - 1] ??
     "no output";

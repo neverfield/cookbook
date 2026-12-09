@@ -486,8 +486,26 @@ export function isTrivialCommand(raw: string, scripts: Record<string, string> = 
   return null;
 }
 
+function stripInlineShellComment(s: string): string {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#" && i > 0 && /\s/.test(s[i - 1])) {
+      return s.slice(0, i).trim();
+    }
+  }
+  return s.trim();
+}
+
 // The commands the cited line writes: in a code span, after a CI `run:`, or the whole line, each
-// split at && and ; with a leading `cd <dir>` dropped.
+// split at && and ; with a leading `cd <dir>` and inline `#` comments dropped.
 function commandsOn(line: string): string[] {
   const spans = [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
   // A YAML key that holds a command: a workflow's `run:`, a pre-commit hook's `entry:`, a task
@@ -496,11 +514,14 @@ function commandsOn(line: string): string[] {
   // A manifest's script entry, such as `"test": "node --test test/",` in package.json.
   const entry = line.match(/^\s*"[\w:.-]+"\s*:\s*("(?:[^"\\]|\\.)*")\s*,?\s*$/)?.[1];
   const script = entry ? (JSON.parse(entry) as string).trim() : null;
-  const whole = [...spans, ...(run ? [run] : []), ...(script ? [script] : []), line.trim().replace(/^[-*]\s+/, "").replace(/^\$\s+/, "")];
-  const all = [...whole, ...whole.flatMap((c) => c.split(/\s*(?:&&|;)\s*/)).filter((c) => !/^cd\s/.test(c))].map((c) => c.trim()).filter(Boolean);
-  // The same command without trailing `$VAR` arguments, which pass extra flags set elsewhere (a CI
-  // matrix, a script's "$@"): leaving them out runs the command every cell runs.
-  return [...all, ...all.map((c) => c.replace(/(?:\s+"?\$(?:\{[\w@]+\}|[\w@]+)"?)+$/, "")).filter((c, i) => c && c !== all[i])];
+  const whole = [...spans, ...(run ? [run] : []), ...(script ? [script] : []), line.trim().replace(/^[-*]\s+/, "").replace(/^\$\s+/, "")].map(stripInlineShellComment);
+  const all = [...whole, ...whole.flatMap((c) => c.split(/\s*(?:&&|;)\s*/)).filter((c) => !/^cd\s/.test(c))].map(stripInlineShellComment).filter(Boolean);
+  // The same command without trailing `$VAR` arguments or tox `{posargs}` placeholders, which pass
+  // extra flags set elsewhere (a CI matrix, a script's "$@"): leaving them out runs the command every cell runs.
+  const trimmedVars = all
+    .map((c) => c.replace(/\s+\{(?:posargs|env)(?::[^}]*)?\}/g, "").replace(/(?:\s+"?\$(?:\{[\w@]+\}|[\w@]+)"?)+$/, "").trim())
+    .filter((c, i) => c && c !== all[i]);
+  return [...all, ...trimmedVars];
 }
 
 // Every command, from the CLI or a committed config.json: one that passes whatever the repo does
@@ -688,11 +709,26 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
   let id = base;
   let i = 2;
   while (cmds.some((c) => c.id === id)) id = `${base}-${i++}`;
-  const cmd = withVenvPath(checkOnlyCommand({ id, timeoutSec: input.timeoutSec ?? 600, ...input, tier: "override", confidence: input.source === "agent" ? "guessed" : "declared" }, comp?.scripts ?? {}, comp?.packageManager ?? profile?.packageManager ?? null), comp, profile);
+  const cmd = withGoTestFlags(withVenvPath(checkOnlyCommand({ id, timeoutSec: input.timeoutSec ?? 600, ...input, tier: "override", confidence: input.source === "agent" ? "guessed" : "declared" }, comp?.scripts ?? {}, comp?.packageManager ?? profile?.packageManager ?? null), comp, profile));
   cmds.push(cmd);
   const kept = applyOverrides(cmds);
   cmds.splice(0, cmds.length, ...kept);
   return cmd;
+}
+
+// Ensure user-added `go test` overrides disable Go's test cache (`-count=1`) and emit per-test
+// pass/fail counts (`-v`, unless `-json` is already requested) so network experiments and test
+// counts remain accurate.
+function withGoTestFlags(cmd: ContractCommand): ContractCommand {
+  if (cmd.kind !== "test") return cmd;
+  const { env, body } = splitLeadingEnvTokens(cmd.command);
+  if (!/^go\s+test(?:\s|$)/.test(body)) return cmd;
+  const flags: string[] = [];
+  if (!/(?:^|\s)(?:-v|-test\.v|-json)(?:\s|$)/.test(body)) flags.push("-v");
+  if (!/(?:^|\s)-count(?:=|\s|$)/.test(body)) flags.push("-count=1");
+  if (!flags.length) return cmd;
+  const updated = body.replace(/^go\s+test\b/, `go test ${flags.join(" ")}`);
+  return { ...cmd, command: env.length ? `${env.join(" ")} ${updated}` : updated };
 }
 
 // A Python component's tools (ruff, mypy, pytest) live in the virtualenv the audit's install makes,

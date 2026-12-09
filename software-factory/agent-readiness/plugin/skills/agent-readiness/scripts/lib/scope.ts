@@ -1327,8 +1327,8 @@ export function completedReplayComponents(
     const cutByBudget = compEvs.some((e) => e.blocked === BUDGET_OUT || (e.condition === "faults" && FAULTS_CUT.test(e.summary)));
     if (cutByBudget) continue;
 
-    const testCmds = commandsFor(audit.contract, comp.id, "test");
-    const requiredCmds = [...commandsFor(audit.contract, comp.id, "build"), ...testCmds, ...commandsFor(audit.contract, comp.id, "lint"), ...commandsFor(audit.contract, comp.id, "typecheck")];
+    const testCmds = commandsFor(audit.contract, comp.id, "test", comp.language);
+    const requiredCmds = [...commandsFor(audit.contract, comp.id, "build", comp.language), ...testCmds, ...commandsFor(audit.contract, comp.id, "lint", comp.language), ...commandsFor(audit.contract, comp.id, "typecheck", comp.language)];
     const hasOwnOrRepoInstall = activeEvs.some((e) => e.kind === "install" && (e.component === comp.id || e.component === "*"));
     const allCmdsRan =
       requiredCmds.length > 0

@@ -38,10 +38,11 @@ export function cosmetic(line: string): boolean {
 const TIMING = /(setTimeout|setInterval|\bsleep|delay|timeout|debounce|throttle|interval|backoff|\bttl\b|maxAge|max_age|\bexpires?\b)/i;
 
 // Conditions with no behaviour a test can observe by flipping: a type checker's import guard
-// (`if TYPE_CHECKING:`), which runs only under the checker, and a script's entry guard
+// (`if TYPE_CHECKING:`), which runs only under the checker, platform/version compatibility guards
+// (`sys.version_info`, `sys.platform`, `os.name`, `platform.system()`), and a script's entry guard
 // (`if __name__ == "__main__":`, `if (!module.parent)`, `require.main === module`), which flipped
 // starts the program, or its server, on import and hangs the run instead of failing a test.
-const UNOBSERVABLE_GUARD = /\bTYPE_CHECKING\b|\b__name__\s*==\s*["']__main__["']|\bmodule\.parent\b|\brequire\.main\s*===?\s*module\b|\bimport\.meta\.main\b/;
+const UNOBSERVABLE_GUARD = /\bTYPE_CHECKING\b|\b__name__\s*==\s*["']__main__["']|\bmodule\.parent\b|\brequire\.main\s*===?\s*module\b|\bimport\.meta\.main\b|\bsys\.version_info\b|\bsys\.platform\b|\bos\.name\b|\bplatform\.system\s*\(/;
 
 // Whether a line's brackets close on it: a statement continued on the next line (`raise Error(`)
 // can't be replaced by one that ends here.

@@ -161,6 +161,7 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
       policy: input.policy,
       tree: input.tree,
       testFiles: input.testFiles,
+      hasDependencies: input.classification.backingStores.length > 0 || input.hasEmulatedDeps,
     });
     runs.push({ run: idx, exitCode: out.exitCode, timedOut: out.timedOut, durationMs: out.durationMs, skipCheck });
     const passed = out.exitCode === 0 && !out.timedOut && skipCheck.ok;
@@ -300,6 +301,7 @@ export interface OfflineStubsCheckInput {
   networkOff: boolean;
   offlineTestOutput: string;
   offlineTestPassed: boolean;
+  hasTestCommand?: boolean;
   offlineTestCounts?: { passed: number; failed: number; total: number } | "unread" | null;
   offlineTestBlocked?: string | null;
   offlineTestFailedOnlyOffline?: boolean;
@@ -380,6 +382,16 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
       outcome: "not_met",
       summary: `${input.classification.component} depends on external APIs (${input.classification.externalApis.join(", ") || input.policy.externalApis}) but declares no local stubbing harness (WireMock, Prism, MSW, VCR, or local stub fixtures)`,
       details: { externalApis: input.classification.externalApis, ...detected, networkOff: true },
+    };
+  }
+
+  if (input.hasTestCommand === false) {
+    return {
+      checkId: "service.offline_stubs",
+      component: input.classification.component,
+      outcome: "not_met",
+      summary: `no test command found for ${input.classification.component} to verify offline stubs`,
+      details: { ...detected, networkOff: true },
     };
   }
 

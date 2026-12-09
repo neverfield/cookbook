@@ -5,7 +5,7 @@ import { exists, listFiles, readText } from "../util.ts";
 // Workflow filename ranking so primary CI/test workflows beat release, docs, lint or benchmark ones.
 const PRIMARY_WORKFLOW = /(^|[-_.])(ci|test|tests|unit(?:tests?)?|check|verify|spec|rspec|phpunit|pytest)([-_.]|\.ya?ml$)/i;
 const SECONDARY_WORKFLOW = /(^|[-_.])(coverage|lint|style|format|e2e(?:[-_]?tests?)?|integration(?:[-_]?tests?)?|compat|i18n|locales?|audit|security|migrations?)([-_.]|\.ya?ml$)/i;
-const NON_TEST_WORKFLOW = /(^|[-_.])(release|publish|deploy|bench|benchmark|docs|nightly|codeql|fuzz|docker|stale|label|triage|dependabot)([-_.]|\.ya?ml$)/i;
+const NON_TEST_WORKFLOW = /(^|[-_.])(release|publish|deploy|bench|benchmark|perf|performance|docs?|nightly|codeql|fuzz|docker|stale|label|triage|dependabot)([-_.]|\.ya?ml$)/i;
 
 export function workflowRank(file: string): number {
   const name = basename(file).toLowerCase();
@@ -15,13 +15,13 @@ export function workflowRank(file: string): number {
   return 1;
 }
 
-const NON_TEST_JOB_NAME = /(^|[-_.])(release|publish|deploy|bench|benchmarks?|perf|docs|nightly|codeql|fuzz|docker|examples?|demos?|samples?)([-_.]|$)/i;
+const NON_TEST_JOB_NAME = /(^|[-_.])(release|publish|deploy|bench|benchmarks?|perf|performance|docs?|nightly|codeql|fuzz|docker|examples?|demos?|samples?|min[-_]?deps?|oldest|lowest|meta[-_]?skill|skill[-_]?discovery)([-_.]|$)/i;
 
 // Within one workflow, how far a command is from the repo's own test step: 0 for an unconditional
-// run step, more for one in a benchmark, docs, release or examples job, one an action runs as its
-// own input (`with: run:`), or one gated by the step's own `if:` to some matrix cells.
-export function stepRank(c: { job?: string; actionInput?: boolean; conditional?: boolean }): number {
-  return (c.job && NON_TEST_JOB_NAME.test(c.job) ? 4 : 0) + (c.actionInput ? 2 : 0) + (c.conditional ? 1 : 0);
+// run step, more for one in a benchmark, docs, release or examples job, a schedule/dispatch-only
+// workflow, one an action runs as its own input (`with: run:`), or one gated by the step's own `if:`.
+export function stepRank(c: { job?: string; actionInput?: boolean; conditional?: boolean; scheduleOrDispatchOnly?: boolean }): number {
+  return (c.job && NON_TEST_JOB_NAME.test(c.job) ? 4 : 0) + (c.scheduleOrDispatchOnly ? 3 : 0) + (c.actionInput ? 2 : 0) + (c.conditional ? 1 : 0);
 }
 
 const NON_HERMETIC_SCRIPT = /(?:^|[:._-])(e2e|integration|int|browser|playwright|cypress|wdio|selenium|docker|compose|smoke|system|acceptance|compat|canary|live|real|remote|bench|benchmark|perf|load|visual|storybook)(?:$|[:._-])/i;
@@ -326,12 +326,49 @@ function unwrapSubshell(raw: string): { text: string; subshell: boolean } {
   return depth === 0 ? { text: s.slice(1, -1).trim(), subshell: true } : { text: s, subshell: false };
 }
 
+const PRIMARY_TRIGGERS = new Set(["push", "pull_request", "pull_request_target", "merge_group", "workflow_call"]);
+
+function isScheduleOrDispatchOnly(lines: string[]): boolean {
+  const triggers: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(?:["']?on["']?):\s*(.*?)\s*(?:#.*)?$/);
+    if (!m) continue;
+    const inline = m[1].trim();
+    if (inline) {
+      if (inline.startsWith("[") && inline.endsWith("]")) {
+        for (const item of inline.slice(1, -1).split(",")) {
+          const t = unquote(item.trim());
+          if (t) triggers.push(t);
+        }
+      } else {
+        const t = unquote(inline);
+        if (t) triggers.push(t);
+      }
+      break;
+    }
+    let eventIndent: number | null = null;
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (!l.trim() || /^\s*#/.test(l)) continue;
+      const ind = indentOf(l);
+      if (ind === 0) break;
+      if (eventIndent === null) eventIndent = ind;
+      if (ind > eventIndent) continue;
+      const key = l.trim().match(/^(?:-\s*)?["']?([\w-]+)["']?(?:\s*:|$)/);
+      if (key) triggers.push(key[1]);
+    }
+    break;
+  }
+  return triggers.length > 0 && !triggers.some((t) => PRIMARY_TRIGGERS.has(t));
+}
+
 export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[] {
   const out: CiCommand[] = [];
   for (const file of files) {
     const path = join(tree, file);
     if (!exists(path)) continue;
     const lines = readText(path).split("\n");
+    const scheduleOrDispatchOnly = isScheduleOrDispatchOnly(lines);
     lines.forEach((l, i) => {
       const m = l.match(RUN);
       if (!m) return;
@@ -366,7 +403,7 @@ export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[
             if (!subshell) stepCwd = next;
             continue;
           }
-          out.push({ file, line: c.line, stepLine, cwd, command: exprs.size ? dropExpressionArgs(part, exprs) : part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}), ...(conditional ? { conditional: true, ifExpr } : {}), ...(actionInput ? { actionInput: true } : {}) });
+          out.push({ file, line: c.line, stepLine, cwd, command: exprs.size ? dropExpressionArgs(part, exprs) : part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}), ...(conditional ? { conditional: true, ifExpr } : {}), ...(actionInput ? { actionInput: true } : {}), ...(scheduleOrDispatchOnly ? { scheduleOrDispatchOnly: true } : {}) });
         }
       }
     });
@@ -479,13 +516,16 @@ export function isMakeTestInvocation(body: string): boolean {
   return TEST_TARGET_NAME.test(m[1]) && (!NON_TEST_TARGET.test(m[1]) || STRONG_TEST_NAME.test(m[1]));
 }
 
-// Finds a runnable `make <target>` test command in CI for `path`.
-export function ciMakeTest(steps: CiCommand[], tree: string, path: string, runnerRe?: RegExp): { command: string; target: string; source: string; env: Record<string, string> } | null {
+// Finds a runnable `make <target>` test command in CI for `path`, including the originating CI step
+// so callers can rank Makefile test steps alongside direct test-runner invocations.
+export function ciMakeTestHit(steps: CiCommand[], tree: string, path: string, runnerRe?: RegExp): { command: string; target: string; source: string; env: Record<string, string>; step: CiCommand; index: number } | null {
   const mf = makefilePath(tree, path);
   if (!mf) return null;
   const rules = parseMakefileRules(readText(mf));
   const defaultTarget = [...rules.keys()].find((k) => !k.startsWith(".") && !k.includes("%")) ?? null;
-  for (const c of steps) {
+  const hits: { command: string; target: string; source: string; env: Record<string, string>; step: CiCommand; index: number }[] = [];
+  for (let index = 0; index < steps.length; index++) {
+    const c = steps[index];
     if (workflowRank(c.file) >= 3) continue;
     if (!isRunnableCiCommand(c.command)) continue;
     const { body } = splitLeadingEnv(c.command);
@@ -496,9 +536,16 @@ export function ciMakeTest(steps: CiCommand[], tree: string, path: string, runne
     const nameMatch = TEST_TARGET_NAME.test(target) && (!NON_TEST_TARGET.test(target) || STRONG_TEST_NAME.test(target));
     const recipeMatch = runnerRe ? targetRuns(rules, target, runnerRe) : false;
     if (!nameMatch && !recipeMatch) continue;
-    return { command: c.command.trim(), target, source: `${c.file}:${c.line}`, env: c.env };
+    hits.push({ command: c.command.trim(), target, source: `${c.file}:${c.line}`, env: c.env, step: c, index });
   }
-  return null;
+  hits.sort((a, b) => workflowRank(a.step.file) - workflowRank(b.step.file) || stepRank(a.step) - stepRank(b.step) || a.index - b.index);
+  return hits[0] ?? null;
+}
+
+// Finds a runnable `make <target>` test command in CI for `path`.
+export function ciMakeTest(steps: CiCommand[], tree: string, path: string, runnerRe?: RegExp): { command: string; target: string; source: string; env: Record<string, string> } | null {
+  const hit = ciMakeTestHit(steps, tree, path, runnerRe);
+  return hit ? { command: hit.command, target: hit.target, source: hit.source, env: hit.env } : null;
 }
 
 function makefileHasTestRule(tree: string, path: string, runnerRe?: RegExp): boolean {

@@ -124,7 +124,9 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
             : `every Level ${c.level} condition is met`;
     out.push({ kind: "level", subject: c.id, result, ran, where: evs.length ? places(audit, evs) : environmentLine(input), happened, rule: c.unproven ? `${rules} Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine.` : rules });
   }
-  for (const c of report.components.excluded) {
+  const excluded = report.components.excluded;
+  const shownExcluded = excluded.length > 20 ? excluded.slice(0, 10) : excluded;
+  for (const c of shownExcluded) {
     const satellite = c.reason.startsWith("not a component");
     out.push({
       kind: "not_assessed",
@@ -134,6 +136,19 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
       where: "not run",
       happened: c.reason,
       rule: satellite ? "Folders that usually hold tests, samples or tooling are listed, not assessed, while the repo has other components." : `Only components on a supported toolchain are assessed, up to the ${rubric.components.maxAssessed} most active by share of recent changes; the support list says which toolchains are supported.`,
+    });
+  }
+  if (excluded.length > 20) {
+    const rest = excluded.slice(10);
+    const reasons = [...new Set(rest.map((c) => c.reason))];
+    out.push({
+      kind: "not_assessed",
+      subject: `${rest.length} additional components`,
+      result: "not assessed",
+      ran: "nothing: the audit runs commands only for assessed components",
+      where: "not run",
+      happened: `${rest.length} more components not assessed (${reasons.slice(0, 3).join("; ")})`,
+      rule: `Only components on a supported toolchain are assessed, up to the ${rubric.components.maxAssessed} most active by share of recent changes; the support list says which toolchains are supported.`,
     });
   }
   return out;
@@ -376,8 +391,8 @@ function repoLevel(input: ModelInput, report: ReportJson): Explanation {
   const active = [...input.active];
   const result = levelResult({ level: m.outcome === "not_assessed" ? null : m.level, couldBe: m.couldBe, unproven: m.unproven, status: m.status });
   const held = m.capReasons.map((k) => `${k.component === "*" ? "repo" : k.component}: ${k.label}, ${stateWord(k.state)} (${k.reason})`);
-  const share = report.executive.unassessed?.share ?? 0;
-  const coverage = share > 0.5 ? ` It covers only ${Math.round((1 - share) * 1000) / 10}% of recent changes: ${report.executive.unassessed!.text}.` : "";
+  const share = input.partial.unassessedShare;
+  const coverage = share > 0.5 ? ` It covers only ${Math.round((1 - share) * 1000) / 10}% of recent changes${report.executive.unassessed ? `: ${report.executive.unassessed.text}` : ""}.` : "";
   const happened = report.maturity.outcome === "not_assessed" ? report.executive.headline : `${m.setBy.length ? `Set by ${list(m.setBy)}` : "No component sets it"}${held.length ? `, held by ${list(held, 6)}` : ""}.${coverage}`;
   return {
     kind: "level",

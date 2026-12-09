@@ -764,27 +764,30 @@ function dockerfilePins(tree: string, dockerfile: string | undefined): { node: b
 function toolchain(tree: string, files: string[], pm: PackageManager | null, components: Component[], dockerfile?: string) {
   const found: string[] = [];
   let missing: string[] = [];
-  const isNode = exists(join(tree, "package.json"));
-  // Python's pin matters when a Python component is built and tested, not because a .py file sits in
-  // testdata/, an example or a helper script of a repo in another language.
-  const isPy = components.length ? components.some((c) => c.language === "py") : files.some((f) => f.endsWith(".py") && !isNonProductPath(f) && !isTestFile(f));
+  const activeComponents = components.some((c) => c.assessed) ? components.filter((c) => c.assessed) : components;
+  const isNode = exists(join(tree, "package.json")) && (activeComponents.length === 0 || activeComponents.some((c) => c.path === "." && (c.language === "ts" || c.language === "js")));
+  // Python's pin matters when an assessed Python component is built and tested, not because a .py file
+  // sits in testdata/, an example, a helper script, or an unassessed excluded component.
+  const isPy = activeComponents.length ? activeComponents.some((c) => c.language === "py") : files.some((f) => f.endsWith(".py") && !isNonProductPath(f) && !isTestFile(f));
   const nodeLang = (c: Component) => c.language === "ts" || c.language === "js";
   if (isNode) nodePins(tree, ".", pm, "", found, missing);
-  for (const c of components.filter((x) => x.path !== "." && nodeLang(x))) {
+  for (const c of activeComponents.filter((x) => x.path !== "." && nodeLang(x))) {
     if (c.packageManager || !isNode) nodePins(tree, c.path, c.packageManager ?? null, ` for ${c.id}`, found, missing);
   }
-  const nodeAnywhere = isNode || components.some((c) => c.packageManager && nodeLang(c));
-  if (isPy && !nodeAnywhere) {
-    if (exists(join(tree, ".python-version"))) found.push(".python-version");
-    else missing.push("the Python version (.python-version)");
+  if (isPy) {
+    if (exists(join(tree, ".python-version")) || activeComponents.some((c) => c.language === "py" && c.path !== "." && exists(join(tree, c.path, ".python-version")))) {
+      found.push(".python-version");
+    } else if (activeComponents.some((c) => c.language === "py") || !exists(join(tree, "package.json"))) {
+      missing.push("the Python version (.python-version)");
+    }
   }
   // A language file pins its own toolchain, such as the go line in go.mod.
-  for (const c of components) {
+  for (const c of activeComponents) {
     const lang = languageFile(c.language);
     if (!lang?.replay) continue;
     const p = lang.replay.pins(tree, c.path);
     found.push(...p.found);
-    missing.push(...p.missing.map((m) => (components.length > 1 ? `${m} for ${c.id}` : m)));
+    missing.push(...p.missing.map((m) => (activeComponents.length > 1 ? `${m} for ${c.id}` : m)));
   }
   const pins = dockerfilePins(tree, dockerfile);
   const image = `.cursor/${dockerfile}`;
@@ -837,9 +840,9 @@ export function instructionFiles(files: string[]): string[] {
     .map((x) => x.f);
 }
 
-// Bun's lockfiles, supported after the rubrics' lists were written. A frozen install has to reproduce
-// them too; the rubric's list still decides which commits count toward shares.
-const LATER_LOCKFILES = ecosystemOf("bun")!.lockfiles;
+// All ecosystem lockfiles (Go, Rust, Ruby, PHP, JVM, .NET, Bun, etc.) beyond the rubric's
+// JS/Python list, so frozen installs and `.cursor/environment.json` overrides recognize them.
+const LATER_LOCKFILES = [...new Set(LANGUAGES.flatMap((l) => [...(l.detect.lockfiles ?? []), ...l.ecosystems.flatMap((e) => e.lockfiles)]))];
 
 const RUNNER_DEPS = /^(vitest|jest|mocha|jasmine|ava|tap|uvu|karma|@playwright\/test|cypress|pytest|nose2?|tox|nox|rspec|minitest|phpunit\/phpunit|pestphp\/pest)$/;
 
@@ -1029,44 +1032,70 @@ const EXTERNAL_VENDOR_SDKS: { vendor: string; re: RegExp }[] = [
   { vendor: "adyen", re: /(?<![\w-])@adyen\/api-library\b|\badyen\b/i },
 ];
 
+function stripTomlComment(line: string): string {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+// True when `]` closes a TOML array outside quoted strings (so PEP 508 extras like
+// `"uvicorn[standard]>=0.30"` never terminate `[project] dependencies` early).
+function hasUnquotedCloseBracket(line: string): boolean {
+  return line.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, "").includes("]");
+}
+
 export function extractPyprojectRuntimeDeps(text: string): string {
   const out: string[] = [];
   const lines = text.split("\n");
   let section = "";
   let inArray = false;
   for (const raw of lines) {
-    const clean = raw.replace(/#.*$/, "");
+    const clean = stripTomlComment(raw);
     const trimmed = clean.trim();
     if (!trimmed) continue;
-    const header = trimmed.match(/^\[([^\]]+)\]$/);
-    if (header) {
-      section = header[1].trim();
-      inArray = false;
-      continue;
+    if (!inArray) {
+      const header = trimmed.match(/^\[([^\]]+)\]$/);
+      if (header) {
+        section = header[1].trim();
+        inArray = false;
+        continue;
+      }
     }
     if (section === "project") {
       if (inArray) {
         out.push(trimmed);
-        if (trimmed.includes("]")) inArray = false;
+        if (hasUnquotedCloseBracket(trimmed)) inArray = false;
         continue;
       }
       const depMatch = trimmed.match(/^dependencies\s*=\s*(\[.*)$/);
       if (depMatch) {
         out.push(depMatch[1]);
-        if (!depMatch[1].includes("]")) inArray = true;
+        if (!hasUnquotedCloseBracket(depMatch[1])) inArray = true;
       }
     } else if (section === "tool.poetry.dependencies") {
       if (!/^python\s*=/.test(trimmed)) out.push(trimmed);
     } else if (section === "tool.flit.metadata") {
       if (inArray) {
         out.push(trimmed);
-        if (trimmed.includes("]")) inArray = false;
+        if (hasUnquotedCloseBracket(trimmed)) inArray = false;
         continue;
       }
       const reqMatch = trimmed.match(/^requires\s*=\s*(\[.*)$/);
       if (reqMatch) {
         out.push(reqMatch[1]);
-        if (!reqMatch[1].includes("]")) inArray = true;
+        if (!hasUnquotedCloseBracket(reqMatch[1])) inArray = true;
       }
     }
   }
@@ -1566,9 +1595,21 @@ export function classifyComponentArchetype(
     }
     const devScript = ["start", "serve", "dev", "preview"].find((s) => Boolean(scripts[s]));
     const devFramework = devDeps.find((d) => NODE_DEV_APP_DEPS.has(d));
-    if ((scripts.start || memberHasStart) && (!hasLibraryPackaging || isRunnableMainServer) && !hasBin && !isElectronApp) {
+    const isFrontendDevStart = Boolean(
+      isWebSpaApp ||
+        (devFramework &&
+          /^(?:vite|react-dom|vue|svelte|storybook|@storybook\/react)$/.test(devFramework) &&
+          !svcDep &&
+          backingStores.length === 0 &&
+          artifacts.composeFiles.length === 0 &&
+          !servingDockerfile &&
+          /\b(?:vite|webpack|react-scripts|parcel|storybook|workspace\s+\S+\s+start)\b/.test(scripts.start ?? "")),
+    );
+    if ((scripts.start || memberHasStart) && (!hasLibraryPackaging || isRunnableMainServer) && !hasBin && !isElectronApp && !isFrontendDevStart) {
       serviceSignals.push(scripts.start ? "package.json start script" : "workspace member start script");
-    } else if (devScript && devFramework && !hasLibraryPackaging && !svcDep && !appDep && !isElectronApp && !hasBin) {
+    } else if (isFrontendDevStart && !isWebSpaApp && appSignals.length === 0) {
+      appSignals.push(`frontend dev server (${devFramework})`);
+    } else if (devScript && devFramework && !hasLibraryPackaging && !svcDep && !appDep && !isElectronApp && !hasBin && !isFrontendDevStart) {
       ambiguousDevSignals.push(`\`${devScript}\` script with devDependency ${devFramework} and no library packaging or runtime server dependency`);
     }
   } else if (comp.language === "py") {
@@ -1607,8 +1648,17 @@ export function classifyComponentArchetype(
       }
     }
     if (svcHit) serviceSignals.push(`Python server dependency (${svcHit})`);
+    // Do not classify a Python framework/library repo as an `app` merely because its root workspace
+    // pyproject.toml lists its own published package (e.g. `streamlit` with `[tool.uv.sources]`).
+    const ownPyNames = new Set(
+      [
+        comp.id.toLowerCase(),
+        ...[...allText.matchAll(/^name\s*=\s*["']([^"']+)["']/gm)].map((m) => m[1].toLowerCase()),
+        ...[...allText.matchAll(/^\s*([A-Za-z0-9._-]+)\s*=\s*\{[^}]*\bpath\s*=/gm)].map((m) => m[1].toLowerCase()),
+      ].filter(Boolean),
+    );
     const appHit = runtimeText.match(PY_APP_DEPS)?.[1];
-    if (appHit) appSignals.push(`Python app framework (${appHit})`);
+    if (appHit && !ownPyNames.has(appHit.toLowerCase())) appSignals.push(`Python app framework (${appHit})`);
     if (artifacts.appConfigs.some((f) => /(^|\/)manage\.py$/.test(f))) appSignals.push("Django manage.py");
     const hasConsoleScripts = /^\[project\.scripts\]|^\[tool\.poetry\.scripts\]|console_scripts/m.test(allText);
     const isFrameworkLib = publishedLibrary && (/Framework ::/.test(allText) || !/Environment :: Console/.test(allText));

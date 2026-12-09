@@ -1159,7 +1159,7 @@ function categorize(cmd: string, tree?: string, dir?: string): InstructionItem["
 }
 
 // A path the build writes, so a fresh checkout doesn't have it: "baselines are written below `out/`".
-const GENERATED = /\b(is|are|gets?|get)\s+(written|generated|emitted|produced)\s+(below|under|to|into|in)\b/i;
+const GENERATED = /\b(?:(?:is|are|gets?|get|will\s+be)\s+)?(?:written|generated|emitted|produced)\s+(?:below|under|to|into|in)\b/i;
 // A path that lives only on a contributor's machine: "configs generated locally and not committed".
 const NOT_COMMITTED = /\b(not (committed|checked in|tracked)|generated locally|git-?ignored)\b/i;
 // Folders a tool writes as it runs: caches, virtualenvs, build and output folders, such as
@@ -1411,6 +1411,12 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
       // A vendored skill's paths belong to its own workflow, such as the plans it writes, not this repo.
       if (e.kind === "path" && thirdParty) continue;
       if (e.kind === "path") {
+        // Root-relative links like `/develop/api-reference/...` are docs website routes unless the
+        // target exists at the repository root.
+        if (e.via === "link" && e.text.startsWith("/")) {
+          const rooted = e.text.replace(/^\/+/, "").replace(/\/$/, "");
+          if (!rooted || !existsExact(tree, rooted)) continue;
+        }
         // `./internal/appsec/...` is Go's pattern for a folder and everything under it.
         const rel = e.text.replace(/\/\.\.\.$/, "").replace(/\/$/, "");
         const fromFile = normalize(join(fileDir, rel));
@@ -1425,7 +1431,7 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
           if (madeAnywhere.some((d) => within(normalize(rel), d))) continue;
           // Written in prose, ../x is relative to the reader's working directory, such as a sibling worktree.
           if (e.via !== "link" && normalize(rel).startsWith("..")) continue;
-          if (e.via === "code" && (BUILD_OUTPUT.test(normalize(rel)) || MADE_SEGMENT.test(`${normalize(rel)}/`) || PATH_TEMPLATE.test(rel) || HOST.test(rel))) continue;
+          if (e.via === "code" && (BUILD_OUTPUT.test(`${normalize(rel)}/`) || MADE_SEGMENT.test(`${normalize(rel)}/`) || PATH_TEMPLATE.test(rel) || HOST.test(rel))) continue;
           // `./jellyfin` is the program the build writes, as a command it would be `built-program`.
           if (e.via === "code" && /^\.\/[\w-]+$/.test(e.text)) continue;
           if (e.via === "code" && !rel.includes("/")) {
@@ -1541,7 +1547,7 @@ function isText(path: string): boolean {
 // Tests, fixtures, docs, examples, local dev configs, vendored/generated files and scanner configs
 // are full of dummy keys, so a hit there is listed for review instead of holding every component below Level 2.
 const NOT_SHIPPED: { re: RegExp; where: string }[] = [
-  { re: /(^|\/)(tests?|__tests__|specs?|e2e|evals?|fixtures?|__fixtures__|test[-_]?data|__mocks__|mocks?|stubs?|fakes?|__snapshots__|snapshots?|golden|benches|benchmarks|perf|perfs|fuzz|fuzzing|corpus|proptest-regressions|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|integration|tests?[-_](utils?|helpers?|support|setup)|testing|factories)\/|\.(test|spec|snap|snapshot|golden)(?:\.[\w]+)?$|_(test|spec)\.\w+$|[._-](?:stub|fake)\.\w+$|(^|\/)(?:test|stub|fake)[_-][^/]+$|(^|\/)conftest\.py$/i, where: "test" },
+  { re: /(^|\/)(tests?|__tests__|specs?|e2e|e2e[-_][^/]+|[^/]+[-_]e2e|evals?|fixtures?|__fixtures__|test[-_]?data|__mocks__|mocks?|stubs?|fakes?|__snapshots__|snapshots?|golden|benches|benchmarks|perf|perfs|fuzz|fuzzing|corpus|proptest-regressions|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|integration|tests?[-_](utils?|helpers?|support|setup)|testing|factories)\/|\.(test|spec|snap|snapshot|golden)(?:\.[\w]+)?$|_(test|spec)\.\w+$|[._-](?:stub|fake)\.\w+$|(^|\/)(?:test|stub|fake)[_-][^/]+$|(^|\/)conftest\.py$/i, where: "test" },
   { re: /(^|\/)(generated|__generated__|dist|build|coverage)\/|[._-]generated\.[a-z]+$|\.gen\.(?:go|ts|js|rs|py)$|\.pb\.(?:go|ts|js|cc|h)$|_pb2(?:_grpc)?\.py$|\.g\.(?:dart|cs)$|\.freezed\.dart$|\.designer\.cs$|\.min\.(?:js|css)$|\.bundle\.js$|\.map$/i, where: "generated" },
   { re: /(^|\/)(?:vendor|third[-_]?party|3rd[-_]?party|extern|submodules)\//i, where: "vendored" },
   { re: /(^|\/)(docs?(?:[-._]v?\d+)?|documentation|examples?|samples?|demos?|codelabs?|tutorials?|guides?|cookbook|walkthroughs?|book|manual|wiki|playgrounds?|sandboxes?|starters?|boilerplates?|scaffolds?|skeletons?|website|docs-site)\/|\.(md|mdx|rst|adoc|org|tex|pod)$|(^|\/)(?:README|CHANGELOG|CHANGES|HISTORY|CONTRIBUTING|SECURITY|UPGRADING|MIGRATING|AUTHORS|LICENSE|NOTICE)(?:\.[a-z0-9]+)?$|(^|\/)\.env(?:\.[\w-]+)*\.(?:example|sample|template|tmpl|dist|defaults?|demo)(?:\.local)?$|(^|\/)(?:example|sample|template|tmpl|dist|defaults?|demo)\.env$|(^|\/)env\.(?:example|sample|template|tmpl|dist|defaults?|demo)$|\.(?:example|sample|template|tmpl|dist|defaults?)$|\.(?:example|sample|template|tmpl|dist)\.[a-z0-9_-]+$|(^|\/)(?:example|sample|template)[._-][\w.-]+\.(?:ya?ml|json|toml|ini|cfg|conf|properties|xml|hcl|tf|env)$|(^|\/)values[.-](?:example|sample|template)\.ya?ml$|(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.schema\.json$/i, where: "docs or example" },

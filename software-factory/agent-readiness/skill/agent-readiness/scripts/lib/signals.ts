@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { verifySkills } from "./assets.ts";
+import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
 import type { LoadedPolicy } from "./policy.ts";
 import { classifyProfileArchetypes, extractPyprojectRuntimeDeps, readPackageJson } from "./profile.ts";
 import type { ContractCommand, Profile, Signal } from "./types.ts";
@@ -47,7 +48,7 @@ const LONG_AGENTS_MD = 900;
 
 function envSignal(tree: string, files: string[]): Signal {
   const reads = new Set<string>();
-  for (const f of files.filter((x) => SOURCE.test(x) && !SKIP.test(x) && !/(\.test\.|\.spec\.|(^|\/)tests?\/)/.test(x))) {
+  for (const f of files.filter((x) => SOURCE.test(x) && !SKIP.test(x) && !isTestFile(x) && !isNonProductPath(x))) {
     const text = readText(join(tree, f));
     for (const re of ENV_READS) for (const m of text.matchAll(re)) if (!AMBIENT.has(m[1])) reads.add(m[1]);
   }
@@ -94,8 +95,9 @@ function isolationSignal(tree: string, files: string[], profile: Profile): Signa
   if (env?.start) check(`${env.path} start`, env.start);
   for (const f of files.filter((x) => (/(^|\/)Makefile$/.test(x) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(x)) && !isExcludedSignalPath(x, profile))) check(f, readText(join(tree, f)));
   for (const f of files.filter((x) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(x) && !isExcludedSignalPath(x, profile))) {
-    const port = readText(join(tree, f)).match(COMPOSE_PORT);
-    if (port) hits.push(`${f} publishes fixed host port ${port[1]}`);
+    for (const port of readText(join(tree, f)).matchAll(new RegExp(COMPOSE_PORT.source, "gm"))) {
+      hits.push(`${f} publishes fixed host port ${port[1]}`);
+    }
   }
   const unique = [...new Set(hits)];
   return {

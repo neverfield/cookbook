@@ -57,7 +57,46 @@ export function addEvidence(audit: Audit, e: Omit<Evidence, "id" | "at" | "super
     ...(e.attribution ? { attribution: { ...e.attribution, detail: clean(e.attribution.detail) } } : {}),
   };
   const key = evidenceKey(ev);
-  if (key) for (const old of audit.evidence) if (!old.supersededBy && evidenceKey(old) === key) old.supersededBy = ev.id;
+  const activeContractIds = new Set((audit.contract ?? []).map((c) => c.id));
+  const evLane = ev.where === "container" || ev.where === "fresh_copy" || ev.where === "disposable_vm" ? "replay" : ev.where;
+  const evCanary = ev.canary ? `canary:${ev.canary.kind ?? "typecheck"}` : "";
+  const replacedCommands = new Set(ev.contractId ? (audit.contract?.find((c) => c.id === ev.contractId)?.replaces ?? []) : []);
+  if (key) {
+    for (const old of audit.evidence) {
+      if (old.supersededBy) continue;
+      if (evidenceKey(old) === key) {
+        old.supersededBy = ev.id;
+        continue;
+      }
+      // When `contract add` replaces an old command, the new command gets a fresh `contractId`
+      // while the replaced command is no longer in `audit.contract`. Supersede the retired
+      // command's prior evidence for the same check, condition, component, and lane so stale
+      // failures don't linger in the report or score after re-replay.
+      if (
+        ev.contractId &&
+        old.contractId &&
+        old.contractId !== ev.contractId &&
+        !activeContractIds.has(old.contractId) &&
+        old.checkId === ev.checkId &&
+        (old.condition ?? "") === (ev.condition ?? "") &&
+        (old.component ?? "*") === (ev.component ?? "*") &&
+        (old.where === "container" || old.where === "fresh_copy" || old.where === "disposable_vm" ? "replay" : old.where) === evLane &&
+        (old.canary ? `canary:${old.canary.kind ?? "typecheck"}` : "") === evCanary
+      ) {
+        old.supersededBy = ev.id;
+        continue;
+      }
+      if (
+        replacedCommands.size > 0 &&
+        old.condition === "clean.offline" &&
+        (old.component ?? "*") === (ev.component ?? "*") &&
+        old.command &&
+        replacedCommands.has(old.command)
+      ) {
+        old.supersededBy = ev.id;
+      }
+    }
+  }
   audit.evidence.push(ev);
   return ev;
 }

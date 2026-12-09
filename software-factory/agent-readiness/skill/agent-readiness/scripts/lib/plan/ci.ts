@@ -24,6 +24,8 @@ export interface CiCommand {
   ifExpr?: string;
   // A `run:` input to an action (under `with:`), which the action runs its own way, not a run step.
   actionInput?: boolean;
+  // True when the workflow's top-level `on:` triggers only on schedule/dispatch/non-PR events (no push/pull_request).
+  scheduleOrDispatchOnly?: boolean;
 }
 
 // CI configuration files recognized by the scan, including GitHub Actions, GitLab CI,
