@@ -1,6 +1,6 @@
 import type { SecretClass } from "./types.ts";
 import { rustTestLines } from "./languages/rust.ts";
-import { ASSIGNMENT, ENV_ASSIGNMENT, ENV_PLACEHOLDER, EXAMPLE_KEYS, LOCAL_HOST, PATTERNS, PLACEHOLDER, TOKEN_PLACEHOLDER, URL_CREDENTIAL, URL_PLACEHOLDER, describesItself, envSecret, isSecretEnvAssignmentName, placeholderValue, shannonEntropy } from "./redact.ts";
+import { ASSIGNMENT, ENV_ASSIGNMENT, ENV_PLACEHOLDER, EXAMPLE_KEYS, LOCAL_HOST, PATTERNS, PLACEHOLDER, TOKEN_PLACEHOLDER, URL_CREDENTIAL, URL_PLACEHOLDER, assignmentMatch, describesItself, envSecret, isSecretEnvAssignmentName, placeholderValue, shannonEntropy } from "./redact.ts";
 import { sha256 } from "./util.ts";
 
 // Findings become advice, so they are precision-biased: redact.ts hides anything that might be a
@@ -178,8 +178,10 @@ export function scanText(text: string): SecretHit[] {
     ASSIGNMENT.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = ASSIGNMENT.exec(line))) {
-      if (EXAMPLE_KEYS.has(m[2])) generic(m[1], m[2], true);
-      else if (!placeholderValue(m[1], m[2])) generic(m[1], m[2], isExampleGenericValue(m[2]));
+      const hit = assignmentMatch(m);
+      if (!hit) continue;
+      if (EXAMPLE_KEYS.has(hit.value)) generic(hit.key, hit.value, true);
+      else if (!placeholderValue(hit.key, hit.value)) generic(hit.key, hit.value, isExampleGenericValue(hit.value));
     }
     if (hits.some((h) => h.line === i + 1)) return;
     ENV_ASSIGNMENT.lastIndex = 0;
@@ -236,7 +238,8 @@ export function secretValuesAt(text: string, line: number, name?: string): strin
   ASSIGNMENT.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = ASSIGNMENT.exec(raw))) {
-    if (!name || m[1] === name) values.push(m[2]);
+    const hit = assignmentMatch(m);
+    if (hit && (!name || hit.key === name)) values.push(hit.value);
   }
   ENV_ASSIGNMENT.lastIndex = 0;
   const env = ENV_ASSIGNMENT.exec(raw);
@@ -352,7 +355,7 @@ export interface SecretFinding {
 // The review hold is for the app's own code. CI workflows and scripts, a docs site's config, seed
 // data and generated files ship with the repo but not with the app, so a generic value there is
 // listed only. A provider-shaped token in them still blocks: this narrows the hold, not notShipped.
-const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\//i;
+const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)(docs?(?:[-._]v?\d+)?|codelabs?|examples?|vendor)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\//i;
 
 export function appCode(file: string): boolean {
   return !NOT_APP_CODE.test(file) && !/(^|\/)\.gitlab-ci\.ya?ml$/i.test(file);

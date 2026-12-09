@@ -111,7 +111,16 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
     const ran = contract.length ? list(contract.map((k) => { const e = evs.find((x) => x.contractId === k.id); return `${commandAt(k.command, k.cwd)} (${e ? verdictWord(e, rubric) : "not run"})`; }), 6) : "no command: the scan found none to run";
     const result = levelResult(c);
     const held = c.capReasons.map((k) => `${k.label}: ${stateWord(k.state)} (${k.reason})`);
-    const happened = c.level === null ? "no level: the audit has no real check results to give one from" : held.length ? `Held ${c.unproven ? "unproven" : `at Level ${c.level}`} by ${list(held, 6)}` : c.level >= 4 ? "every condition up to Level 4 is met" : `every Level ${c.level} condition is met`;
+    const happened =
+      c.level === null
+        ? c.status === "undetermined"
+          ? `undetermined${held.length ? `: held by ${list(held, 6)}` : ""}`
+          : "no level: the audit has no real check results to give one from"
+        : held.length
+          ? `Held ${c.unproven ? "unproven" : `at Level ${c.level}`} by ${list(held, 6)}`
+          : c.level >= 4
+            ? "every condition up to Level 4 is met"
+            : `every Level ${c.level} condition is met`;
     out.push({ kind: "level", subject: c.id, result, ran, where: evs.length ? places(audit, evs) : environmentLine(input), happened, rule: c.unproven ? `${rules} Unproven is its own result: no Level 1 check failed, and the ones left were blocked on this machine.` : rules });
   }
   for (const c of report.components.excluded) {

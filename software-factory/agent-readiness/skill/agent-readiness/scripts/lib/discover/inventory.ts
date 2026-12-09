@@ -102,6 +102,9 @@ const MIGRATION_PATH = /(^|\/)(?:migrations?|db\/migrate|prisma\/migrations|alem
 const COMPOSE_FILE = /(^|\/)(?:\.agent-readiness\/compose\.test\.ya?ml|(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml)$/i;
 const DOCKERFILE = /(^|\/)Dockerfile(?:\.[\w.-]+)?$/;
 const API_SPEC_FILE = /(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.proto$|\.(?:graphql|gql)$|\.schema\.json$/i;
+// Non-product folders nested under a component (examples, codelabs, docs, installers) whose
+// manifests/configs/compose files should not classify the parent component as a service or app.
+const NON_PRODUCT_ARTIFACT_SEG = /^(?:examples?|samples?|demos?|codelabs?|docs?(?:[-._]v?\d+)?|documentation|website|installers?)$/i;
 const APP_CONFIG_FILE = /(^|\/)(?:next|nuxt|astro|svelte|remix)\.config\.[cm]?[jt]s$|(^|\/)(?:angular\.json|manage\.py|artisan|bin\/console|config\/application\.rb)$/;
 const ENTRY_POINT_FILE = /(^|\/)(?:cmd\/[^/]+\/main\.go|src\/(?:main|lib)\.rs|main\.go|bin\/[^/]+)$/;
 
@@ -119,10 +122,16 @@ export function componentFiles(files: string[], dir: string, otherComponentDirs:
   });
 }
 
+function isProductArtifact(dir: string, f: string): boolean {
+  const rel = dir === "." ? f : f.slice(dir.length + 1);
+  const segs = rel.split("/").slice(0, -1);
+  return !segs.some((s) => NON_PRODUCT_ARTIFACT_SEG.test(s));
+}
+
 // Durable structural files under a component (or repo root for single-component repos) used for
 // archetype classification, emulation discovery, and contract/migration checks.
 export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = []): StructuralArtifacts {
-  const owned = componentFiles(files, dir, otherComponentDirs, submodules);
+  const owned = componentFiles(files, dir, otherComponentDirs, submodules).filter((f) => isProductArtifact(dir, f));
   return {
     migrations: owned.filter((f) => MIGRATION_PATH.test(f) && !isTestFile(f) && !/_test\.\w+$|(?:^|\/)[^/]+Test\.(?:[cm]?[jt]sx?|go|py|rs|java|kt|kts|scala|groovy|cs|fs|vb|rb|php|swift|dart|ex|exs)$|\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f)),
     composeFiles: owned.filter((f) => COMPOSE_FILE.test(f)),

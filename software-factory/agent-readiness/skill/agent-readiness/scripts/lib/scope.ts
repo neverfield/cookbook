@@ -15,7 +15,7 @@ import { readPackageJson, yarnBerry, yarnPath, yarnPinned } from "./languages/no
 import { UV_WORKSPACE, pyproject } from "./languages/python.ts";
 import { COMPONENTS_FILE, POLICY_FILE, componentPolicy, loadDeclaredComponents, loadPolicyFromHead, loadScopedPolicy } from "./policy.ts";
 import type { DeclaredComponent, LoadedPolicy } from "./policy.ts";
-import { detectPackageManager, discoverLayout, instructionFiles } from "./profile.ts";
+import { detectPackageManager, discoverLayout, instructionFiles, isPinnedSemver } from "./profile.ts";
 import { isCiFile } from "./plan/ci.ts";
 import { ownTestFiles } from "./plan/test-files.ts";
 import { redact, tail } from "./redact.ts";
@@ -538,23 +538,23 @@ function recomputeToolchainForComponents(tree: string, components: Component[], 
       const bunPin = [".bun-version", ".tool-versions"].find((f) => exists(join(tree, dir, f)) || exists(join(tree, f)));
       if (/^bun@/.test(pkg?.packageManager ?? "")) found.push(`${prefix}package.json packageManager`);
       else if (/^bun@/.test(rootPkg?.packageManager ?? "")) found.push("package.json packageManager");
-      else if (pkg?.engines?.bun) found.push(`${prefix}package.json engines.bun`);
-      else if (rootPkg?.engines?.bun) found.push("package.json engines.bun");
+      else if (isPinnedSemver(pkg?.engines?.bun)) found.push(`${prefix}package.json engines.bun`);
+      else if (isPinnedSemver(rootPkg?.engines?.bun)) found.push("package.json engines.bun");
       else if (bunPin) found.push(exists(join(tree, dir, bunPin)) ? `${prefix}${bunPin}` : bunPin);
       else missing.push(`the Bun version${label} (packageManager or engines.bun in package.json)`);
       return;
     }
     const nodePin = [".nvmrc", ".node-version", ".tool-versions"].find((f) => exists(join(tree, dir, f)) || exists(join(tree, f)));
     if (nodePin) found.push(exists(join(tree, dir, nodePin)) ? `${prefix}${nodePin}` : nodePin);
-    else if (pkg?.engines?.node) found.push(`${prefix}package.json engines.node`);
-    else if (rootPkg?.engines?.node) found.push("package.json engines.node");
+    else if (isPinnedSemver(pkg?.engines?.node)) found.push(`${prefix}package.json engines.node`);
+    else if (isPinnedSemver(rootPkg?.engines?.node)) found.push("package.json engines.node");
     else if (pkg?.volta?.node) found.push(`${prefix}package.json volta`);
     else if (rootPkg?.volta?.node) found.push("package.json volta");
     else missing.push(`the Node version${label} (.nvmrc or engines.node)`);
     if (pm === "pnpm" || pm === "yarn") {
       const yp = pm === "yarn" ? yarnPath(tree, dir) : null;
-      if (pkg?.packageManager) found.push(`${prefix}package.json packageManager`);
-      else if (rootPkg?.packageManager) found.push("package.json packageManager");
+      if ((pkg?.packageManager ?? "").toLowerCase().startsWith(`${pm}@`)) found.push(`${prefix}package.json packageManager`);
+      else if ((rootPkg?.packageManager ?? "").toLowerCase().startsWith(`${pm}@`)) found.push("package.json packageManager");
       else if (yp) found.push(`${yp} yarnPath`);
       else missing.push(`the ${pm} version${label} (packageManager in package.json)`);
     }

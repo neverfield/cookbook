@@ -1687,6 +1687,8 @@ function matchCiPython(c: CiCommand, pythonBin: string): string | null {
   }
   const VENV_PREFIX = /^(?:(?:\.\/)?\.?venv\/bin\/)?/;
   const stripped = unwrapped.replace(VENV_PREFIX, "");
+  // Reject CodSpeed benchmark invocations (they are performance benchmarks, not unit test suites).
+  if (/--codspeed\b/.test(stripped)) return null;
   // `python -m <package>.tests` / `python3 -m <package>.tests` / `python -m unittest ...` / `python -m pytest ...`
   const pyMod = stripped.match(/^python(?:3(?:\.\d+)?)?\s+((?:-[A-Za-z0-9]+(?:\s+\S+)?\s+)*-m\s+(?:pytest|unittest|[\w.]+\.tests?)(?:\s+.*)?)$/);
   if (pyMod) return withPrefix(`${pythonBin} ${pyMod[1]}`);
@@ -1696,9 +1698,13 @@ function matchCiPython(c: CiCommand, pythonBin: string): string | null {
   // Django `python manage.py test ...`
   const django = stripped.match(/^python(?:3(?:\.\d+)?)?\s+((?:[\w./-]+\/)?manage\.py\s+test(?:\s+.*)?)$/);
   if (django) return withPrefix(`${pythonBin} ${django[1]}`);
-  // `tox` / `nox` (non-lint)
+  // `tox` / `nox` (non-lint). Reject bare `tox` / `tox run` when no environment selector (`-e` / `TOX_ENV`)
+  // was preserved from CI, because running tox with no selector executes style/docs/min/dev matrix envs.
   const toxNox = stripped.match(/^(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?(tox|nox)(?:\s+(.*))?$/);
   if (toxNox && !TOX_LINT_ONLY.test(toxNox[2] ?? "")) {
+    const args = (toxNox[2] ?? "").trim();
+    const hasToxSelector = /(?:^|\s)(?:-e|--env|-f|-m|--skip-env)\b/.test(args) || Boolean(c.env?.TOX_ENV || c.env?.TOXENV);
+    if (toxNox[1] === "tox" && (!args || /^run\b/.test(args)) && !hasToxSelector) return null;
     return withPrefix(toxNox[2] ? `${pythonBin} -m ${toxNox[1]} ${toxNox[2]}` : `${pythonBin} -m ${toxNox[1]}`);
   }
   // `hatch test ...` or `hatch run ... pytest ...`
@@ -1715,7 +1721,7 @@ function matchCiPython(c: CiCommand, pythonBin: string): string | null {
   return null;
 }
 
-const NON_HERMETIC_PY = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmark|bench)(?:$|[\s/:._=-])/i;
+const NON_HERMETIC_PY = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmarks?|bench|codspeed)(?:$|[\s/:._=-])/i;
 
 // A CI step that runs one of the repo's own shell scripts which runs the tests, such as
 // `uv run --no-sync bash scripts/test-cov.sh`: the script as CI calls it, without the runner prefix.
@@ -1922,25 +1928,132 @@ function pythonImage(tree: string, dir: string, pm: Profile["packageManager"]): 
 
 const PY_MANAGERS = new Set<Profile["packageManager"]>(["pip", "uv", "poetry"]);
 
-function pythonCommands(tree: string, c: Component, ctx: ContractContext): ContractCommand[] {
-  const test = pythonTest(tree, c.path, c.packageManager ?? ctx.profile.packageManager, c.stack === "uv-workspace" && c.path !== "." && !c.packageManager, ctx);
-  return test
-    ? [
-        {
-          id: `cmd-${c.id}-test`,
-          kind: "test",
+function pythonCiChecks(tree: string, c: Component, ctx: ContractContext): ContractCommand[] {
+  const pm = c.packageManager ?? ctx.profile.packageManager;
+  const workspaceMember = c.stack === "uv-workspace" && c.path !== "." && !c.packageManager;
+  const up = workspaceMember ? c.path.split("/").map(() => "..").join("/") + "/" : "";
+  const venvBinDir = pm === "uv" || pm === "poetry" ? `${up}.venv/bin` : `${VENV}/bin`;
+  const steps = ciForPath(ctx.ci(), tree, c.path);
+  const out: ContractCommand[] = [];
+  let hasLint = false;
+  let hasTypecheck = false;
+
+  for (const step of steps) {
+    if (workflowRank(step.file) >= 3 || !isRunnableCiCommand(step.command)) continue;
+    const { prefix, body } = splitLeadingEnv(step.command);
+    const unwrapped = body.replace(UV_RUN_PREFIX, "").replace(POETRY_RUN_PREFIX, "").trim().replace(/^(?:(?:\.\/)?\.?venv\/bin\/)?/, "");
+    const withEnv = (cmd: string) => (prefix ? `${prefix} ${cmd}` : cmd);
+
+    if (!hasLint) {
+      const lintMatch = unwrapped.match(/^(ruff\s+check(?:\s+.*)?|flake8(?:\s+.*)?|pre-commit\s+run(?:\s+.*)?)$/);
+      if (lintMatch && !/--fix\b/.test(lintMatch[1])) {
+        const useOriginal = /^pre-commit\b/.test(lintMatch[1]) && UV_RUN_PREFIX.test(body);
+        const cmd = useOriginal ? step.command : withEnv(`${venvBinDir}/${lintMatch[1]}`);
+        out.push({
+          id: `cmd-${c.id}-lint`,
+          kind: "lint",
           component: c.id,
           cwd: c.path,
-          command: test.command,
-          source: test.source ?? c.manifest ?? "readiness",
-          reason: test.reason ?? "discovered test runner",
+          command: cmd,
+          source: `${step.file}:${step.line}`,
+          reason: "the lint command CI runs",
           timeoutSec: ctx.timeoutSec,
-          tier: test.tier,
-          confidence: test.confidence,
-          ...(test.env && Object.keys(test.env).length ? { env: test.env } : {}),
-        },
-      ]
-    : [];
+          tier: "ci",
+          confidence: "declared",
+          ...(Object.keys(step.env).length ? { env: step.env } : {}),
+        });
+        hasLint = true;
+      } else {
+        const scriptMatch = unwrapped.match(/^(?:(?:bash|sh)\s+)?((?:\.\/)?[\w./-]*lint[\w./-]*\.sh)$/);
+        if (scriptMatch) {
+          try {
+            const full = containedPath(tree, [step.cwd ?? c.path, scriptMatch[1]], step.file);
+            const scriptText = exists(full) ? readText(full) : "";
+            if (scriptText && /\b(ruff\s+check|flake8|mypy|pyright)\b/.test(scriptText) && !/--fix\b/.test(scriptText)) {
+              out.push({
+                id: `cmd-${c.id}-lint`,
+                kind: "lint",
+                component: c.id,
+                cwd: c.path,
+                command: `PATH="$PWD/${venvBinDir}:$PATH" ${withEnv(unwrapped)}`,
+                source: `${step.file}:${step.line}`,
+                reason: "the lint script CI runs",
+                timeoutSec: ctx.timeoutSec,
+                tier: "ci",
+                confidence: "declared",
+                ...(Object.keys(step.env).length ? { env: step.env } : {}),
+              });
+              hasLint = true;
+            }
+          } catch {
+            // Outside repo; skip.
+          }
+        }
+      }
+    }
+
+    if (!hasTypecheck) {
+      const tcMatch = unwrapped.match(/^(mypy(?:\s+.*)?|pyright(?:\s+.*)?|basedpyright(?:\s+.*)?|ty\s+check(?:\s+.*)?)$/);
+      const toxType = unwrapped.match(/^(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?tox\s+(?:run\s+)?-e\s+typing\b.*$/);
+      if (tcMatch) {
+        out.push({
+          id: `cmd-${c.id}-typecheck`,
+          kind: "typecheck",
+          component: c.id,
+          cwd: c.path,
+          command: withEnv(`${venvBinDir}/${tcMatch[1]}`),
+          source: `${step.file}:${step.line}`,
+          reason: "the type-check command CI runs",
+          timeoutSec: ctx.timeoutSec,
+          tier: "ci",
+          confidence: "declared",
+          ...(Object.keys(step.env).length ? { env: step.env } : {}),
+        });
+        hasTypecheck = true;
+      } else if (toxType) {
+        out.push({
+          id: `cmd-${c.id}-typecheck`,
+          kind: "typecheck",
+          component: c.id,
+          cwd: c.path,
+          command: UV_RUN_PREFIX.test(body) ? step.command : withEnv(`${venvBinDir}/python -m ${unwrapped.replace(/^python(?:3(?:\.\d+)?)?\s+-m\s+/, "")}`),
+          source: `${step.file}:${step.line}`,
+          reason: "the type-check command CI runs",
+          timeoutSec: ctx.timeoutSec,
+          tier: "ci",
+          confidence: "declared",
+          ...(Object.keys(step.env).length ? { env: step.env } : {}),
+        });
+        hasTypecheck = true;
+      }
+    }
+  }
+  return out;
+}
+
+function pythonCommands(tree: string, c: Component, ctx: ContractContext): ContractCommand[] {
+  const test = pythonTest(tree, c.path, c.packageManager ?? ctx.profile.packageManager, c.stack === "uv-workspace" && c.path !== "." && !c.packageManager, ctx);
+  const checks = pythonCiChecks(tree, c, ctx);
+  return [
+    ...checks,
+    ...(test
+      ? [
+          {
+            id: `cmd-${c.id}-test`,
+            kind: "test" as const,
+            component: c.id,
+            cwd: c.path,
+            command: test.command,
+            source: test.source ?? c.manifest ?? "readiness",
+            reason: test.reason ?? "discovered test runner",
+            timeoutSec: ctx.timeoutSec,
+            tier: test.tier,
+            confidence: test.confidence,
+            ...(test.env && Object.keys(test.env).length ? { env: test.env } : {}),
+          },
+        ]
+      : []),
+  ];
 }
 
 // pytest and unittest. Picks whichever summary appears last in stdout and reads unittest's FAILED

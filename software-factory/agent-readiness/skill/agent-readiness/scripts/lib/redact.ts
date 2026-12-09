@@ -61,7 +61,19 @@ export const EXAMPLE_KEYS = new Set([
   "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY",
 ]);
 
-export const ASSIGNMENT = /\b(api[_-]?key|secret|token|password|passwd)\b\s*[:=]\s*["']([^"'\s]{12,})["']/gi;
+// Match key = "val", key: "val", or "key": "val" with matching value quotes, without letting a
+// closing quote on a UI label (e.g. minified JS `"Password:"),h?E.a.createElement("`) span into code.
+export const ASSIGNMENT = /(?<![A-Za-z0-9_])(?:(["'])(api[_-]?key|secret|token|password|passwd)\1|(?<!["'])(api[_-]?key|secret|token|password|passwd))\b\s*[:=]\s*(["'])([^"'\s]{12,})\4/gi;
+// Minified JS/TS code sitting between a closing label quote and the next string literal
+// (e.g. `"Enter Password:"),h?E.a.createElement("input"` -> `),h?E.a.createElement(`).
+const CLOSING_QUOTE_CODE = /^[)\]}][,;:)?.+\-*/&|!]|^[),;].*\(/;
+
+export function assignmentMatch(m: RegExpExecArray): { key: string; value: string } | null {
+  const key = m[2] ?? m[3];
+  const value = m[5];
+  if (!key || !value || CLOSING_QUOTE_CODE.test(value)) return null;
+  return { key, value };
+}
 // A .env line, shell export or Compose environment entry: `API_KEY=abc...`, `export DB_PASSWORD=...`,
 // `JWT_SECRET="..."`, `- SECRET_KEY=...`, `JWT_SECRET: "..."`. None puts spaces around `=`; code and
 // Terraform (`X_API_KEY = local.arn`) do. A leading `#` covers a commented line and the TAP output of
@@ -155,7 +167,11 @@ export function redact(text: string, extraValues: string[] = []): string {
     if (value && value.length >= 4) out = out.split(value).join("[redacted:env]");
   }
   for (const p of PATTERNS) out = out.replace(p.re, (whole) => (!p.keyShaped || p.keyShaped(whole) ? `[redacted:${p.type}]` : whole));
-  out = out.replace(ASSIGNMENT, (whole, key: string, value: string) => (placeholderValue(key, value) ? whole : whole.replace(value, "[redacted:secret]")));
+  out = out.replace(ASSIGNMENT, (whole, _kq: string | undefined, k1: string | undefined, k2: string | undefined, _vq: string, value: string) => {
+    const key = k1 ?? k2 ?? "";
+    if (!key || CLOSING_QUOTE_CODE.test(value) || placeholderValue(key, value)) return whole;
+    return whole.replace(value, "[redacted:secret]");
+  });
   out = out.replace(ENV_IN_OUTPUT, (whole, head: string, name: string, quote: string | undefined, quoted: string | undefined, _bare: string, bare: string | undefined) => {
     const value = quoted ?? bare ?? "";
     return envSecret(name, value) ? `${head}${quote ?? ""}[redacted:secret]${quote ?? ""}` : whole;

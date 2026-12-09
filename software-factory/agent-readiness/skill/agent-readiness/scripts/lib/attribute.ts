@@ -49,6 +49,7 @@ export interface AttributionInput {
   result: Evidence["result"];
   kind?: CommandKind;
   where: Where;
+  network?: "cut" | "on";
   command?: string;
   blocked?: string;
   diagnosis?: Diagnosis;
@@ -169,9 +170,15 @@ function recorded(ev: AttributionInput, d: Diagnosis, auditsImage: boolean): Att
   if (runner) return undetermined(`the test runner ${runner} wasn't there to run the tests, so the audit's install may have left it out`);
   const containerPy = containerMissingPythonModule(ev, d);
   if (containerPy) return containerPy;
-  if (d.cause === "missing_library") return auditsImage ? undetermined(`${d.detail} from the image the audit picked`) : { verdict: "repo", basis: "known_cause", detail: `${d.detail} from the repo's declared image` };
-  if (ev.kind === "install" && d.cause === "unknown" && !d.fromTool && auditsImage) return undetermined(`the install failed in an image the audit picked, and its output doesn't say why (${d.detail})`);
-  if (ev.kind === "test" && d.cause === "network") return undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
+  const placePhrase = ev.where === "container" ? "the image the audit picked" : "this machine";
+  const inPlacePhrase = ev.where === "container" ? "in an image the audit picked" : "on this machine";
+  if (d.cause === "missing_library") return auditsImage ? undetermined(`${d.detail} from ${placePhrase}`) : { verdict: "repo", basis: "known_cause", detail: `${d.detail} from the repo's declared image` };
+  if (ev.kind === "install" && d.cause === "unknown" && !d.fromTool && auditsImage) return undetermined(`the install failed ${inPlacePhrase}, and its output doesn't say why (${d.detail})`);
+  if ((ev.kind === "test" || ev.kind === "typecheck") && d.cause === "network") {
+    return ev.network === "on"
+      ? undetermined(`${d.detail} (with the network on)`)
+      : undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
+  }
   return { verdict: "repo", basis: ev.where === "container" || ev.where === "disposable_vm" ? "canary" : "known_cause", detail: d.detail };
 }
 
@@ -219,13 +226,19 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   const policy = policyOf(d, ev.kind, auditsImage);
   if (policy === "machine") return d.cause === "resource" ? undetermined(`${d.detail}, a limit of this machine or the audit's container rather than of the repo`) : { verdict: "environment", basis: "known_cause", detail: d.detail };
   if (policy === "access") return { verdict: "environment", basis: "known_cause", detail: `${d.detail}: it needs access the audit wasn't given` };
-  if (d.cause === "missing_library" && auditsImage) return undetermined(`${d.detail} from the image the audit picked`);
-  if (ev.kind === "test" && d.cause === "network") return undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
+  const placePhrase = ev.where === "container" ? "the image the audit picked" : "this machine";
+  const inPlacePhrase = ev.where === "container" ? "in an image the audit picked" : "on this machine";
+  if (d.cause === "missing_library" && auditsImage) return undetermined(`${d.detail} from ${placePhrase}`);
+  if ((ev.kind === "test" || ev.kind === "typecheck") && d.cause === "network") {
+    return ev.network === "on"
+      ? undetermined(`${d.detail} (with the network on)`)
+      : undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
+  }
   const ctx = ev.context;
   // F2: the toolchain is the one the repo declares.
-  if (ctx && auditsImage && !ctx.toolchain.ok) return undetermined(`${d.detail}, but ${ctx.toolchain.why} in the image the audit picked, so it may not be the toolchain the repo uses`);
+  if (ctx && auditsImage && !ctx.toolchain.ok) return undetermined(`${d.detail}, but ${ctx.toolchain.why} ${ev.where === "container" ? "in the image the audit picked" : "on this machine"}, so it may not be the toolchain the repo uses`);
   const wholesale = ev.kind === "install" || ev.kind === "build";
-  if (ctx && auditsImage && !ctx.pinned && wholesale) return undetermined(`the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in`);
+  if (ctx && auditsImage && !ctx.pinned && wholesale) return undetermined(ev.where === "container" ? `the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in` : `the ${ev.kind} failed (${d.detail}) on this machine, and the repo pins no toolchain version; pin the toolchain version`);
   // F3: the repo declares the command.
   if (ctx?.tier === "convention" && ctx.ciTaskRunner) return undetermined(`${d.detail}, from a convention fallback while CI runs \`${ctx.ciTaskRunner}\`; run CI's entry point to settle whether the repo's tests pass`);
   if (ctx?.confidence === "guessed") return undetermined(`${d.detail}, from a command the audit guessed (${ctx.tier ?? "convention"}) rather than one the repo declares`);
@@ -234,10 +247,10 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   const signature = signatureOf(ev, d, strict);
   if (!signature) {
     const said = /^>\s|^no output$/.test(d.detail) ? "it stopped without printing a failure of its own" : d.detail;
-    return undetermined(ev.kind === "install" && !d.fromTool ? `the install failed in an image the audit picked, and its output doesn't say why (${said})` : `${said}; the output names no failure of the repo's own, such as a failing test or a compiler error in its files`);
+    return undetermined(ev.kind === "install" && !d.fromTool ? `the install failed ${inPlacePhrase}, and its output doesn't say why (${said})` : `${said}; the output names no failure of the repo's own, such as a failing test or a compiler error in its files`);
   }
   const place = ev.where === "container" || ev.where === "disposable_vm" ? ev.where : "host";
-  const ground: Ground = { kind: "faithful_run", place, toolchain: ctx?.toolchain.ok ? ctx.toolchain.what : auditsImage ? "the audit's image" : "the repo's declared image", command: ctx?.tier ?? "unknown", signature };
+  const ground: Ground = { kind: "faithful_run", place, toolchain: ctx?.toolchain.ok ? ctx.toolchain.what : ev.where === "container" ? (auditsImage ? "the audit's image" : "the repo's declared image") : "this machine's toolchain", command: ctx?.tier ?? "unknown", signature };
   return { verdict: "repo", basis: "faithful_run", detail: d.detail, grounds: [ground] };
 }
 

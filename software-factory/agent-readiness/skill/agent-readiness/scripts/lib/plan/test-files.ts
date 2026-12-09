@@ -13,11 +13,17 @@ export function isComponentTestFile(c: Pick<Component, "language">, file: string
 const under = (path: string, f: string) => path === "." || f.startsWith(`${path}/`);
 
 // The test files a component holds: under its folder, by its language's rule, and in no other
-// component or satellite nested inside it.
+// component or satellite nested inside it. When another language component shares the same root
+// folder (e.g. a Rust workspace with `crates/` alongside a root Node docs `package.json`), files
+// inside the sibling ecosystem's standard directory aren't counted as this component's tests.
 export function componentTestFiles(files: string[], profile: Pick<Profile, "components" | "satellites">, c: Component): string[] {
   const nested = [...profile.components.map((x) => x.path), ...profile.satellites.map((s) => s.path)].filter((p) => p !== c.path && p !== "." && under(c.path, `${p}/`));
+  const siblingOwned: string[] = [];
+  if (c.path === "." && (c.language === "ts" || c.language === "js")) {
+    if (profile.components.some((x) => x.id !== c.id && x.path === "." && x.language === "rust")) siblingOwned.push("crates");
+  }
   const isTest = testRule(c);
-  return files.filter((f) => under(c.path, f) && !nested.some((p) => under(p, f)) && isTest(f));
+  return files.filter((f) => under(c.path, f) && !nested.some((p) => under(p, f)) && !siblingOwned.some((p) => under(p, f)) && isTest(f));
 }
 
 // Count of the test files a component holds. A component with none and no test command has no tests.

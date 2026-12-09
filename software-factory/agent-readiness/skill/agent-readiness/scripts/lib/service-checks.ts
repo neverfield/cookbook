@@ -165,6 +165,16 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
     runs.push({ run: idx, exitCode: out.exitCode, timedOut: out.timedOut, durationMs: out.durationMs, skipCheck });
     const passed = out.exitCode === 0 && !out.timedOut && skipCheck.ok;
     if (!passed) {
+      if (out.timedOut) {
+        return {
+          checkId: "service.emulated_deps",
+          component: input.classification.component,
+          outcome: "blocked",
+          blockedReason: "timeout",
+          summary: `emulated-dependency check blocked: offline run ${idx} timed out or hit the time budget`,
+          details: { runs, stateResetVerified: false, networkOff: true },
+        };
+      }
       const diag = diagnose(out.output, out.timedOut, "test", out.exitCode);
       if (skipCheck.ok && diag.cause === "missing_ref") {
         return {
@@ -186,6 +196,15 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
         component: input.classification.component,
         outcome: "not_met",
         summary: reason,
+        details: { runs, stateResetVerified: false, networkOff: true },
+      };
+    }
+    if (input.testFiles.length === 0 && /\[no test files\]|0 tests?\b|ran 0 tests|collected 0 items/i.test(out.output)) {
+      return {
+        checkId: "service.emulated_deps",
+        component: input.classification.component,
+        outcome: "undetermined",
+        summary: "no tests ran (0 of 0) to verify emulated dependencies",
         details: { runs, stateResetVerified: false, networkOff: true },
       };
     }
@@ -351,6 +370,16 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
       outcome: "undetermined",
       summary: `offline stubs could not be verified because the test suite failed for a non-network reason (${diag?.detail ?? "non-zero exit"})`,
       details: { ...detected, networkOff: true, testDiagnosis: diag?.detail ?? null },
+    };
+  }
+
+  if (input.offlineTestPassed && /\[no test files\]|ran 0 tests|collected 0 items/i.test(input.offlineTestOutput)) {
+    return {
+      checkId: "service.offline_stubs",
+      component: input.classification.component,
+      outcome: "undetermined",
+      summary: "offline stubs could not be verified because no tests ran (0 of 0)",
+      details: { ...detected, networkOff: true },
     };
   }
 
@@ -1092,8 +1121,8 @@ export function validateApiSpecText(path: string, kind: SpecKind, text: string):
       const opens = (trimmed.match(/\{/g) ?? []).length;
       const closes = (trimmed.match(/\}/g) ?? []).length;
       if (opens !== closes) errors.push(`unbalanced braces (${opens} "{" vs ${closes} "}")`);
-      if (!/\b(?:message|service|enum)\s+[A-Za-z_]\w*\s*\{/.test(trimmed)) {
-        errors.push("no message, service, or enum definition found");
+      if (!/\b(?:message|service|enum|extend)\s+[A-Za-z_.][\w.]*\s*\{/.test(trimmed)) {
+        errors.push("no message, service, enum, or extend definition found");
       }
       break;
     }
@@ -1566,6 +1595,15 @@ export function diffGraphqlBreaking(specPath: string, baseText: string, headText
   return changes;
 }
 
+function normalizeJsonSchemaType(t: unknown): string {
+  if (Array.isArray(t)) return [...new Set(t.map((x) => String(x)))].sort().join("|");
+  return String(t);
+}
+
+function formatJsonSchemaType(t: unknown): string {
+  return Array.isArray(t) ? `[${t.map((x) => String(x)).join(", ")}]` : String(t);
+}
+
 export function diffJsonSchemaBreaking(specPath: string, baseText: string, headText: string): BreakingChange[] {
   let base: Record<string, unknown>;
   let head: Record<string, unknown>;
@@ -1576,8 +1614,8 @@ export function diffJsonSchemaBreaking(specPath: string, baseText: string, headT
     return [{ spec: specPath, kind: "json_schema", rule: "invalid_schema", detail: `failed to parse JSON Schema ${specPath}` }];
   }
   const changes: BreakingChange[] = [];
-  const baseProps = (base.properties as Record<string, { type?: string }> | undefined) ?? {};
-  const headProps = (head.properties as Record<string, { type?: string }> | undefined) ?? {};
+  const baseProps = (base.properties as Record<string, { type?: string | string[] }> | undefined) ?? {};
+  const headProps = (head.properties as Record<string, { type?: string | string[] }> | undefined) ?? {};
   const baseReq = new Set((base.required as string[] | undefined) ?? []);
   const headReq = new Set((head.required as string[] | undefined) ?? []);
 
@@ -1585,8 +1623,8 @@ export function diffJsonSchemaBreaking(specPath: string, baseText: string, headT
     const hDef = headProps[prop];
     if (!hDef) {
       changes.push({ spec: specPath, kind: "json_schema", rule: "property_removed", detail: `removed JSON Schema property "${prop}"` });
-    } else if (bDef?.type && hDef?.type && bDef.type !== hDef.type) {
-      changes.push({ spec: specPath, kind: "json_schema", rule: "property_type_changed", detail: `changed JSON Schema property "${prop}" type from ${bDef.type} to ${hDef.type}` });
+    } else if (bDef?.type !== undefined && hDef?.type !== undefined && normalizeJsonSchemaType(bDef.type) !== normalizeJsonSchemaType(hDef.type)) {
+      changes.push({ spec: specPath, kind: "json_schema", rule: "property_type_changed", detail: `changed JSON Schema property "${prop}" type from ${formatJsonSchemaType(bDef.type)} to ${formatJsonSchemaType(hDef.type)}` });
     }
   }
   for (const req of headReq) {
@@ -1664,6 +1702,7 @@ export function checkApiBreakingDiff(input: ApiBreakingDiffInput): ServiceCheckR
       continue;
     }
     compared++;
+    if (baseText === headText) continue;
     allChanges.push(...diffSpecBreaking(spec.path, spec.kind, baseText, headText));
   }
 
@@ -1716,7 +1755,7 @@ function extractWireMockStubRoutes(tree: string, stubFiles: string[]): { file: s
 }
 
 export function checkExternalApiFidelity(input: ExternalFidelityInput): ServiceCheckReport {
-  const gate = checkArchetypeApplicability("api.external_fidelity", input.classification, input.classification.externalApis.length > 0);
+  const gate = checkArchetypeApplicability("api.external_fidelity", input.classification, false);
   if (gate) return gate;
 
   const mode: ExternalApiMode | undefined = input.policy.externalApis;

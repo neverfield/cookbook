@@ -491,7 +491,26 @@ function checkSource(read: CommitReader, profile: Profile, input: { component: s
     // turn the check into one that always passes.
     const exact = on.includes(command);
     if (!exact && CHAINED.test(command)) fail(`\`${command}\` chains commands; add each one the repo defines on its own, citing where with --source file:line.`);
-    const named = exact || (script !== null && BARE_SCRIPT.test(command) && on.some((c) => scriptOf(c) === script));
+    // Makefile target definition line (e.g. `test:` or `unit-test: deps` for `--cmd "make test"`).
+    const makeCited = /(?:^|\/)(?:GNUmakefile|makefile|Makefile)$/.test(cited[1]) ? command.match(/^make\s+([\w./-]+)$/) : null;
+    const makeTargetMatch = Boolean(makeCited && makeRuleFor(makeTargets(line), makeCited[1]));
+    // pyproject.toml tool config (`[tool.pytest...]`, `[tool.mypy]`, or TOML string-array command like `["pytest", "-v", "--tb=short"]` / `["mypy"]`).
+    let tomlRunnerMatch = false;
+    if (/(?:^|\/)pyproject\.toml$/i.test(cited[1]) && !CHAINED.test(command)) {
+      const stripped = command.replace(/^(?:(?:\.?\/)?\.venv\/bin\/)?(?:python3?\s+-m\s+|uv\s+run\s+(?:--[\w-]+(?:\s+\S+)?\s+)*)?/, "").trim();
+      const runner = stripped.split(/\s+/)[0] ?? "";
+      if (/^(?:pytest|mypy|ruff|pyright|flake8|tox|nox|unittest|black|isort)$/.test(runner)) {
+        const quotedTokens = [...line.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
+        const joinedArray = quotedTokens.join(" ");
+        const sectionHeader = line.trim().match(/^\[tool\.([a-z0-9_-]+)(?:[.\]])/i)?.[1]?.toLowerCase();
+        const extraArgs = stripped.split(/\s+/).slice(1);
+        const plainPathsOnly = extraArgs.every((a) => !a.startsWith("-") && /^[A-Za-z0-9_./-]+$/.test(a));
+        if (sectionHeader === runner && plainPathsOnly) tomlRunnerMatch = true;
+        else if (quotedTokens.length > 0 && (quotedTokens[0] === runner && (stripped === runner || joinedArray === stripped || joinedArray.startsWith(`${stripped} `)))) tomlRunnerMatch = true;
+        else if (quotedTokens.includes(runner) && stripped === runner) tomlRunnerMatch = true;
+      }
+    }
+    const named = exact || makeTargetMatch || tomlRunnerMatch || (script !== null && BARE_SCRIPT.test(command) && on.some((c) => scriptOf(c) === script));
     if (!named) fail(`--source ${input.source} doesn't name \`${command}\`. Cite the line where the repo documents or runs it.`);
     return;
   }

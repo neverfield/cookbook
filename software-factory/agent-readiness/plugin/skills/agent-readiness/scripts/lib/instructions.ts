@@ -321,9 +321,12 @@ function testRunKey(cmd: string): string | null {
   };
   if (tool === "go" && words[1] === "test") return `go-test:${positional(2) || "."}`;
   if (tool === "cargo" && words[1] === "test") {
-    // Which packages run is part of what the run selects.
+    // Which packages run is part of what the run selects. Bare `cargo test` and `cargo test --workspace`
+    // both select the whole workspace when no `-p` or positional target is given.
     const picked = words.flatMap((w, i) => (w === "-p" || w === "--package" ? [`p=${words[i + 1]}`] : w.startsWith("--package=") ? [`p=${w.slice(10)}`] : w === "--workspace" || w === "--all" ? ["workspace"] : [])).sort().join(" ");
-    return `cargo-test:${picked}|${positional(2)}`;
+    const pos = positional(2);
+    const scope = (picked === "" || picked === "workspace") && pos === "" ? "workspace" : picked;
+    return `cargo-test:${scope}|${pos}`;
   }
   if (tool === "pytest") return `pytest:${positional(1)}`;
   if (/^python3?$/.test(tool ?? "") && words[1] === "-m" && words[2] === "pytest") return `pytest:${positional(3)}`;
@@ -463,12 +466,16 @@ export interface GuideFacts {
   own: Set<string>;
 }
 
+const INSTRUCTION_PHASE_BUDGET_MS = 3 * 60 * 1000;
+
 // `executors`: one executor for every command, or a choice per command, so a command runs in the image
 // of the component it targets.
 export async function replayInstructions(audit: Audit, executors: Executor | ((cwd: string, command: string) => Executor), copyDir: string, budget: Budget, registryValues: string[], notInstalled: { blocked?: string } | null, guide: GuideFacts = { made: [], own: new Set() }): Promise<void> {
   const ran = new Map<string, InstructionItem>();
   const helpCache = new Map<string, HelpProbeCacheEntry>();
   const attributed = attributes(loadRubric(audit.rubric));
+  const phaseStartedAt = Date.now();
+  const phaseCapMs = Math.min(INSTRUCTION_PHASE_BUDGET_MS, Math.max(30_000, Math.floor(budget.totalMs / 4)));
   for (const item of audit.instructions.filter((i) => i.category === "replay" && i.staticResult === "pass")) {
     if (notInstalled) {
       item.result = "not_run";
@@ -477,7 +484,9 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
       item.rule = "replay-install";
       continue;
     }
-    const leftSec = Math.floor((budget.totalMs - (Date.now() - budget.startedAt)) / 1000);
+    const totalLeftMs = budget.totalMs - (Date.now() - budget.startedAt);
+    const phaseLeftMs = phaseCapMs - (Date.now() - phaseStartedAt);
+    const leftSec = Math.floor(Math.min(totalLeftMs, phaseLeftMs) / 1000);
     if (overBudget(budget, "*") || leftSec < 1) {
       item.result = "not_run";
       item.reason = CUT_OFF;

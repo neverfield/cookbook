@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { verifySkills } from "./assets.ts";
 import type { LoadedPolicy } from "./policy.ts";
-import { classifyProfileArchetypes, readPackageJson } from "./profile.ts";
+import { classifyProfileArchetypes, extractPyprojectRuntimeDeps, readPackageJson } from "./profile.ts";
 import type { ContractCommand, Profile, Signal } from "./types.ts";
 import { listFiles, ownSkillPath, readText, wordCount } from "./util.ts";
 
@@ -68,6 +68,15 @@ function envSignal(tree: string, files: string[]): Signal {
   };
 }
 
+const NON_PRODUCT_SIGNAL_DIR = /(^|\/)(?:examples?|samples?|demos?|codelabs?|docs?(?:[-._]v?\d+)?|documentation|website)\//i;
+
+function isExcludedSignalPath(f: string, profile: Profile): boolean {
+  if (SKIP.test(f) || NON_PRODUCT_SIGNAL_DIR.test(f)) return true;
+  if (profile.satellites.some((s) => s.path !== "." && (f === s.path || f.startsWith(`${s.path}/`)))) return true;
+  if ((profile.units ?? []).some((u) => u.placement === "excluded" && u.path !== "." && (f === u.path || f.startsWith(`${u.path}/`)))) return true;
+  return false;
+}
+
 function isolationSignal(tree: string, files: string[], profile: Profile): Signal {
   const hits: string[] = [];
   const check = (where: string, text: string) => {
@@ -76,15 +85,15 @@ function isolationSignal(tree: string, files: string[], profile: Profile): Signa
     const abs = text.match(ABSOLUTE_PATH);
     if (abs) hits.push(`${where} uses the absolute path ${abs[1]}`);
   };
-  for (const m of profile.manifests.filter((x) => x.endsWith("package.json"))) {
+  for (const m of profile.manifests.filter((x) => x.endsWith("package.json") && !isExcludedSignalPath(x, profile))) {
     const pkg = readPackageJson(join(tree, m.replace(/\/?package\.json$/, "") || "."));
     for (const [name, cmd] of Object.entries(pkg?.scripts ?? {})) check(`${m} scripts.${name}`, cmd);
   }
   const env = profile.environmentJson;
   if (env?.install) check(`${env.path} install`, env.install);
   if (env?.start) check(`${env.path} start`, env.start);
-  for (const f of files.filter((x) => /(^|\/)Makefile$/.test(x) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(x))) check(f, readText(join(tree, f)));
-  for (const f of files.filter((x) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(x) && !SKIP.test(x))) {
+  for (const f of files.filter((x) => (/(^|\/)Makefile$/.test(x) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(x)) && !isExcludedSignalPath(x, profile))) check(f, readText(join(tree, f)));
+  for (const f of files.filter((x) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(x) && !isExcludedSignalPath(x, profile))) {
     const port = readText(join(tree, f)).match(COMPOSE_PORT);
     if (port) hits.push(`${f} publishes fixed host port ${port[1]}`);
   }
@@ -128,19 +137,36 @@ function within(c: { path: string }, f: string): boolean {
   return c.path === "." || f.startsWith(`${c.path}/`);
 }
 
+// A `dev` script whose command is a compiler/watcher/runner alias (e.g. `tsc -w`, `nub --conditions ...`,
+// `tsup --watch`) rather than a web/app dev server does not turn a library into a runnable app.
+const APP_DEV_CMD = /\b(next|nuxt|vite|astro|svelte|remix|webpack|parcel|storybook|electron|expo|react-native|nodemon|uvicorn|gunicorn|flask|django|manage\.py|rails|nest|wrangler|netlify|vercel)\b/i;
+
 function appSurface(tree: string, files: string[], c: Profile["components"][number], contract: ContractCommand[]): string | null {
-  const dir = c.path === "." ? tree : join(tree, c.path);
-  const pkg = readPackageJson(dir);
-  const script = APP_SCRIPTS.find((s) => pkg?.scripts?.[s]);
-  if (script) return `a \`${script}\` script`;
-  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
-  const dep = APP_DEPS.find((d) => d in deps);
-  if (dep) return `it depends on ${dep}`;
+  const isJs = c.language === "js" || c.language === "ts";
+  if (isJs) {
+    const dir = c.path === "." ? tree : join(tree, c.path);
+    const pkg = readPackageJson(dir);
+    const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
+    const dep = APP_DEPS.find((d) => d in deps);
+    const script = APP_SCRIPTS.find((s) => {
+      const cmd = pkg?.scripts?.[s];
+      if (!cmd) return false;
+      if (s === "dev" && !dep && !APP_DEV_CMD.test(cmd)) return false;
+      return true;
+    });
+    if (script) return `a \`${script}\` script`;
+    if (dep) return `it depends on ${dep}`;
+  }
   if (contract.some((k) => k.component === c.id && k.kind === "start")) return "a start command";
   if (c.language === "py") {
     const manifests = ["pyproject.toml", "requirements.txt"].map((m) => (c.path === "." ? m : `${c.path}/${m}`)).filter((m) => files.includes(m));
-    const hit = manifests.map((m) => readText(join(tree, m)).match(PY_APPS)?.[1]).find(Boolean);
-    if (hit) return `it depends on ${hit}`;
+    for (const m of manifests) {
+      const raw = readText(join(tree, m));
+      const ownName = m.endsWith("pyproject.toml") ? raw.match(/^\s*name\s*=\s*["']([^"']+)["']/m)?.[1]?.toLowerCase() : undefined;
+      const runtimeDeps = m.endsWith("pyproject.toml") ? extractPyprojectRuntimeDeps(raw) : raw;
+      const hit = runtimeDeps.match(PY_APPS)?.[1];
+      if (hit && hit.toLowerCase() !== ownName) return `it depends on ${hit}`;
+    }
     if (files.includes(c.path === "." ? "manage.py" : `${c.path}/manage.py`)) return "a Django manage.py";
   }
   return null;
@@ -192,9 +218,9 @@ function drivers(tree: string, files: string[], profile: Profile): { path: strin
   return out;
 }
 
-// Matches CI test invocations (e.g. `npm test`, `pytest`, `go test`, `node --test`) while
-// excluding JS/TS RegExp `.test(...)` method calls and `.test.` filename suffixes.
-const CI_TEST_SIGNAL = /(?<![.\w$])(?:\b(?:pytest|vitest|jest|mocha|rspec|phpunit|unittest|nextest)\b|\btest\b(?!\s*\())/;
+// Matches CI test invocations (e.g. `npm test`, `pytest`, `go test`, `node --test`, `tox`, `nox`)
+// while excluding JS/TS RegExp `.test(...)` method calls and `.test.` filename suffixes.
+const CI_TEST_SIGNAL = /(?<![.\w$])(?:\b(?:pytest|vitest|jest|mocha|rspec|phpunit|unittest|nextest|tox|nox)\b|\btest\b(?!\s*\())/;
 
 export function ciMentionsTests(text: string): boolean {
   return CI_TEST_SIGNAL.test(text);
@@ -209,8 +235,9 @@ export function staticSignals(
 ): Signal[] {
   // The installed copy of this skill reads its own SA_READINESS_* settings; that is not the repo's code.
   const files = (providedFiles ?? listFiles(tree, { includeHidden: true })).filter((f) => !ownSkillPath(f));
+  const ciHasTests = profile.ciFiles.some((f) => /(?:^|\/)tests?\.ya?ml$/i.test(f) || ciMentionsTests(readText(join(tree, f))));
   const ci: Signal = profile.ciFiles.length
-    ? { id: "ci", label: "CI config", found: true, detail: `${profile.ciFiles.slice(0, 3).join(", ")}${profile.ciFiles.length > 3 ? ` and ${profile.ciFiles.length - 3} more` : ""}${profile.ciFiles.some((f) => ciMentionsTests(readText(join(tree, f)))) ? ", and it runs tests" : ", though none of it mentions tests"}` }
+    ? { id: "ci", label: "CI config", found: true, detail: `${profile.ciFiles.slice(0, 3).join(", ")}${profile.ciFiles.length > 3 ? ` and ${profile.ciFiles.length - 3} more` : ""}${ciHasTests ? ", and it runs tests" : ", though none of it mentions tests"}` }
     : { id: "ci", label: "CI config", found: false, detail: "no GitHub Actions, GitLab CI, CircleCI or Buildkite config" };
   const agentsMd = files.find((f) => f === "AGENTS.md");
   const words = agentsMd ? wordCount(readText(join(tree, agentsMd))) : 0;
@@ -250,6 +277,7 @@ export function scoreDriveApp(
   const isDriven = (c: (typeof comps)[number]) => found.some((d) => within(c, d.path) || !owner(d.path));
 
   const exemptLibraries: string[] = [];
+  const exemptClis: string[] = [];
   const applicableApps: string[] = [];
   const drivenApps: string[] = [];
   const undriven: { id: string; surface: string }[] = [];
@@ -260,6 +288,10 @@ export function scoreDriveApp(
     const hasExplicitLibrarySignal = cls?.source === "policy" || (cls?.signals.some((s) => s !== "no server, app, or CLI entry points detected") ?? false);
     if (cls?.exempt === "library_component" && (hasExplicitLibrarySignal || surface === null)) {
       exemptLibraries.push(c.id);
+      continue;
+    }
+    if (cls?.archetype === "cli" && surface === null) {
+      exemptClis.push(c.id);
       continue;
     }
     const runnable = cls?.archetype === "service" || cls?.archetype === "app" || surface !== null;
@@ -277,9 +309,14 @@ export function scoreDriveApp(
           id: "drive_app",
           label,
           found: null,
-          detail: exemptLibraries.length
-            ? "no app to drive: every assessed component is an exempt pure library"
-            : "no app to drive: no component has a start, dev, serve or preview script, a start command or a web framework",
+          detail:
+            exemptLibraries.length > 0 && exemptClis.length === 0 && exemptLibraries.length === comps.length
+              ? "no app to drive: every assessed component is an exempt pure library"
+              : exemptClis.length > 0 && exemptLibraries.length === 0 && exemptClis.length === comps.length
+                ? "no app to drive: every assessed component is a CLI"
+                : exemptLibraries.length > 0 || exemptClis.length > 0
+                  ? "no app to drive: every assessed component is a library or CLI"
+                  : "no app to drive: no component has a start, dev, serve or preview script, a start command or a web framework",
         }
       : found.length === 0
         ? {

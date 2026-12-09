@@ -52,7 +52,7 @@
         "setBy": { "type": "array", "items": { "type": "string" } },
         "partialCoverage": { "type": "boolean" },
         "assessedComponents": { "type": "integer", "minimum": 0 },
-        "outcome": { "enum": ["proven", "blocked", "not_assessed"] },
+        "outcome": { "enum": ["proven", "blocked", "undetermined", "not_assessed"] },
         "status": { "$ref": "#/$defs/levelStatus" },
         "settleBy": { "anyOf": [{ "$ref": "#/$defs/settleBy" }, { "type": "null" }] },
         "confidence": {

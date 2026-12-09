@@ -310,10 +310,15 @@ export const go: LanguageDef = {
       return uni ? { found: [uni.file], missing: [] } : { found: [], missing: ["the Go version (the go line in go.mod)"] };
     },
     commands: (tree, comp) => {
-      const vet = declaredBy(tree, comp.path, /\bgo vet\b/);
+      const vet = declaredBy(tree, comp.path, /\b(?:\$\(GO\)|go)\s+vet\b/);
+      const gcl = !vet ? declaredBy(tree, comp.path, /golangci\/golangci-lint-action|\bgolangci-lint\s+run\b/) : null;
       return [
         { kind: "build", command: "go build ./...", source: "readiness", reason: "the Go toolchain's build of every package in the module" },
-        ...(vet ? [{ kind: "lint" as const, command: "go vet ./...", source: vet, reason: `the repo runs go vet in ${vet}; it reports and never rewrites` }] : []),
+        ...(vet
+          ? [{ kind: "lint" as const, command: "go vet ./...", source: vet, reason: `the repo runs go vet in ${vet}; it reports and never rewrites` }]
+          : gcl
+            ? [{ kind: "lint" as const, command: "golangci-lint run", source: gcl, reason: `the repo runs golangci-lint in ${gcl}; it reports and never rewrites` }]
+            : []),
         { kind: "test", command: "go test -count=1 -v ./...", source: "readiness", reason: "every package's tests, uncached, listed one per line so the report can count them; go test also runs vet's high-confidence checks" },
       ];
     },

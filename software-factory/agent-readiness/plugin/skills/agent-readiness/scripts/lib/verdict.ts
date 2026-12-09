@@ -9,7 +9,7 @@ import type { AuditServiceCheckRecord, Evidence } from "./types.ts";
 // One verdict per result. Scoring, the model, the explanations, the roadmap, the recheck and the CLI
 // read a row's verdict from here, never its raw result, so a step that is blocked or undetermined
 // can't read as failed in one place and as blocked in another.
-export type Verdict = "pass" | "repo_fault" | "blocked" | "undetermined" | "not_run";
+export type Verdict = "pass" | "repo_fault" | "blocked" | "undetermined" | "not_run" | "inconclusive";
 
 export interface Judgement {
   verdict: Verdict;
@@ -82,6 +82,7 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
     return { verdict: "blocked", reason: `${blocked}, an environment limit rather than a repo defect${move}` };
   }
   if (ev.result === "blocked") return { verdict: "blocked", reason: ev.summary };
+  if (ev.result === "inconclusive") return { verdict: "inconclusive", reason: ev.summary };
   if (ev.result === "not_run") {
     if (ev.exempt) return { verdict: "pass", reason: ev.summary };
     return { verdict: "not_run", reason: ev.summary };
@@ -154,10 +155,10 @@ export function judgeServiceCheck(report: Pick<AuditServiceCheckRecord, "outcome
 
 // The word a row's verdict reads as in every place the report, the CLI and the recheck show it. A
 // repo fault keeps "fail", the word the released reports use.
-export const VERDICT_WORD: Record<Verdict, string> = { pass: "pass", repo_fault: "fail", blocked: "blocked", undetermined: "undetermined", not_run: "not run" };
+export const VERDICT_WORD: Record<Verdict, string> = { pass: "pass", repo_fault: "fail", blocked: "blocked", undetermined: "undetermined", not_run: "not run", inconclusive: "inconclusive" };
 
 // The same word as report.json's evidence log and the recheck record store it.
-export const RECORD_WORD: Record<Verdict, string> = { pass: "pass", repo_fault: "fail", blocked: "blocked", undetermined: "undetermined", not_run: "not_run" };
+export const RECORD_WORD: Record<Verdict, string> = { pass: "pass", repo_fault: "fail", blocked: "blocked", undetermined: "undetermined", not_run: "not_run", inconclusive: "inconclusive" };
 
 export function verdictWord(ev: Evidence, rubric: Rubric): string {
   return VERDICT_WORD[verdictOf(ev, rubric)];
@@ -187,6 +188,7 @@ export function countVerdicts(evs: Evidence[], rubric: Rubric): VerdictCounts {
         out.blocked++;
         break;
       case "undetermined":
+      case "inconclusive":
         out.undetermined++;
         break;
       case "not_run":

@@ -1,3 +1,5 @@
+import { statfsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { LANGUAGES } from "./languages/index.ts";
 import { mavenRoot } from "./languages/jvm.ts";
 import { CREDENTIAL_NAME } from "./patterns.ts";
@@ -241,15 +243,20 @@ const MIRROR: RegExp[] = [
 
 export function mirrorRefused(output: string): string | null {
   for (const re of MIRROR) {
-    const m = re.exec(output);
-    if (!m?.groups) continue;
-    let host = "the mirror";
-    try {
-      host = new URL(m.groups.url.replace(/[:.,;)]+$/, "")).hostname;
-    } catch {
-      // keep the generic name
+    const globalRe = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+    for (const m of output.matchAll(globalRe)) {
+      if (!m.groups) continue;
+      let host = "the mirror";
+      try {
+        host = new URL(m.groups.url.replace(/[:.,;)]+$/, "")).hostname;
+      } catch {
+        // keep the generic name
+      }
+      // Loopback and reserved local/test hosts (e.g. Go httptest servers on 127.0.0.1) are never
+      // external package mirrors refusing a download.
+      if (LOCAL_HOST.test(host)) continue;
+      return `a package mirror refusing the download (HTTP ${m.groups.status ?? m.groups.pnpm} from ${host})`;
     }
-    return `a package mirror refusing the download (HTTP ${m.groups.status ?? m.groups.pnpm} from ${host})`;
   }
   return null;
 }
@@ -364,6 +371,13 @@ function toolchainGap(text: string): string | null {
   if (fetched) return `a corepack that can run ${fetched[1]} ${fetched[2]} is not installed`;
   const corepack = text.match(/This project is configured to use (\w+)(?: because [^\n]*)?/) ?? text.match(/Usage Error: This project's package\.json defines "packageManager": "(\w+)@/);
   if (corepack) return `${corepack[1]} is not installed`;
+  // Rust MSRV / edition2024 mismatch: Cargo / rustc on this machine is too old for the crate graph.
+  if (/feature [`'"]edition2024[`'"] is required|the Cargo feature called [`'"]edition2024[`'"]/i.test(text)) {
+    const req = text.match(/requires rustc ([\d.]+)/i)?.[1];
+    return `Rust ${req ?? "1.85"} or later (edition2024) is not installed`;
+  }
+  const rustMsrv = text.match(/cannot be built because it requires rustc ([\d.]+) or newer/i) ?? text.match(/rustc [\d.]+ is not supported by the following packages?[\s\S]{0,300}?requires rustc ([\d.]+)/i);
+  if (rustMsrv) return `Rust ${rustMsrv[1]} or later is not installed`;
   if (/Please tell me who you are|Author identity unknown|unable to auto-detect email address/.test(text)) return "git has no user identity (user.name and user.email) on this machine";
   return null;
 }
@@ -554,13 +568,33 @@ const KILLED = /(?:^|\s)Killed(?:\s|$)|signal: 9, SIGKILL|\(signal: killed\)|\bs
 const WATCHERS = /ENOSPC: System limit for number of file watchers reached|inotify watch limit reached/;
 const DISK = /\bENOSPC\b|No space left on device|Disk quota exceeded|\bEDQUOT\b/;
 
-export function resourceLimit(output: string, exitCode: number | null = null): { detail: string; limit: "memory" | "disk" } | null {
+const LOW_DISK_BYTES = 512 * 1024 * 1024;
+
+// Check actual free space on the given paths before blaming ENOSPC/disk-full output on the host.
+// Returns true if any checked filesystem has under 512 MiB available; false when all checked
+// filesystems report ample free space.
+export function isDiskNearlyFull(paths: string[] = [tmpdir()]): boolean {
+  let checked = 0;
+  for (const p of paths) {
+    if (!p) continue;
+    try {
+      const st = statfsSync(p);
+      checked++;
+      if (Number(st.bavail) * Number(st.bsize) < LOW_DISK_BYTES) return true;
+    } catch {
+      // Ignore nonexistent paths (e.g. synthetic "/work" in unit tests).
+    }
+  }
+  return checked === 0;
+}
+
+export function resourceLimit(output: string, exitCode: number | null = null, opts: { ignoreDisk?: boolean } = {}): { detail: string; limit: "memory" | "disk" } | null {
   const marked = output.match(new RegExp(`${OOM_MARK}: the kernel stopped (?:a process|\\d+ processes) at the container's (?:(\\d+) MB )?memory limit`));
   if (marked) return { detail: `a process was stopped at the audit's ${marked[1] ? `${Number(marked[1]).toLocaleString("en-US")} MB ` : ""}memory limit`, limit: "memory" };
   const mem = MEMORY.find((m) => m.re.test(output));
   if (mem) return { detail: mem.what, limit: "memory" };
   if (WATCHERS.test(output)) return { detail: "the machine's limit on file watchers was reached (ENOSPC)", limit: "disk" };
-  if (DISK.test(output)) return { detail: "the disk ran out of space (No space left on device)", limit: "disk" };
+  if (!opts.ignoreDisk && DISK.test(output)) return { detail: "the disk ran out of space (No space left on device)", limit: "disk" };
   if (exitCode === 137 && KILLED.test(output)) return { detail: "a process was killed (exit 137), as the kernel does at a memory limit", limit: "memory" };
   return null;
 }
@@ -657,15 +691,15 @@ export function architectureGap(output: string): { needs: string | null; detail:
 }
 
 // exitCode: the command's, when it finished; 137 with the words of a kill reads as a memory limit.
-export function diagnose(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null = null): Diagnosis {
-  const d = causeOf(rawOutput, timedOut, phase, exitCode);
+export function diagnose(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null = null, opts: { ignoreDisk?: boolean } = {}): Diagnosis {
+  const d = causeOf(rawOutput, timedOut, phase, exitCode, opts);
   if (timedOut) return d;
   const focus = failingPart(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
   const architecture = architectureGap(`${focus}\n${unwrap(focus)}`);
   return architecture ? { ...d, architecture } : d;
 }
 
-function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null): Diagnosis {
+function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: number | null, opts: { ignoreDisk?: boolean } = {}): Diagnosis {
   const clean = withoutMavenWarnings(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
   // Stuck with no CPU while the network was off: most likely waiting on a download, such as an
   // npm install of a packed tarball inside a test script.
@@ -674,7 +708,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const focus = failingPart(clean);
   const output = `${focus}\n${unwrap(focus)}`;
   // The cgroup's count is read from the whole output: the mark comes after every test's lines.
-  const resource = clean.includes(OOM_MARK) ? resourceLimit(clean, exitCode) : resourceLimit(output, exitCode);
+  const resource = clean.includes(OOM_MARK) ? resourceLimit(clean, exitCode, opts) : resourceLimit(output, exitCode, opts);
   if (resource) return { cause: "resource", detail: resource.detail, limit: resource.limit };
   // A Maven module that didn't compile ran no tests, so nothing printed before it explains the
   // failure, as gson's offline test-jpms "module not found" under the Gson module's test logs.
@@ -765,7 +799,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const lines = stripTapStacks(focus.trim() ? focus : clean).split("\n").map((l) => l.trim()).filter(Boolean);
   // node --test's TAP block lists code, failureType and the like after the error itself; Ruby lists
   // its backtrace as "from /path/x.rb:12:in ...".
-  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$)/i;
+  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|\d+(?:\.\d+)?(?:ms|s)\s+\S+|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$)/i;
   const meaningful = lines.filter((l) => !noise.test(l));
   const errLine = [...meaningful].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected/i.test(l)) ?? meaningful[meaningful.length - 1] ?? lines[lines.length - 1] ?? "no output";
   return { cause: "unknown", detail: errLine.replace(/^error: '(.*)'$/, "$1").slice(0, 160) };

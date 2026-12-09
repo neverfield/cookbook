@@ -1,4 +1,4 @@
-import { cpSync, linkSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
@@ -14,7 +14,7 @@ import { serviceDefinition } from "./skill.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
 import type { ImageGroup } from "./contract.ts";
 import { ALLOW_HOST_ENV } from "./guard.ts";
-import { BUNDLE_GAP, PYTHON_MISSING_MODULE, diagnose, failingPart, failingTests, missingModuleName, rootError, testCounts } from "./diagnose.ts";
+import { BUNDLE_GAP, PYTHON_MISSING_MODULE, diagnose, failingPart, failingTests, isDiskNearlyFull, missingModuleName, rootError, testCounts } from "./diagnose.ts";
 import { addEvidence, registryValuesOf } from "./evidence.ts";
 import { attribute, networkVerdict, offlineVerdict, rerunsOnline } from "./attribute.ts";
 import type { GroundContext } from "./attribute.ts";
@@ -56,7 +56,7 @@ import type { RunOutcome } from "./run.ts";
 import type { Attribution, Audit, AuditServiceCheckRecord, CommandKind, CondId, Component, ContractCommand, Diagnosis, Evidence, ImageRun, Mutant, Profile, Strength, Where } from "./types.ts";
 import { onTeardown, removeOrphanedTempDirs, tempDir, tryRemoveTree } from "./teardown.ts";
 import type { TempDir } from "./teardown.ts";
-import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
+import { addDays, assertFreeSpace, containedPath, exists, fail, git, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
 import { commandsFor } from "./score.ts";
 import { structuralArtifacts } from "./discover/inventory.ts";
 import { BUDGET_OUT, CUT_OFF, completedReplayComponents, componentInstructions, componentsContract, needsRepoWideExecutor, needsRepoWideExecutorFor } from "./scope.ts";
@@ -818,7 +818,17 @@ export async function runContract(
     const ok = out.exitCode === 0 && !out.timedOut && reportedFailures === 0 && changed.length === 0;
     const rewroteDetail = `it changed ${changed.length} ${changed.length === 1 ? "file" : "files"} (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ", …" : ""}), ${REWROTE}`;
     // Read from the redacted output, so a cause quoted from it never carries a secret.
-    let diagnosis: Diagnosis | null = ok ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redact(out.output, opts.registryValues), out.timedOut, cmd.kind, out.exitCode);
+    const redactedOut = ok ? "" : redact(out.output, opts.registryValues);
+    let diagnosis: Diagnosis | null = ok ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redactedOut, out.timedOut, cmd.kind, out.exitCode);
+    // Verify real disk space before attributing ENOSPC / "No space left on device" in test output to
+    // the host disk — tests that exercise ENOSPC error paths print that phrase on disks with plenty of space.
+    if (diagnosis?.cause === "resource" && diagnosis.limit === "disk" && !/file watchers/.test(diagnosis.detail)) {
+      const counts = cmd.kind === "test" ? countTests(opts.profile, cmd.component, out.output) : null;
+      const shouldVerifyDisk = ex.where !== "container" || (cmd.kind === "test" && counts !== null && counts.total > 0);
+      if (shouldVerifyDisk && !isDiskNearlyFull([ex.root, tmpdir()])) {
+        diagnosis = diagnose(redactedOut, out.timedOut, cmd.kind, out.exitCode, { ignoreDisk: true });
+      }
+    }
     const envOpts = { output: out.output, language: opts.profile?.components.find((c) => c.id === cmd.component)?.language };
     if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts)) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
     const sudoRefused = !ok && ex.where !== "container" && out.output.includes(SUDO_SHIM_MARK);
@@ -890,9 +900,10 @@ export async function runContract(
     if (again?.status === "pass") push({ ...again, note: "failed before the build and passed after it" });
     else push({ ...first, note: again ? "failed before the build and again after it" : first.note });
   }
+  const offlineBaseline = snapshotWorktreeArtifacts(ex.root);
   for (const cmd of offlineCmds) await run(cmd);
   if (opts.reruns?.includes("tool")) await toolExperiment(ex, results.slice(firstOffline), attempt, push);
-  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, opts.ground);
+  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, opts.ground, offlineBaseline);
   // A container whose network wouldn't go down failed a check of the audit's own environment, so
   // nothing from the offline phase counts, pass or fail. A disposable VM that can't cut its network
   // runs the tests with it on, and the report says so.
@@ -900,6 +911,57 @@ export async function runContract(
     for (const r of results.slice(firstOffline)) if (r.status !== "not_run" || !r.blocked) r.blocked = NETWORK_ON;
   }
   return results;
+}
+
+const PRESERVED_ARTIFACT_PREFIXES = new Set([".git", ".agent-readiness", "node_modules", ".venv", ".readiness-venv", "target", "vendor", ".gradle", ".m2", "bin", "obj"]);
+
+interface WorktreeArtifactSnapshot {
+  untracked: Set<string>;
+  modified: Set<string>;
+}
+
+function parsePorcelainStatus(root: string): WorktreeArtifactSnapshot | null {
+  if (!root || !exists(join(root, ".git"))) return null;
+  const r = git(["status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], root, 15000);
+  if (!r.ok) return null;
+  const untracked = new Set<string>();
+  const modified = new Set<string>();
+  for (const line of r.stdout.split("\n")) {
+    if (line.length < 4) continue;
+    const code = line.slice(0, 2);
+    let rel = line.slice(3).trim();
+    if (rel.includes(" -> ")) rel = rel.split(" -> ").pop()!.trim();
+    if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
+    if (!rel) continue;
+    if (code === "??" || code === "!!") untracked.add(rel.replace(/\/$/, ""));
+    else modified.add(rel);
+  }
+  return { untracked, modified };
+}
+
+export function snapshotWorktreeArtifacts(root: string): WorktreeArtifactSnapshot | null {
+  return parsePorcelainStatus(root);
+}
+
+// Clean untracked/ignored artifacts (e.g. test.log) and tracked-file edits left behind by a failed
+// offline test attempt before retrying with the network on, without touching pre-existing files or
+// dependency/build caches present before tests ran.
+export function cleanWorktreeArtifactsSince(root: string, baseline: WorktreeArtifactSnapshot | null): void {
+  if (!baseline) return;
+  const now = parsePorcelainStatus(root);
+  if (!now) return;
+  for (const rel of now.untracked) {
+    if (baseline.untracked.has(rel)) continue;
+    const top = rel.split("/")[0];
+    if (PRESERVED_ARTIFACT_PREFIXES.has(top)) continue;
+    try {
+      rmSync(join(root, rel), { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup of test-created artifacts.
+    }
+  }
+  const newlyModified = [...now.modified].filter((rel) => !baseline.modified.has(rel));
+  if (newlyModified.length) git(["checkout", "--", ...newlyModified], root, 15000);
 }
 
 // Each test run that failed with the network cut, for no reason the audit's install or image already
@@ -910,34 +972,53 @@ export async function runContract(
 // for the steps after. A run that passed on the first try with the network on runs once more with it
 // cut, so one flaky failure with it cut can't say the tests need the network; a fetch from a package
 // registry is the install's gap and gets no such run.
-async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>, push: (r: PhaseResult) => void, ground?: (ex: Executor, r: PhaseResult) => GroundContext): Promise<void> {
+async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>, push: (r: PhaseResult) => void, ground?: (ex: Executor, r: PhaseResult) => GroundContext, baseline: WorktreeArtifactSnapshot | null = null): Promise<void> {
   const judged = (r: PhaseResult) => attribute(phaseAttributionInput(ex, r, ground?.(ex, r)), ex.imageSource);
   const verdictOf = (r: PhaseResult) => r.attribution ?? judged(r);
+  const failedPhase = (p: PhaseResult | null | undefined): p is PhaseResult => Boolean(p && p.status !== "pass" && p.status !== "not_run");
   const latest = [...new Map(offline.map((r) => [r.cmd.id, r])).values()];
-  const failed = latest.filter((r) => r.cmd.kind === "test" && r.status === "fail" && !r.blocked && rerunsOnline(verdictOf(r)));
+  const failed = latest.filter((r) => (r.cmd.kind === "test" || r.cmd.kind === "typecheck") && failedPhase(r) && !r.blocked && rerunsOnline(verdictOf(r)));
   if (!failed.length || !ex.online?.()) return;
   const confirm: PhaseResult[] = [];
   let cut = false;
   try {
     for (const r of failed) {
+      cleanWorktreeArtifactsSince(ex.root, baseline);
       const again = await attempt(r.cmd);
       if (!again || again.status === "not_run") continue;
+      const againOnline: PhaseResult = { ...again, networkOn: true };
       const first = verdictOf(r);
-      const failedOnline = again.status === "fail" ? (again.diagnosis?.detail ?? "non-zero exit") : null;
-      const last = failedOnline ? await attempt(r.cmd) : null;
-      const flaky = last?.status === "pass" ? failedOnline : null;
-      const stillFailing = last?.status === "fail" ? last : again.status === "fail" && !last ? again : null;
-      r.attribution = networkVerdict(first, again.status === "pass" || flaky !== null, stillFailing ? judged(stillFailing) : null, failedOnline ?? "", [r, again, ...(last ? [last] : [])].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })));
-      push({ ...again, networkOn: true, attribution: again.status === "fail" && !flaky ? r.attribution : undefined, note: again.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
-      if (again.status === "pass" && !r.diagnosis?.fetchFrom) confirm.push(r);
-      if (!last || last.status === "not_run") continue;
-      push({ ...last, networkOn: true, attribution: flaky ? undefined : r.attribution, note: flaky ? FLAKY_RERUN_PASSED : "failed a third time with the network on", ...(flaky ? { flaky } : {}) });
+      const failedOnline = failedPhase(again) ? (again.diagnosis?.detail ?? "non-zero exit") : null;
+      if (r.cmd.kind === "typecheck") {
+        r.attribution = networkVerdict(first, again.status === "pass", failedPhase(again) ? judged(againOnline) : null, failedOnline ?? "", [r, againOnline].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })));
+        push({ ...againOnline, attribution: failedPhase(again) ? r.attribution : undefined, note: again.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
+        continue;
+      }
+      // Run a third attempt only when the offline run failed on network or the online failure
+      // differed from the offline one (consistent with a flaky test), avoiding duplicate online runs
+      // on deterministic non-network failures.
+      const firstDetail = r.diagnosis?.detail ?? "non-zero exit";
+      const worthFlakeRetry = failedOnline !== null && (r.diagnosis?.cause === "network" || failedOnline !== firstDetail);
+      let last: PhaseResult | null = null;
+      if (worthFlakeRetry) {
+        cleanWorktreeArtifactsSince(ex.root, baseline);
+        last = await attempt(r.cmd);
+      }
+      const lastOnline: PhaseResult | null = last ? { ...last, networkOn: true } : null;
+      const flaky = lastOnline?.status === "pass" ? failedOnline : null;
+      const stillFailing = failedPhase(lastOnline) ? lastOnline : failedPhase(againOnline) && !lastOnline ? againOnline : null;
+      r.attribution = networkVerdict(first, againOnline.status === "pass" || flaky !== null, stillFailing ? judged(stillFailing) : null, failedOnline ?? "", [r, againOnline, ...(lastOnline ? [lastOnline] : [])].filter((x) => x.status !== "not_run").map((x, i) => ({ network: i === 0 ? ("cut" as const) : ("on" as const), result: x.status === "pass" ? ("pass" as const) : ("fail" as const), ...(x.diagnosis ? { cause: x.diagnosis.cause } : {}) })));
+      push({ ...againOnline, attribution: failedPhase(againOnline) && !flaky ? r.attribution : undefined, note: againOnline.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
+      if (againOnline.status === "pass" && !r.diagnosis?.fetchFrom) confirm.push(r);
+      if (!lastOnline || lastOnline.status === "not_run") continue;
+      push({ ...lastOnline, attribution: flaky ? undefined : r.attribution, note: flaky ? FLAKY_RERUN_PASSED : "failed a third time with the network on", ...(flaky ? { flaky } : {}) });
     }
   } finally {
     cut = ex.offline();
   }
   if (!cut) return;
   for (const r of confirm) {
+    cleanWorktreeArtifactsSince(ex.root, baseline);
     const again = await attempt(r.cmd);
     if (again && again.status !== "not_run") r.confirmation = again;
   }
@@ -977,7 +1058,7 @@ async function toolExperiment(ex: Executor, offline: PhaseResult[], attempt: (cm
 
 function phaseAttributionInput(ex: Pick<Executor, "where">, r: PhaseResult, context?: GroundContext): AttributionInput {
   return {
-    context, result: r.status, kind: r.cmd.kind, where: ex.where, command: r.cmd.command, blocked: r.blocked, diagnosis: r.diagnosis ?? undefined, timedOut: r.outcome?.timedOut, summary: r.diagnosis?.detail ?? "", outputTail: r.outcome?.output };
+    context, result: r.status, kind: r.cmd.kind, where: ex.where, ...(r.networkOn ? { network: "on" as const } : {}), command: r.cmd.command, blocked: r.blocked, diagnosis: r.diagnosis ?? undefined, timedOut: r.outcome?.timedOut, summary: r.diagnosis?.detail ?? "", outputTail: r.outcome?.output };
 }
 
 // A result as an evidence row that isn't added to any audit, so the recheck judges it as the audit would.
@@ -1055,7 +1136,18 @@ export function groundContext(audit: Audit, ex: Executor, r: PhaseResult, doctor
   const mod = missingModuleName(r.diagnosis);
   const compLang = audit.profile?.components.find((c) => c.id === r.cmd.component)?.language;
   const ownModule = Boolean(mod && isPythonMissingModule(r.cmd, compLang, r.outcome?.output) && isRepoLocalPythonModule(ex.root, r.cmd.cwd, mod));
-  return { toolchain, pinned: audit.profile?.toolchain.pinned ?? false, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts, ...(ownModule ? { ownModule: true } : {}) };
+  const compId = r.cmd.component;
+  const tc = audit.profile?.toolchain;
+  const compPinned = Boolean(
+    tc?.pinned ||
+      (tc &&
+        tc.files.length > 0 &&
+        compId &&
+        compId !== "*" &&
+        (audit.profile?.components.length ?? 0) > 1 &&
+        tc.missing.every((m) => / for /.test(m) && !m.includes(` for ${compId}`))),
+  );
+  return { toolchain, pinned: compPinned, tier: r.cmd.tier, confidence: r.cmd.confidence, ...(r.cmd.ciAlternative ? { ciTaskRunner: r.cmd.ciAlternative } : {}), counts, ...(ownModule ? { ownModule: true } : {}) };
 }
 
 // A credential only the failing output names has no place in the tree, so it sits at the repo root:
@@ -1848,7 +1940,8 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   log(`  faults in ${comp.id}: ${summary}`);
   // Too few results because the budget ran out is the audit's limit, not weak tests.
   const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : unmutatedStalled && stalledOut && result === "not_run" ? { blocked: "the tests kept timing out, with a planted fault and again without one, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
-  addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result, summary, image: ex.image ?? undefined, ...(missed.length ? { missedFaults: missed } : {}), ...(est ? { estimate: est } : {}), ...blocked });
+  const finalResult: Evidence["result"] = result === "not_run" && !("blocked" in blocked) && est && est.decided > 0 ? "inconclusive" : result;
+  addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result: finalResult, summary, image: ex.image ?? undefined, ...(missed.length ? { missedFaults: missed } : {}), ...(est ? { estimate: est } : {}), ...blocked });
 }
 
 const MISSED_AFTER_SEAL = " (the sealed report says where)";
@@ -3175,16 +3268,20 @@ export async function runServiceChecks(
       }
     };
 
-    // The install was blocked on this machine, so nothing these checks run on is in place. A more
-    // specific limit (no nested container runtime, a sidecar that didn't start) still names itself;
-    // otherwise a check that would have needed the install is blocked by it, never not met for want
-    // of a run that couldn't happen.
+    // The install was blocked or failed, or clean tests were already blocked on this machine, so
+    // nothing these checks run on is in place. A more specific limit (no nested container runtime,
+    // a sidecar that didn't start) still names itself; otherwise a check that would have needed the
+    // install or clean test run is short-circuited instead of wasting budget or emitting `not_met`
+    // with zero evidence.
     const installGate = testRuns.length > 0 && testRuns.every((r) => r.status === "not_run" && r.blocked && r.note === INSTALL_BLOCKED) ? testRuns[0].blocked! : null;
+    const installFailedGate = !installGate && testRuns.length > 0 && testRuns.every((r) => r.status === "not_run" && /install/i.test(r.note ?? "")) ? (testRuns[0].note ?? "install failed") : null;
+    const testBlockedGate = !installGate && !installFailedGate && testRuns.length > 0 && testRuns.every((r) => Boolean(r.blocked)) ? testRuns[0].blocked! : null;
     const gateByInstall = () => {
-      if (!installGate) return;
+      if (!installGate && !installFailedGate) return;
       for (const r of records) {
         if (!SERVICE_CHECK_IDS.has(r.checkId) || (r.outcome !== "not_met" && r.outcome !== "undetermined")) continue;
-        Object.assign(r, { outcome: "blocked", blockedReason: "install_blocked", summary: `not run: ${installGate}` });
+        if (installGate) Object.assign(r, { outcome: "blocked", blockedReason: "install_blocked", summary: `not run: ${installGate}` });
+        else Object.assign(r, { outcome: "undetermined", summary: `not run: ${installFailedGate}` });
       }
     };
 
@@ -3220,6 +3317,23 @@ export async function runServiceChecks(
           resetDeps: () => ({ ok: true }),
         }),
       );
+    } else if (installGate || testBlockedGate) {
+      records.push({
+        checkId: "service.emulated_deps",
+        component: compId,
+        outcome: "blocked",
+        blockedReason: installGate ? "install_blocked" : "test_blocked",
+        summary: `emulated-dependency check not run: ${installGate ?? testBlockedGate}`,
+        details: {},
+      });
+    } else if (installFailedGate) {
+      records.push({
+        checkId: "service.emulated_deps",
+        component: compId,
+        outcome: "undetermined",
+        summary: `emulated-dependency check not run: ${installFailedGate}`,
+        details: {},
+      });
     } else if (containerOnlyBlocked) {
       records.push({
         checkId: "service.emulated_deps",
@@ -3295,25 +3409,35 @@ export async function runServiceChecks(
     }
 
     // 2. service.offline_stubs (with bounded sandboxSkipTags validation)
-    const blockedTest = testRuns.find((r) => Boolean(r.blocked))?.blocked ?? null;
-    const passedOnlineOnly = testRuns.some((r) => r.networkOn && r.status === "pass");
-    const skipEval = offlineTestPassed ? validateOfflineSkips(tree, profile, compId, offlineTestOutput, compTestFiles) : null;
-    const stubs = checkOfflineStubs({
-      classification,
-      policy,
-      tree,
-      files: treeFiles,
-      networkOff,
-      offlineTestOutput,
-      offlineTestPassed,
-      offlineTestBlocked: blockedTest,
-      offlineTestFailedOnlyOffline: passedOnlineOnly,
-      skipFailureReason: skipEval && !skipEval.ok ? skipEval.reason : null,
-    });
-    if (skipEval && !skipEval.ok) {
-      stubs.details = { ...stubs.details, skipCheck: skipEval };
+    if (installFailedGate) {
+      records.push({
+        checkId: "service.offline_stubs",
+        component: compId,
+        outcome: "undetermined",
+        summary: `offline stubs not verified: ${installFailedGate}`,
+        details: {},
+      });
+    } else {
+      const blockedTest = testRuns.find((r) => Boolean(r.blocked))?.blocked ?? null;
+      const passedOnlineOnly = testRuns.some((r) => r.networkOn && r.status === "pass");
+      const skipEval = offlineTestPassed ? validateOfflineSkips(tree, profile, compId, offlineTestOutput, compTestFiles) : null;
+      const stubs = checkOfflineStubs({
+        classification,
+        policy,
+        tree,
+        files: treeFiles,
+        networkOff,
+        offlineTestOutput,
+        offlineTestPassed,
+        offlineTestBlocked: blockedTest,
+        offlineTestFailedOnlyOffline: passedOnlineOnly,
+        skipFailureReason: skipEval && !skipEval.ok ? skipEval.reason : null,
+      });
+      if (skipEval && !skipEval.ok) {
+        stubs.details = { ...stubs.details, skipCheck: skipEval };
+      }
+      records.push(stubs);
     }
-    records.push(stubs);
 
     // 3. service.boot_smoke (sandboxed inside component Executor — never raw host process.env)
     const contractStart =
@@ -3345,6 +3469,14 @@ export async function runServiceChecks(
         outcome: "blocked",
         blockedReason: "install_blocked",
         summary: `not run: ${installGate}`,
+        details: {},
+      });
+    } else if (installFailedGate) {
+      records.push({
+        checkId: "service.boot_smoke",
+        component: compId,
+        outcome: "undetermined",
+        summary: `not run: ${installFailedGate}`,
         details: {},
       });
     } else {

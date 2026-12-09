@@ -627,10 +627,13 @@ export const rust: LanguageDef = {
       const ws = scope(tree, comp);
       const what = ws ? "every workspace member" : "the crate";
       const clippy = clippyDeclared(tree, comp.path);
+      const hasLock = lockRoot(tree, comp.path) !== null;
+      const locked = hasLock ? " --locked" : "";
+      const lockNote = hasLock ? ", from the committed Cargo.lock" : "";
       return [
-        { kind: "build", command: `cargo build --locked${ws}`, source: "readiness", reason: `Cargo's build of ${what}, from the committed Cargo.lock` },
-        ...(clippy ? [{ kind: "lint" as const, command: `cargo clippy --locked --offline${ws}`, source: clippy, reason: `the repo runs clippy (${clippy}); its default lints on ${what}, which report and never rewrite, and only lints that deny by default fail it` }] : []),
-        { kind: "test", command: `cargo test --locked --offline -q${ws}`, source: "readiness", reason: `unit, integration and doc tests of ${what}, each binary ending in a count of what passed` },
+        { kind: "build", command: `cargo build${locked}${ws}`, source: "readiness", reason: `Cargo's build of ${what}${lockNote}` },
+        ...(clippy ? [{ kind: "lint" as const, command: `cargo clippy${locked} --offline${ws}`, source: clippy, reason: `the repo runs clippy (${clippy}); its default lints on ${what}, which report and never rewrite, and only lints that deny by default fail it` }] : []),
+        { kind: "test", command: `cargo test${locked} --offline -q${ws}`, source: "readiness", reason: `unit, integration and doc tests of ${what}, each binary ending in a count of what passed` },
       ];
     },
     testCounts: rustTestCounts,

@@ -512,9 +512,10 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     const isL34Only = item.fixes.length > 0 && item.fixes.every((f) => !l12Conds.has(f.condition) && (l3Conds.has(f.condition) || l4Conds.has(f.condition)));
     if (isL34Only) {
       const targetLevel: 3 | 4 = item.fixes.some((f) => l3Conds.has(f.condition)) ? 3 : 4;
-      const targetsComps = item.fixes.some((f) => f.component === "*") ? [...maps.keys()] : [...new Set(item.fixes.map((f) => f.component))];
+      const targetsComps = item.fixes.some((f) => f.component === "*") ? ([...maps.keys()].filter((id) => ctx.active.has(id)).length > 0 ? [...maps.keys()].filter((id) => ctx.active.has(id)) : [...maps.keys()]) : [...new Set(item.fixes.map((f) => f.component))];
       const prerequisites = new Set<string>();
       const coRequired = new Set<string>();
+      let otherUnmetGate = false;
       for (const compId of targetsComps) {
         const curLevel = effectiveLevels.get(compId) ?? 0;
         if (curLevel < targetLevel - 1) {
@@ -524,19 +525,28 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
             }
           }
         } else if (curLevel === targetLevel - 1) {
+          const stateMap = maps.get(compId) ?? {};
           for (const cond of neededConds(rubric, curLevel)) {
             if (item.fixes.some((f) => f.condition === cond && (f.component === compId || f.component === "*"))) continue;
+            let matchedOpen = false;
             for (const other of open) {
-              if (other.id !== item.id && other.fixes.some((x) => x.condition === cond && (x.component === compId || x.component === "*"))) coRequired.add(other.id);
+              if (other.id !== item.id && other.fixes.some((x) => x.condition === cond && (x.component === compId || x.component === "*"))) {
+                coRequired.add(other.id);
+                matchedOpen = true;
+              }
             }
+            if (!matchedOpen && stateMap[cond] !== "met") otherUnmetGate = true;
           }
+          if (targetLevel === 3 && !roadmap.owner && !ctx.policyOwner) otherUnmetGate = true;
+          if (targetLevel >= 3 && !ctx.outcomes) otherUnmetGate = true;
         }
       }
       const readyActive = targetsComps.filter((id) => ctx.active.has(id) && (effectiveLevels.get(id) ?? 0) === targetLevel - 1);
       item.impact = readyActive.length > 0 ? Math.min(1, Math.round(readyActive.reduce((s, id) => s + (shares.get(id) ?? 0), 0) * 1000) / 1000) : 0;
       item.dependsOn = readyActive.length > 0 || coRequired.size > 0 ? [] : [...prerequisites];
       const readyLabel = readyActive.map((id) => `${id} to Level ${targetLevel}`).join(", ");
-      if (readyLabel && coRequired.size === 0) item.unlocks = readyLabel;
+      if (readyLabel && coRequired.size === 0 && !otherUnmetGate) item.unlocks = readyLabel;
+      else if (readyLabel && coRequired.size === 0 && otherUnmetGate) item.unlocks = `contributes toward ${readyLabel} (other Level ${targetLevel} gates remain unmet or unmeasured)`;
       else if (readyLabel && coRequired.size > 0) item.unlocks = `${readyLabel} together with ${[...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
       else if (item.dependsOn.length) item.unlocks = `nothing on its own; first needs ${item.dependsOn.map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
       else item.unlocks = `Level ${targetLevel} once Level ${targetLevel - 1} is reached`;

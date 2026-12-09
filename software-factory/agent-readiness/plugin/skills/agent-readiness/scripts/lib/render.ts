@@ -252,7 +252,14 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   const reach = faultReachLine(r);
   if (reach) out.push(reach, "");
   if (r.maturity.capReasons.length) {
-    out.push(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level ?? 0}:`, "");
+    out.push(
+      r.maturity.status === "undetermined"
+        ? "What keeps Level 1 undetermined:"
+        : r.maturity.unproven
+          ? "What keeps Level 1 unproven on this machine:"
+          : `What holds the repo at Level ${r.maturity.level ?? 0}:`,
+      "",
+    );
     for (const c of r.maturity.capReasons) out.push(`- ${c.component === "*" ? "Repo" : `\`${c.component}\``}: ${c.label}, ${stateWord(c.state)} (${c.reason}).`);
     out.push("");
   }

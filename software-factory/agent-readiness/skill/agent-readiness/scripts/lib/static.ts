@@ -795,11 +795,12 @@ function checkCommand(cmd: string, ctx: CheckCtx, start: string): Check {
 }
 
 const MACHINE_PATH = /(^|\s|=)(~\/|\$HOME\b|\/Users\/|\/home\/[a-z])/;
+const REGISTRY_AUDIT = /^(?:npm|pnpm|yarn|bun)\s+audit\b/;
 
 // `tree` and `dir` let a Make target whose recipe only launches a server count as long-running too.
 function categorize(cmd: string, tree?: string, dir?: string): InstructionItem["category"] {
   if (isRisky(cmd)) return "risky";
-  if (SUDO.test(cmd)) return "needs_access";
+  if (SUDO.test(cmd) || REGISTRY_AUDIT.test(cmd.trim())) return "needs_access";
   if (INSTALL.test(cmd)) return "install";
   if (LONG_RUNNING.test(cmd)) return "long_running";
   const target = tree !== undefined ? cmd.trim().match(/^make\s+([\w./-]+)\s*$/)?.[1] : undefined;
@@ -1016,6 +1017,16 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
   const own = profile.instructionFiles.filter((f) => !vendored.has(f));
   const madeAnywhere = guideFolders(tree, profile);
   const uncommitted = new Set(own.flatMap((f) => uncommittedPaths(readText(join(tree, f)))));
+  const gitignoredPrefixes = (existsExact(tree, ".gitignore") ? readText(join(tree, ".gitignore")) : "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#") && !l.startsWith("!"))
+    .map((l) => l.replace(/^\//, "").replace(/\/\*+$/, "").replace(/\/$/, ""))
+    .filter((l) => l && !/[*?[\]]/.test(l));
+  const isGitignoredPath = (relPath: string) => {
+    const norm = normalize(relPath).replace(/^\.\//, "");
+    return gitignoredPrefixes.some((p) => norm === p || norm.startsWith(`${p}/`));
+  };
   for (const file of profile.instructionFiles) {
     // Reached through a symlink to a file the scan also lists: check it once, at its tracked path.
     const real = inTreePath(tree, file);
@@ -1049,7 +1060,7 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
         if (!found) {
           // A path the docs say comes later, or say is gone, can't mislead an agent into using it now.
           const line = lines[e.line - 1] ?? "";
-          if (FUTURE.test(line) || GENERATED.test(line) || NOT_COMMITTED.test(line) || NOT_COMMITTED.test(leadIn(lines, e.line - 1)) || uncommitted.has(normalize(rel)) || e.cue === "deleted") continue;
+          if (FUTURE.test(line) || GENERATED.test(line) || NOT_COMMITTED.test(line) || NOT_COMMITTED.test(leadIn(lines, e.line - 1)) || uncommitted.has(normalize(rel)) || isGitignoredPath(rel) || e.cue === "deleted") continue;
           if (e.elsewhere || e.otherRepo || e.cue === "example" || e.cue === "negated") continue;
           if (offLinks.has(normalize(rel))) continue;
           if (madeAnywhere.some((d) => within(normalize(rel), d))) continue;
@@ -1145,8 +1156,8 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
         rule = "install-static";
       } else if (category === "risky" || category === "long_running" || category === "needs_access") {
         result = "not_run";
-        reason = category === "risky" ? "not replayed: it deploys, publishes, deletes or pipes the network into a shell" : category === "long_running" ? "not replayed: it starts a long-running process" : SUDO.test(e.text) ? "not replayed: it uses sudo" : "not replayed: it refers to a path on the author's machine";
-        rule = category === "risky" ? "risky" : category === "long_running" ? "long-running" : SUDO.test(e.text) ? "sudo" : "machine-path";
+        reason = category === "risky" ? "not replayed: it deploys, publishes, deletes or pipes the network into a shell" : category === "long_running" ? "not replayed: it starts a long-running process" : SUDO.test(e.text) ? "not replayed: it uses sudo" : REGISTRY_AUDIT.test(e.text.trim()) ? "not replayed: it queries the package registry over the network" : "not replayed: it refers to a path on the author's machine";
+        rule = category === "risky" ? "risky" : category === "long_running" ? "long-running" : SUDO.test(e.text) ? "sudo" : REGISTRY_AUDIT.test(e.text.trim()) ? "registry-audit" : "machine-path";
       } else {
         result = "not_run";
         reason = "waiting for replay";
@@ -1174,7 +1185,7 @@ const NOT_SHIPPED: { re: RegExp; where: string }[] = [
   { re: /(^|\/)(tests?|__tests__|specs?|e2e|evals?|fixtures?|__fixtures__|test[-_]?data|__mocks__|mocks?|stubs?|fakes?|__snapshots__|snapshots?|golden|benches|benchmarks|perf|perfs|fuzz|fuzzing|corpus|proptest-regressions|(integration|unit|functional|acceptance|api|e2e)[-_]tests?|integration|tests?[-_](utils?|helpers?|support|setup)|testing|factories)\/|\.(test|spec|snap|snapshot|golden)(?:\.[\w]+)?$|_(test|spec)\.\w+$|[._-](?:stub|fake)\.\w+$|(^|\/)(?:test|stub|fake)[_-][^/]+$|(^|\/)conftest\.py$/i, where: "test" },
   { re: /(^|\/)(generated|__generated__|dist|build|coverage)\/|[._-]generated\.[a-z]+$|\.gen\.(?:go|ts|js|rs|py)$|\.pb\.(?:go|ts|js|cc|h)$|_pb2(?:_grpc)?\.py$|\.g\.(?:dart|cs)$|\.freezed\.dart$|\.designer\.cs$|\.min\.(?:js|css)$|\.bundle\.js$|\.map$/i, where: "generated" },
   { re: /(^|\/)(?:vendor|third[-_]?party|3rd[-_]?party|extern|submodules)\//i, where: "vendored" },
-  { re: /(^|\/)(docs?|documentation|examples?|samples?|demos?|tutorials?|guides?|cookbook|walkthroughs?|book|manual|wiki|playgrounds?|sandboxes?|starters?|boilerplates?|scaffolds?|skeletons?|website|docs-site)\/|\.(md|mdx|rst|adoc|org|tex|pod)$|(^|\/)(?:README|CHANGELOG|CHANGES|HISTORY|CONTRIBUTING|SECURITY|UPGRADING|MIGRATING|AUTHORS|LICENSE|NOTICE)(?:\.[a-z0-9]+)?$|(^|\/)\.env(?:\.[\w-]+)*\.(?:example|sample|template|tmpl|dist|defaults?|demo)(?:\.local)?$|(^|\/)(?:example|sample|template|tmpl|dist|defaults?|demo)\.env$|(^|\/)env\.(?:example|sample|template|tmpl|dist|defaults?|demo)$|\.(?:example|sample|template|tmpl|dist|defaults?)$|\.(?:example|sample|template|tmpl|dist)\.[a-z0-9_-]+$|(^|\/)(?:example|sample|template)[._-][\w.-]+\.(?:ya?ml|json|toml|ini|cfg|conf|properties|xml|hcl|tf|env)$|(^|\/)values[.-](?:example|sample|template)\.ya?ml$|(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.schema\.json$/i, where: "docs or example" },
+  { re: /(^|\/)(docs?(?:[-._]v?\d+)?|documentation|examples?|samples?|demos?|codelabs?|tutorials?|guides?|cookbook|walkthroughs?|book|manual|wiki|playgrounds?|sandboxes?|starters?|boilerplates?|scaffolds?|skeletons?|website|docs-site)\/|\.(md|mdx|rst|adoc|org|tex|pod)$|(^|\/)(?:README|CHANGELOG|CHANGES|HISTORY|CONTRIBUTING|SECURITY|UPGRADING|MIGRATING|AUTHORS|LICENSE|NOTICE)(?:\.[a-z0-9]+)?$|(^|\/)\.env(?:\.[\w-]+)*\.(?:example|sample|template|tmpl|dist|defaults?|demo)(?:\.local)?$|(^|\/)(?:example|sample|template|tmpl|dist|defaults?|demo)\.env$|(^|\/)env\.(?:example|sample|template|tmpl|dist|defaults?|demo)$|\.(?:example|sample|template|tmpl|dist|defaults?)$|\.(?:example|sample|template|tmpl|dist)\.[a-z0-9_-]+$|(^|\/)(?:example|sample|template)[._-][\w.-]+\.(?:ya?ml|json|toml|ini|cfg|conf|properties|xml|hcl|tf|env)$|(^|\/)values[.-](?:example|sample|template)\.ya?ml$|(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.schema\.json$/i, where: "docs or example" },
   { re: /(^|\/)\.env\.(?:dev|development|local|docker|compose|test|testing|ci)(?:\.local)?$|(^|\/)tests?\.env$|(^|\/)(?:docker-)?compose(?:\.(?!prod(?:uction)?\b)[\w-]+)*\.ya?ml$|(^|\/)appsettings\.(?:development|local|test|testing)\.json$|(^|\/)local\.settings\.json$|(^|\/)application-(?:dev|development|local|test|testing)\.(?:ya?ml|properties)$|(^|\/)web\.debug\.config$|(^|\/)values[.-](?:dev|development|local|test|testing)\.ya?ml$|(^|\/)ci\/[^/]*values[^/]*\.ya?ml$|\.(?:local|development)\.(?:ya?ml|json|toml|ini|cfg|conf|properties|xml|env)$|(^|\/)(?:Procfile\.dev|skaffold\.ya?ml|Tiltfile|Vagrantfile|(?:kind|minikube|k3d|k3s)[._-][\w.-]+\.ya?ml)$|(^|\/)(?:dev|development|local|\.devcontainer|seeds?|seeders?)\/|(^|\/)\.?docker\/(?!.*(?:prod(?:uction)?\b|dockerfile\b))|(^|\/)(?:localhost|local|dev|development|self-?signed|snakeoil|insecure|dummy|fake)(?:[._-][\w.-]+)?\.(?:key|pem|crt|p12|pfx)$/i, where: "local dev config" },
   { re: /(^|\/)(?:\.?gitleaks(?:\.[\w.-]+)?|\.secrets\.baseline|\.?detect-secrets(?:\.[\w.-]+)?|\.?trufflehog(?:\.[\w.-]+)?|\.?secretlintrc(?:\.[\w.-]+)?|secretlint\.[\w.-]+|\.?talismanrc|\.?whispers(?:\.[\w.-]+)?|\.?git-secrets(?:\.[\w.-]+)?|\.?noseyparker(?:\.[\w.-]+)?)$/i, where: "scanner config" },
 ];

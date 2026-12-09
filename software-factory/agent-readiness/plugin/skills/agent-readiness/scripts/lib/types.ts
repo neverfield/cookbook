@@ -42,7 +42,7 @@ export type Level = 0 | 1 | 2 | 3 | 4;
 export type CommandKind = "doctor" | "install" | "build" | "lint" | "typecheck" | "test" | "start";
 export type Where = "static" | "host" | "fresh_copy" | "disposable_vm" | "container";
 export type Result = "pass" | "fail" | "not_run";
-export type EvidenceResult = Result | "blocked";
+export type EvidenceResult = Result | "blocked" | "inconclusive";
 // Every language a file in scripts/lib/languages/ can score. A component's language picks its
 // language file; "other" is a component no language file scores.
 export type Language = "ts" | "js" | "py" | "go" | "rust" | "java" | "kotlin" | "csharp" | "php" | "ruby" | "other";
@@ -822,8 +822,9 @@ export interface ReportJson {
     partialCoverage: boolean;
     assessedComponents: number;
     // proven: the level rests on checks that ran. blocked: a limit of this machine stopped the
-    // checks that decide the next level. not_assessed: no component could be assessed.
-    outcome: "proven" | "blocked" | "not_assessed";
+    // checks that decide the next level. undetermined: Level 1 couldn't be decided for a reason in
+    // the audit's setup rather than the repo. not_assessed: no component could be assessed.
+    outcome: "proven" | "blocked" | "undetermined" | "not_assessed";
     // Separate from the level and never raises it.
     confidence: { level: "high" | "medium" | "low"; reasons: string[] };
     // What holds the level where it is: each condition of the next level that isn't met.

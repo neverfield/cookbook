@@ -347,13 +347,13 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
 // login, a release action, or a `run:` script/target invoking deploy/publish/release. The bare
 // words in a comment ("both projects publish static binaries"), a download URL
 // (".../releases/download/...") or an unrelated input key (`cosign-release:`) don't.
-const DEPLOY_STEP_RE = /\b(terraform\s+apply|kubectl\s+apply|helm\s+(?:upgrade|install)|vercel\s+[^\n]*--prod|fly(?:ctl)?\s+deploy|(?:npm|pnpm|yarn|cargo|poetry|uv|gem|dotnet\s+nuget)\s+(?:[\w-]+\s+)*publish|twine\s+upload|gh\s+release\s+(?:create|upload)|docker\s+(?:image\s+)?push|aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|actions\/deploy-pages|pypa\/gh-action-pypi-publish|softprops\/action-gh-release|ncipollo\/release-action)\b|goreleaser\/goreleaser-action[^\n]*(?:\n[^\n]*)*\bargs\s*:[^\n]*\brelease\b|^\s*-?\s*run:\s*(?![|>])[^\n]*\b(?:deploy|publish|release)\b/im;
-const RUN_BLOCK_DEPLOY_RE = /(?:^|[\s;&|])(?:(?:(?:ba|z|da|k)?sh|python3?|node)\s+)?(?:\.\/)?[\w./-]*(?:deploy|publish|release)[\w.-]*\.(?:sh|bash|py|mjs|cjs|js|ts|rb)\b|(?:^|[\s;&|])(?:make|just|task|rake|npm\s+run|pnpm(?:\s+run)?|yarn(?:\s+run)?|bun\s+run)\s+(?:-[^\s]+\s+)*[\w:./-]*(?:deploy|publish|release)[\w:./-]*\b|(?:^|[\s;&|])goreleaser\s+release\b/i;
+const DEPLOY_STEP_RE = /\b(terraform\s+apply|kubectl\s+apply|helm\s+(?:upgrade|install)|vercel\s+[^\n]*--prod|fly(?:ctl)?\s+deploy|(?:npm|pnpm|yarn|cargo|poetry|uv|gem|dotnet\s+nuget)\s+(?:[\w-]+\s+)*publish|twine\s+upload|gh\s+release\s+(?:create|upload)|docker\s+(?:image\s+)?push|aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|actions\/deploy-pages|pypa\/gh-action-pypi-publish|softprops\/action-gh-release|ncipollo\/release-action)\b|goreleaser\/goreleaser-action[^\n]*(?:\n[^\n]*)*\bargs\s*:(?![^\n]*--snapshot\b)[^\n]*\brelease\b|^\s*-?\s*run:\s*(?![|>])[^\n]*\b(?:deploy|publish|release)\b/im;
+const RUN_BLOCK_DEPLOY_RE = /(?:^|[\s;&|])(?:(?:(?:ba|z|da|k)?sh|python3?|node)\s+)?(?:\.\/)?[\w./-]*(?:deploy|publish|release)[\w.-]*\.(?:sh|bash|py|mjs|cjs|js|ts|rb)\b|(?:^|[\s;&|])(?:make|just|task|rake|npm\s+run|pnpm(?:\s+run)?|yarn(?:\s+run)?|bun\s+run)\s+(?:-[^\s]+\s+)*[\w:./-]*(?:deploy|publish|release)[\w:./-]*\b|(?:^|[\s;&|])goreleaser\s+release\b(?![^\n]*--snapshot\b)/i;
 const DEPLOY_JOB_NAME = /^(?:deploy|publish|release)\b/i;
-// The code-scanning upload that `security-events: write` exists for (CodeQL, Scorecard, or an
-// upload step carrying `sarif_file:`): the minimal scope for the job, not a broad one. Writing a
-// local `.sarif` artifact without an upload action doesn't waive `security-events: write`.
-const SARIF_UPLOAD_RE = /codeql-action\/(?:upload-sarif|analyze)\b|\bsarif_file\s*:|(?:scorecard-action[\s\S]*\bpublish_results\s*:\s*true\b|\bpublish_results\s*:\s*true\b[\s\S]*scorecard-action)/i;
+// The code-scanning upload that `security-events: write` exists for (CodeQL, Scorecard, Zizmor, or
+// an upload step carrying `sarif_file:` / `upload-sarif`): the minimal scope for the job, not a
+// broad one. Writing a local `.sarif` artifact without an upload action doesn't waive it.
+const SARIF_UPLOAD_RE = /codeql-action\/(?:upload-sarif|analyze)\b|zizmorcore\/zizmor-action\b|\bupload-sarif\b|\bsarif_file\s*:|(?:scorecard-action[\s\S]*\bpublish_results\s*:\s*true\b|\bpublish_results\s*:\s*true\b[\s\S]*scorecard-action)/i;
 
 const withoutComments = (body: string) => body.split("\n").map((l) => (/^\s*#/.test(l) ? "" : l.replace(/\s+#.*$/, ""))).join("\n");
 
@@ -379,7 +379,7 @@ const STATIC_CLOUD_SECRET_RE = /\$\{\{\s*secrets\.(AWS_SECRET_ACCESS_KEY|AWS_ACC
 const BROAD_WRITE_SCOPES = new Set(["contents", "packages", "deployments", "actions", "security-events", "administration"]);
 
 function parsePermissionsBlock(lines: string[], startIdx: number): { value: string | Record<string, string>; nextIdx: number } {
-  const first = lines[startIdx].trim();
+  const first = lines[startIdx].trim().replace(/\s+#.*$/, "").trim();
   const inline = first.match(/^permissions\s*:\s*(.+)$/)?.[1]?.trim();
   if (inline) {
     if (inline === "{}") return { value: {}, nextIdx: startIdx + 1 };
@@ -454,7 +454,7 @@ export function auditGithubWorkflowPermissions(file: string, text: string): Work
       continue;
     }
 
-    if (indent === 0 && /^jobs\s*:\s*$/.test(trimmed)) {
+    if (indent === 0 && /^jobs\s*:\s*(?:#.*)?$/.test(trimmed)) {
       inJobs = true;
       jobsIndent = indent;
       continue;
@@ -470,7 +470,7 @@ export function auditGithubWorkflowPermissions(file: string, text: string): Work
       flushJob();
     }
     if (!currentJob) {
-      const m = trimmed.match(/^([a-zA-Z0-9_-]+)\s*:\s*$/);
+      const m = trimmed.match(/^([a-zA-Z0-9_-]+)\s*:\s*(?:#.*)?$/);
       if (m) {
         currentJob = { name: m[1], indent, permissions: null, body: [], hasEnvironmentGate: false };
       }
@@ -498,7 +498,7 @@ export function auditGithubWorkflowPermissions(file: string, text: string): Work
   const staticSecrets = [...new Set([...text.matchAll(STATIC_CLOUD_SECRET_RE)].map((m) => m[1]))].sort();
   const usesOidc = hasIdTokenWrite(topLevelPermissions) || jobs.some((j) => hasIdTokenWrite(j.permissions)) || OIDC_ACTION_RE.test(text);
 
-  let allJobsExplicit = topLevelPermissions !== null;
+  let allJobsExplicit = topLevelPermissions !== null || jobs.length > 0;
   for (const job of jobs) {
     const effective = job.permissions ?? topLevelPermissions;
     if (effective === null) {
@@ -622,7 +622,11 @@ export function evaluateBlastRadius(tree: string, profile: Pick<Profile, "ciFile
   if (branchProtection.outcome === "pass") summaryParts.push("branch protection enforced");
   else summaryParts.push(`branch protection ${branchProtection.outcome}`);
   if (codeowners.outcome === "pass") summaryParts.push(`CODEOWNERS covers all ${codeowners.checked.length} sensitive path(s)`);
-  else summaryParts.push(`${codeowners.uncovered.length} sensitive path(s) uncovered in CODEOWNERS`);
+  else {
+    const named = codeowners.uncovered.slice(0, 4).map((u) => u.path).join(", ");
+    const more = codeowners.uncovered.length > 4 ? `, and ${codeowners.uncovered.length - 4} more` : "";
+    summaryParts.push(`${codeowners.uncovered.length} sensitive path(s) uncovered in CODEOWNERS (${named}${more})`);
+  }
   if (ciPermissions.outcome === "pass") {
     summaryParts.push(`CI minimal permissions verified${ciPermissions.usesOidc ? " with OIDC" : ""}`);
   } else {

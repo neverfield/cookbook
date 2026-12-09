@@ -109,11 +109,18 @@ export function testsReaching(tree: string, comp: Component): ((file: string) =>
 // pytest and `node --test` options that take the next word as their value.
 const RUNNER_VALUE_FLAGS = new Set(["-k", "-m", "-c", "-p", "-n", "-o", "-W", "-r", "--rootdir", "--config-file", "--deselect", "--ignore", "--ignore-glob", "--junitxml", "--cov", "--cov-report", "--import-mode", "--maxfail", "--tb", "--dist", "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-concurrency", "--import", "--require", "-r"]);
 
+// Leading environment-setup prefix emitted by withVenvPath (e.g. `export PATH="$PWD/.venv/bin:$PATH" VIRTUAL_ENV="$PWD/.venv"; `).
+const VENV_EXPORT_PREFIX = /^(export\s+(?:(?:PATH|VIRTUAL_ENV|PYTHONPATH)=[^\s;]+\s*)+;\s*)/;
+
 // The test command narrowed to the given test files, or null when it can't be done safely: only a
 // direct pytest or `node --test` run that names no paths of its own, and test files inside the
 // folder it runs in.
 export function scopedCommand(command: string, cwd: string, tests: string[]): string | null {
-  const words = command.trim().split(/\s+/);
+  const trimmed = command.trim();
+  const prefixMatch = trimmed.match(VENV_EXPORT_PREFIX);
+  const prefix = prefixMatch ? prefixMatch[1] : "";
+  const body = prefix ? trimmed.slice(prefix.length).trim() : trimmed;
+  const words = body.split(/\s+/);
   if (words.some((w) => /[|&;<>()$`"'\\*?]/.test(w))) return null;
   let at = -1;
   for (let i = 0; i < words.length && at < 0; i++) {
@@ -133,7 +140,7 @@ export function scopedCommand(command: string, cwd: string, tests: string[]): st
   const base = normalize(cwd).replace(/\/$/, "");
   const rel = tests.map((t) => (base === "." ? t : t.startsWith(base + "/") ? t.slice(base.length + 1) : null));
   if (rel.some((r) => r === null || !/^[\w./@+-]+$/.test(r))) return null;
-  return `${command.trim()} ${rel.join(" ")}`;
+  return `${prefix}${body} ${rel.join(" ")}`;
 }
 
 // What the planted faults are chosen from: the files the tests import, and the tests. The same code
