@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { addEvidence } from "../skill/agent-readiness/scripts/lib/evidence.ts";
 import { assumptionLines } from "../skill/agent-readiness/scripts/lib/format.ts";
+import { reproOf } from "../skill/agent-readiness/scripts/lib/model.ts";
 import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
-import { newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { newBudget, runContract, vmExecutor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
@@ -66,11 +67,12 @@ function makeMockExecutor(
     allowSudo?: boolean;
     root?: string;
     homeDir?: string;
-    handler: (command: string, state: MockExecutorState, ex: Executor) => RunOutcome;
+    handler: (command: string, state: MockExecutorState, ex: Executor, env: Record<string, string>) => RunOutcome;
   },
 ): { ex: Executor; state: MockExecutorState } {
   const root = opts.root ?? makeTempDir("vm-root-");
   const homeDir = opts.homeDir ?? makeTempDir("vm-home-");
+  const scopedEnvs: { vars: Record<string, string>; appliesTo: (cwd: string, command: string) => boolean }[] = [];
   const state: MockExecutorState = {
     env: { PATH: "/usr/bin:/bin" },
     prependedPaths: [],
@@ -88,9 +90,13 @@ function makeMockExecutor(
     allowSudo: opts.allowSudo ?? false,
     networkOff: null,
     exec: async (command, cwd, _timeoutSec, execOpts) => {
-      const mergedEnv = { ...state.env, ...(execOpts?.env ?? {}) };
+      let mergedEnv: Record<string, string> = { ...state.env };
+      for (const s of scopedEnvs) {
+        if (s.appliesTo(cwd, command)) mergedEnv = { ...mergedEnv, ...s.vars };
+      }
+      if (execOpts?.env) mergedEnv = { ...mergedEnv, ...execOpts.env };
       state.executed.push({ command, cwd, env: mergedEnv, networkOff: ex.networkOff });
-      return opts.handler(command, state, ex);
+      return opts.handler(command, state, ex, mergedEnv);
     },
     offline: () => {
       state.offlineToggles++;
@@ -105,6 +111,9 @@ function makeMockExecutor(
     close: () => {},
     setEnv: (vars) => {
       Object.assign(state.env, vars);
+    },
+    setScopedEnv: (vars, appliesTo) => {
+      scopedEnvs.push({ vars, appliesTo });
     },
     prependPath: (dir) => {
       state.prependedPaths.push(dir);
@@ -300,7 +309,7 @@ describe("Wave 6b: disposable-VM bootstrap paths (uv, python3-venv, rustc)", () 
     assert.equal(isMissingUvError("bash: line 1: uv: command not found"), true);
     assert.equal(
       rewritePythonVenvToUv("python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"),
-      "(rm -rf .venv && uv venv --clear --seed .venv) && .venv/bin/pip install -r requirements.txt",
+      "(rm -rf -- '.venv' && uv venv --clear --seed '.venv') && .venv/bin/pip install -r requirements.txt",
     );
 
     // Path A: python3 -m venv fails -> bootstraps uv (zero sudo) -> retries with uv venv --clear --seed -> passes.
@@ -311,7 +320,7 @@ describe("Wave 6b: disposable-VM bootstrap paths (uv, python3-venv, rustc)", () 
       allowSudo: true,
       handler: (cmd) => {
         if (cmd.includes("sudo")) sudoSeen.push(cmd);
-        if (cmd.includes("uv venv --clear --seed .venv") && uvAvailable) {
+        if (cmd.includes("uv venv --clear --seed '.venv'") && uvAvailable) {
           return { exitCode: 0, timedOut: false, durationMs: 40, output: "Successfully installed pytest\n" };
         }
         if (cmd.includes("python3 -m venv .venv")) {
@@ -357,7 +366,7 @@ describe("Wave 6b: disposable-VM bootstrap paths (uv, python3-venv, rustc)", () 
     assert.equal(recordedA.length, 1, "must record one non-double-counted python3-venv entry");
     assert.equal(recordedA[0].tool, "python3-venv");
     assert.equal(recordedA[0].method, "uv-venv");
-    assert.ok(stateA.executed.some((e) => e.command.includes("uv venv --clear --seed .venv")));
+    assert.ok(stateA.executed.some((e) => e.command.includes("uv venv --clear --seed '.venv'")));
 
     // Path B: custom script `./scripts/setup.sh` invokes python3 -m venv internally (not directly rewritable)
     // -> falls back to `sudo -n apt-get install -y -qq python3-venv` on disposable VM with allowSudo.
@@ -419,8 +428,8 @@ describe("Wave 6b: disposable-VM bootstrap paths (uv, python3-venv, rustc)", () 
     const recorded: BootstrappedTool[] = [];
     const { ex, state } = makeMockExecutor({
       root: rustTree,
-      handler: (cmd, st) => {
-        if (cmd.startsWith("cargo fetch") && st.env.RUSTUP_TOOLCHAIN !== "stable") {
+      handler: (cmd, _st, _ex, env) => {
+        if (cmd.startsWith("cargo fetch") && env.RUSTUP_TOOLCHAIN !== "stable") {
           return {
             exitCode: 101,
             timedOut: false,
@@ -469,7 +478,7 @@ describe("Wave 6b: disposable-VM bootstrap paths (uv, python3-venv, rustc)", () 
 
     assert.equal(stableInstalled, true);
     assert.equal(clippyAdded, true);
-    assert.equal(state.env.RUSTUP_TOOLCHAIN, "stable");
+    assert.equal(state.env.RUSTUP_TOOLCHAIN, undefined, "RUSTUP_TOOLCHAIN must be scoped, never global on executor state.env");
     assert.ok(results.every((r) => r.status === "pass"), `every Rust step must pass with RUSTUP_TOOLCHAIN=stable: ${JSON.stringify(results.map((r) => [r.cmd.kind, r.status]))}`);
     const testExec = state.executed.find((e) => e.command.startsWith("cargo test"));
     assert.equal(testExec?.env.RUSTUP_TOOLCHAIN, "stable");
@@ -513,8 +522,8 @@ describe("Wave 6b: disposable-VM bootstrap paths (uv, python3-venv, rustc)", () 
     // toggles ex.online() -> rustup install -> ex.offline() and retries completely offline.
     const { ex: exOffline, state: offlineState } = makeMockExecutor({
       root: rustTree,
-      handler: (_cmd, st) => {
-        if (st.env.RUSTUP_TOOLCHAIN !== "stable") {
+      handler: (_cmd, _st, _ex, env) => {
+        if (env.RUSTUP_TOOLCHAIN !== "stable") {
           return { exitCode: 101, timedOut: false, durationMs: 15, output: "error: feature `edition2024` is required\n" };
         }
         return { exitCode: 0, timedOut: false, durationMs: 20, output: "test result: ok. 2 passed; 0 failed; 0 ignored;\n" };
@@ -732,5 +741,353 @@ describe("Wave 6b: Cloud Environment setup reporting, non-gating capability & se
     assert.equal(l1Report.details.engineeringGaps?.length, 1);
     assert.equal(l1Report.details.engineeringGaps?.[0].kind, "cursor_setup");
     assert.match(l1Report.details.engineeringGaps?.[0].title ?? "", /Preinstall uv in `\.cursor\/environment\.json`/);
+  });
+});
+
+describe("Wave 6b R2: review hardening & regression tests", () => {
+  test("P1-1: default bootstrapper runCmd never exposes --registry-env secrets to third-party installers", async () => {
+    const secretKey = "READINESS_TEST_BOOTSTRAP_SECRET";
+    const secretVal = "super-secret-registry-token-98765";
+    const prev = process.env[secretKey];
+    process.env[secretKey] = secretVal;
+    const root = makeTempDir("vm-reg-secret-");
+    const ex = vmExecutor(root, [secretKey], false, true, {
+      canCutNetwork: () => true,
+      checkMetadataEgress: async () => ({
+        ok: true,
+        checked: true,
+        reachableIps: [],
+        blockedIps: [],
+        blocked_by: null,
+        detail: "stubbed unreachable",
+      }),
+    });
+    try {
+      // Confirm an explicit `{ registry: true }` install command DOES receive the registry secret,
+      // while default `DisposableVmBootstrapper` commands (no `{ registry: true }`) DO NOT.
+      const withReg = await ex.exec(`printf '%s' "\${${secretKey}:-UNSET}"`, ".", 10, { registry: true });
+      assert.equal(withReg.output.trim(), secretVal);
+
+      const seenRegistryFlag: Array<boolean | undefined> = [];
+      const seenSecretInBootstrap: string[] = [];
+      const origExec = ex.exec;
+      ex.exec = async (command, cwd, timeoutSec, opts) => {
+        seenRegistryFlag.push(opts?.registry);
+        // Probe the actual scrubbed env that ex.exec passes to bootstrap commands without hitting the network.
+        const envCheck = await origExec(`printf '%s' "\${${secretKey}:-UNSET}"`, cwd, 10, opts);
+        seenSecretInBootstrap.push(envCheck.output.trim());
+        if (command === "command -v uv >/dev/null 2>&1") return { exitCode: 1, timedOut: false, durationMs: 1, output: "" };
+        return { exitCode: 1, timedOut: false, durationMs: 1, output: "stubbed installer" };
+      };
+
+      const boot = new DisposableVmBootstrapper({ env: {}, tier: "local-exec" });
+      await boot.ensureUv(ex, "missing uv");
+      assert.ok(seenRegistryFlag.length >= 2, "must execute probe and installer via default runCmd");
+      assert.ok(seenRegistryFlag.every((f) => f !== true), `default runCmd must never set registry:true: ${JSON.stringify(seenRegistryFlag)}`);
+      assert.ok(seenSecretInBootstrap.every((v) => v === "UNSET"), `registry secret leaked into bootstrap env: ${JSON.stringify(seenSecretInBootstrap)}`);
+    } finally {
+      ex.close();
+      if (prev === undefined) delete process.env[secretKey];
+      else process.env[secretKey] = prev;
+    }
+  });
+
+  test("P1-2 / P2-1: rewritePythonVenvToUv parses flags safely, rejects unsafe paths, and preserves ensurepip diagnosis on retry failure", async () => {
+    // Adversarial & unsafe paths must ALL return null.
+    for (const bad of [
+      "python3 -m venv .",
+      "python3 -m venv ..",
+      "python3 -m venv ./",
+      "python3 -m venv ./.",
+      "python3 -m venv ./..",
+      "python3 -m venv ../venv",
+      "python3 -m venv a/../b",
+      "python3 -m venv /",
+      "python3 -m venv /tmp/venv",
+      "python3 -m venv $PWD",
+      "python3 -m venv ${VENV_DIR}",
+      "python3 -m venv $(mktemp -d)",
+      "python3 -m venv `mktemp -d`",
+      "python3 -m venv .venv*",
+      "python3 -m venv --prompt .venv",
+      "python3 -m venv --unknown-flag .venv",
+      "python3 -m venv a b",
+    ]) {
+      assert.equal(rewritePythonVenvToUv(bad), null, `must reject unsafe command: ${bad}`);
+    }
+
+    // Valid flags including value-taking `--prompt` and quoted paths rewrite cleanly with `--` and shell quoting.
+    assert.equal(
+      rewritePythonVenvToUv("python3 -m venv --prompt foo .venv"),
+      "(rm -rf -- '.venv' && uv venv --clear --seed '.venv')",
+    );
+    assert.equal(
+      rewritePythonVenvToUv('python3.12 -m venv --prompt "my env" --upgrade-deps --without-pip ".venv" && .venv/bin/python -V'),
+      `(rm -rf -- '.venv' && uv venv --clear '.venv') && .venv/bin/python -V`,
+    );
+    assert.equal(
+      rewritePythonVenvToUv("python3 -m venv --prompt=dev --system-site-packages ./build/venv"),
+      "(rm -rf -- './build/venv' && uv venv --clear --seed --system-site-packages './build/venv')",
+    );
+
+    // If the rewritten uv venv retry fails, preserve the original ensurepip diagnosis instead of replacing it.
+    let uvReady = false;
+    const { ex } = makeMockExecutor({
+      handler: (cmd) => {
+        if (cmd.includes("uv venv")) {
+          return { exitCode: 2, timedOut: false, durationMs: 10, output: "error: unexpected uv venv syntax error\n" };
+        }
+        return {
+          exitCode: 1,
+          timedOut: false,
+          durationMs: 15,
+          output: "The virtual environment was not created successfully because ensurepip is not available.\n",
+        };
+      },
+    });
+    const boot = new DisposableVmBootstrapper({
+      env: {},
+      tier: "local-exec",
+      run: async (_ex, cmd) => {
+        if (cmd === "command -v uv >/dev/null 2>&1") return { exitCode: uvReady ? 0 : 1, timedOut: false, durationMs: 1, output: "" };
+        if (cmd.includes("astral.sh/uv/install.sh")) {
+          uvReady = true;
+          return { exitCode: 0, timedOut: false, durationMs: 100, output: "ok" };
+        }
+        if (cmd === "uv --version") return { exitCode: 0, timedOut: false, durationMs: 1, output: "uv 0.6.0" };
+        return { exitCode: 1, timedOut: false, durationMs: 1, output: "" };
+      },
+    });
+    const res = await runContract(
+      ex,
+      [{ id: "c1", kind: "install", component: "app", cwd: ".", command: "python3 -m venv .venv", source: "Makefile", reason: "venv", timeoutSec: 60 }],
+      { components: new Set(["app"]), budget: newBudget(5, 10), registryValues: [], profile: baseProfile({ packageManager: "pip", stack: "pip" }), vmBootstrap: boot },
+    );
+    assert.equal(res[0].status, "fail");
+    assert.match(res[0].outcome?.output ?? "", /ensurepip is not available/, "original ensurepip output must be preserved when rewrite retry fails");
+    assert.match(res[0].blocked ?? res[0].diagnosis?.detail ?? "", /python3-venv|ensurepip/i);
+  });
+
+  test("P1-3: RUSTUP_TOOLCHAIN=stable is scoped to unpinned crates and never leaks into pinned sibling crates", async () => {
+    const twoCrateTree = makeRepoFiles({
+      "crate-a/Cargo.toml": '[package]\nname = "crate-a"\nedition = "2024"\n',
+      "crate-b/Cargo.toml": '[package]\nname = "crate-b"\nedition = "2021"\n',
+      "crate-b/rust-toolchain.toml": '[toolchain]\nchannel = "1.79.0"\n',
+    });
+    const recorded: BootstrappedTool[] = [];
+    const { ex, state } = makeMockExecutor({
+      root: twoCrateTree,
+      handler: (cmd, _st, _ex, env) => {
+        if (cmd.includes("crate-a-check") && env.RUSTUP_TOOLCHAIN !== "stable") {
+          return { exitCode: 101, timedOut: false, durationMs: 15, output: "error: feature `edition2024` is required\n" };
+        }
+        return { exitCode: 0, timedOut: false, durationMs: 10, output: "test result: ok. 1 passed; 0 failed; 0 ignored;\n" };
+      },
+    });
+    const boot = new DisposableVmBootstrapper({
+      env: {},
+      tier: "local-exec",
+      onRecord: (e) => recorded.push(e),
+      run: async (_ex, cmd) => {
+        if (cmd === "command -v rustup >/dev/null 2>&1") return { exitCode: 0, timedOut: false, durationMs: 1, output: "" };
+        if (cmd.startsWith("rustup toolchain install stable")) return { exitCode: 0, timedOut: false, durationMs: 500, output: "installed" };
+        return { exitCode: 1, timedOut: false, durationMs: 1, output: "" };
+      },
+    });
+    const contract: ContractCommand[] = [
+      { id: "a-build", kind: "build", component: "crate-a", cwd: "crate-a", command: "cargo build --locked # crate-a-check", source: "crate-a/Cargo.toml", reason: "build", timeoutSec: 60 },
+      { id: "a-test", kind: "test", component: "crate-a", cwd: "crate-a", command: "cargo test --locked --offline", source: "crate-a/Cargo.toml", reason: "test", timeoutSec: 60 },
+      { id: "b-build", kind: "build", component: "crate-b", cwd: "crate-b", command: "cargo build --locked", source: "crate-b/Cargo.toml", reason: "build", timeoutSec: 60 },
+      { id: "b-test", kind: "test", component: "crate-b", cwd: "crate-b", command: "cargo test --locked --offline", source: "crate-b/Cargo.toml", reason: "test", timeoutSec: 60 },
+      { id: "b-manifest", kind: "lint", component: "crate-b", cwd: ".", command: "cargo check --manifest-path crate-b/Cargo.toml", source: "CI", reason: "lint", timeoutSec: 60 },
+    ];
+    const twoProfile: Profile = {
+      ...baseProfile({ id: "crate-a", path: "crate-a", language: "rust", stack: "rust", packageManager: "cargo", manifest: "crate-a/Cargo.toml", lockfile: "crate-a/Cargo.lock" }),
+      repoType: "monorepo",
+      components: [
+        { ...baseProfile().components[0], id: "crate-a", path: "crate-a", language: "rust", stack: "rust", packageManager: "cargo", manifest: "crate-a/Cargo.toml", lockfile: "crate-a/Cargo.lock", changeShare: 0.5 },
+        { ...baseProfile().components[0], id: "crate-b", path: "crate-b", language: "rust", stack: "rust", packageManager: "cargo", manifest: "crate-b/Cargo.toml", lockfile: "crate-b/Cargo.lock", changeShare: 0.5 },
+      ],
+    };
+
+    const results = await runContract(ex, contract, {
+      components: new Set(["crate-a", "crate-b"]),
+      budget: newBudget(5, 10),
+      registryValues: [],
+      tree: twoCrateTree,
+      profile: twoProfile,
+      vmBootstrap: boot,
+    });
+    assert.ok(results.every((r) => r.status === "pass"));
+
+    const aTest = state.executed.find((e) => e.cwd === "crate-a" && e.command.startsWith("cargo test"));
+    const bBuild = state.executed.find((e) => e.cwd === "crate-b" && e.command.startsWith("cargo build"));
+    const bTest = state.executed.find((e) => e.cwd === "crate-b" && e.command.startsWith("cargo test"));
+    const bManifest = state.executed.find((e) => e.command.includes("--manifest-path crate-b/Cargo.toml"));
+    assert.equal(aTest?.env.RUSTUP_TOOLCHAIN, "stable", "unpinned crate-a must receive RUSTUP_TOOLCHAIN=stable");
+    assert.equal(bBuild?.env.RUSTUP_TOOLCHAIN, undefined, "pinned crate-b build must NEVER receive RUSTUP_TOOLCHAIN");
+    assert.equal(bTest?.env.RUSTUP_TOOLCHAIN, undefined, "pinned crate-b test must NEVER receive RUSTUP_TOOLCHAIN");
+    assert.equal(bManifest?.env.RUSTUP_TOOLCHAIN, undefined, "pinned crate-b --manifest-path command must NEVER receive RUSTUP_TOOLCHAIN");
+    assert.deepEqual(recorded[0]?.components, ["crate-a"], "only unpinned crate-a should be listed on rustup-stable bootstrap record");
+
+    // Also verify real vmExecutor scoped env across subsequent fault/heldout-style exec calls on pinned vs unpinned cwds.
+    const realEx = vmExecutor(twoCrateTree, [], false, true, {
+      canCutNetwork: () => true,
+      checkMetadataEgress: async () => ({ ok: true, checked: true, reachableIps: [], blockedIps: [], blocked_by: null, detail: "ok" }),
+    });
+    try {
+      realEx.setScopedEnv?.({ RUSTUP_TOOLCHAIN: "stable" }, (cwd) => cwd !== "crate-b");
+      const outA = await realEx.exec('printf "%s" "${RUSTUP_TOOLCHAIN:-UNSET}"', "crate-a", 10);
+      const outB = await realEx.exec('printf "%s" "${RUSTUP_TOOLCHAIN:-UNSET}"', "crate-b", 10);
+      assert.equal(outA.output.trim(), "stable");
+      assert.equal(outB.output.trim(), "UNSET");
+    } finally {
+      realEx.close();
+    }
+  });
+
+  test("P2s & nits: offline() check, vmExecutor.online networkOff, multi-component uvVenvReady, tightened MISSING_UV_RE, reproOf, AUTO_BOOTSTRAP=no/disabled, unique uvBinDir, SKILL.md disclosure", async () => {
+    // 1. ex.offline() returning false in recoverOutdatedRust prevents retrying an offline test online.
+    const rustTree = makeRepoFiles({ "Cargo.toml": '[package]\nname = "demo"\nedition = "2024"\n' });
+    const { ex: exFailOff, state: failOffState } = makeMockExecutor({
+      root: rustTree,
+      handler: () => ({ exitCode: 101, timedOut: false, durationMs: 10, output: "error: feature `edition2024` is required\n" }),
+    });
+    let offlineCalls = 0;
+    exFailOff.offline = () => {
+      offlineCalls++;
+      if (offlineCalls === 1) {
+        exFailOff.networkOff = true;
+        return true;
+      }
+      exFailOff.networkOff = false;
+      return false;
+    };
+    const bootFailOff = new DisposableVmBootstrapper({
+      env: {},
+      tier: "local-exec",
+      run: async (_ex, cmd) => {
+        if (cmd === "command -v rustup >/dev/null 2>&1") return { exitCode: 0, timedOut: false, durationMs: 1, output: "" };
+        if (cmd.startsWith("rustup toolchain install stable")) return { exitCode: 0, timedOut: false, durationMs: 100, output: "ok" };
+        return { exitCode: 1, timedOut: false, durationMs: 1, output: "" };
+      },
+    });
+    const offlineFailRes = await runContract(
+      exFailOff,
+      [{ id: "t1", kind: "test", component: "demo", cwd: ".", command: "cargo test --locked --offline", source: "Cargo.toml", reason: "test", timeoutSec: 60 }],
+      { components: new Set(["demo"]), budget: newBudget(5, 10), registryValues: [], tree: rustTree, profile: baseProfile({ id: "demo", language: "rust" }), vmBootstrap: bootFailOff },
+    );
+    assert.equal(offlineFailRes[0].status, "fail");
+    assert.equal(failOffState.executed.filter((e) => e.command.startsWith("cargo test")).length, 1, "must NOT retry offline test when ex.offline() fails to re-cut network");
+
+    // 2. vmExecutor.online() resets ex.networkOff to false.
+    const vmEx = vmExecutor(rustTree, [], false, true, {
+      canCutNetwork: () => true,
+      checkMetadataEgress: async () => ({ ok: true, checked: true, reachableIps: [], blockedIps: [], blocked_by: null, detail: "ok" }),
+    });
+    try {
+      assert.equal(vmEx.offline(), true);
+      assert.equal(vmEx.networkOff, true);
+      assert.equal(vmEx.online?.(), true);
+      assert.equal(vmEx.networkOff, false, "vmExecutor.online() must set networkOff = false");
+    } finally {
+      vmEx.close();
+    }
+
+    // 3. Multi-component Python repo reuses uvVenvReady for subsequent components without re-installing uv or double-recording.
+    let uvInstalls = 0;
+    const multiRec: BootstrappedTool[] = [];
+    const { ex: exMulti, state: multiState } = makeMockExecutor({
+      handler: (cmd) => {
+        if (cmd.includes("uv venv --clear --seed '.venv'")) return { exitCode: 0, timedOut: false, durationMs: 15, output: "ok" };
+        return { exitCode: 1, timedOut: false, durationMs: 10, output: "ensurepip is not available\n" };
+      },
+    });
+    const multiBoot = new DisposableVmBootstrapper({
+      env: {},
+      tier: "local-exec",
+      onRecord: (e) => multiRec.push(e),
+      run: async (_ex, cmd) => {
+        if (cmd === "command -v uv >/dev/null 2>&1") return { exitCode: uvInstalls > 0 ? 0 : 1, timedOut: false, durationMs: 1, output: "" };
+        if (cmd.includes("astral.sh/uv/install.sh")) {
+          uvInstalls++;
+          return { exitCode: 0, timedOut: false, durationMs: 200, output: "ok" };
+        }
+        if (cmd === "uv --version") return { exitCode: 0, timedOut: false, durationMs: 1, output: "uv 0.6.0" };
+        return { exitCode: 1, timedOut: false, durationMs: 1, output: "" };
+      },
+    });
+    const multiContract: ContractCommand[] = [
+      { id: "p1", kind: "install", component: "svc-a", cwd: "svc-a", command: "python3 -m venv .venv", source: "CI", reason: "venv", timeoutSec: 60 },
+      { id: "p2", kind: "install", component: "svc-b", cwd: "svc-b", command: "python3 -m venv .venv", source: "CI", reason: "venv", timeoutSec: 60 },
+    ];
+    const multiRes = await runContract(exMulti, multiContract, {
+      components: new Set(["svc-a", "svc-b"]),
+      budget: newBudget(5, 10),
+      registryValues: [],
+      profile: {
+        ...baseProfile(),
+        repoType: "monorepo",
+        components: [
+          { ...baseProfile().components[0], id: "svc-a", path: "svc-a", changeShare: 0.5 },
+          { ...baseProfile().components[0], id: "svc-b", path: "svc-b", changeShare: 0.5 },
+        ],
+      },
+      vmBootstrap: multiBoot,
+    });
+    assert.deepEqual(multiRes.map((r) => r.status), ["pass", "pass"]);
+    assert.equal(uvInstalls, 1, "uv must be installed only once across multiple Python components");
+    assert.equal(multiRec.length, 1, "python3-venv bootstrap record must not be duplicated");
+    assert.equal(multiState.executed.filter((e) => e.command.includes("uv venv --clear --seed '.venv'")).length, 2);
+
+    // 4. Tightened MISSING_UV_RE rejects uv.lock and "uv is not installed globally" false positives.
+    assert.equal(isMissingUvError("error: `uv.lock` not found"), false);
+    assert.equal(isMissingUvError("error: uv.lock was not found"), false);
+    assert.equal(isMissingUvError("warning: uv is not installed globally, using pip"), false);
+    assert.equal(isMissingUvError("error: uv-build is not installed"), false);
+    assert.equal(isMissingUvError("bash: line 1: uv: command not found"), true);
+    assert.equal(isMissingUvError("/bin/sh: 1: uv: not found"), true);
+    assert.equal(isMissingUvError("error: `uv` is not installed"), true);
+    assert.equal(isMissingUvError("uv was not found on PATH"), true);
+
+    // 5. reproOf() carries bootstrap PATH / RUSTUP_TOOLCHAIN for disposable_vm runs and omits RUSTUP_TOOLCHAIN for pinned sibling crates.
+    const auditForRepro = makeAudit({ components: [{ id: "crate-a", share: 0.5 }, { id: "crate-b", share: 0.5 }] });
+    auditForRepro.environment.bootstrappedTools = [
+      { tool: "uv", reason: "missing uv", durationMs: 500, setupHint: "install uv", method: "uv-unmanaged-install" },
+      { tool: "rustc (stable via rustup)", reason: "edition2024", durationMs: 1000, setupHint: "pin rust", method: "rustup-stable", components: ["crate-a"] },
+    ];
+    const uvEv = addEvidence(auditForRepro, { checkId: "bootstrap.cold_replay", condition: "clean.install", component: "crate-a", kind: "install", strength: "clean_replay", where: "disposable_vm", result: "pass", command: "uv sync --frozen", summary: "ok" });
+    const rustA = addEvidence(auditForRepro, { checkId: "bootstrap.cold_replay", condition: "clean.test", component: "crate-a", kind: "test", strength: "clean_replay", where: "disposable_vm", result: "pass", command: "cargo test --locked --offline", cwd: "crate-a", summary: "ok" });
+    const rustB = addEvidence(auditForRepro, { checkId: "bootstrap.cold_replay", condition: "clean.test", component: "crate-b", kind: "test", strength: "clean_replay", where: "disposable_vm", result: "pass", command: "cargo test --locked --offline", cwd: "crate-b", summary: "ok" });
+    assert.match(reproOf(auditForRepro, uvEv) ?? "", /PATH="\$HOME\/\.local\/bin:\$PATH"/);
+    assert.match(reproOf(auditForRepro, rustA) ?? "", /RUSTUP_TOOLCHAIN=stable/);
+    assert.doesNotMatch(reproOf(auditForRepro, rustB) ?? "", /RUSTUP_TOOLCHAIN=stable/);
+
+    // 6. AUTO_BOOTSTRAP=no and disabled turn off auto-bootstrap; unset homeDir uses a unique temp dir (not shared tmpdir()/readiness-uv-bin).
+    const cleanVm = { where: "disposable_vm" as const, strength: "clean_replay" as const };
+    assert.equal(isAutoBootstrapEnabled(cleanVm, { [AUTO_BOOTSTRAP_ENV]: "no" }, "local-exec"), false);
+    assert.equal(isAutoBootstrapEnabled(cleanVm, { [AUTO_BOOTSTRAP_ENV]: "disabled" }, "local-exec"), false);
+
+    let capturedUvDir = "";
+    const { ex: exNoHome } = makeMockExecutor({ handler: () => ({ exitCode: 0, timedOut: false, durationMs: 1, output: "" }) });
+    delete exNoHome.homeDir;
+    const bootNoHome = new DisposableVmBootstrapper({
+      env: {},
+      tier: "local-exec",
+      run: async (_ex, cmd) => {
+        if (cmd === "command -v uv >/dev/null 2>&1") return { exitCode: 1, timedOut: false, durationMs: 1, output: "" };
+        const m = cmd.match(/UV_UNMANAGED_INSTALL='([^']+)'/);
+        if (m) capturedUvDir = m[1];
+        return { exitCode: 0, timedOut: false, durationMs: 10, output: "ok" };
+      },
+    });
+    await bootNoHome.ensureUv(exNoHome, "missing uv");
+    assert.ok(capturedUvDir.length > 0 && capturedUvDir !== join(tmpdir(), "readiness-uv-bin"), `expected unique temp dir, got ${capturedUvDir}`);
+    assert.match(capturedUvDir, /readiness-uv-bin-/);
+
+    // 7. SKILL.md requires explicit disclosure alongside the report when a manual fallback install is performed.
+    const skillMd = readFileSync(new URL("../skill/agent-readiness/SKILL.md", import.meta.url), "utf8");
+    assert.match(skillMd, /not recorded in the sealed audit's `bootstrappedTools`/);
+    assert.match(skillMd, /explicitly disclose every manually installed tool alongside the report/);
   });
 });
