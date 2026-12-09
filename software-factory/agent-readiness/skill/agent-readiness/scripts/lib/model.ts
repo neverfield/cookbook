@@ -127,16 +127,20 @@ function watchLine(item: RoadmapItem, rubric: Rubric, outcomes: OutcomesSnapshot
 }
 
 function action(item: RoadmapItem, rank: number, rubric: Rubric, roadmap: Roadmap, startNow: boolean, outcomes: OutcomesSnapshot | null, validEvidence: ReadonlySet<string>): ReportAction {
+  const fixNeedle = item.unlocks.startsWith("contributes toward ")
+    ? `Contributes toward ${item.unlocks.slice("contributes toward ".length)}${item.impact > 0 ? `, covering ${pct(item.impact, 1)}% of recent changes` : ""}`
+    : item.unlocks.includes(" together with ")
+      ? `Takes ${item.unlocks}${item.impact > 0 ? `, covering ${pct(item.impact, 1)}% of recent changes` : ""}`
+      : item.impact > 0
+        ? `Takes ${item.unlocks}, covering ${pct(item.impact, 1)}% of recent changes`
+        : `Changes no level on its own: ${item.unlocks}`;
   return {
     rank,
     itemId: item.id,
     title: item.title,
     startNow,
     why: item.why,
-    movesTheNeedle:
-      item.kind === "fix"
-        ? `${item.unlocks.includes(" together with ") ? `Takes ${item.unlocks}${item.impact > 0 ? `, covering ${pct(item.impact, 1)}% of recent changes` : ""}` : item.impact > 0 ? `Takes ${item.unlocks}, covering ${pct(item.impact, 1)}% of recent changes` : `Changes no level on its own: ${item.unlocks}`}. ${item.expected.outcome}`
-        : `Unlocks ${item.unlocks}. ${item.expected.outcome}`,
+    movesTheNeedle: item.kind === "fix" ? `${fixNeedle}. ${item.expected.outcome}` : `Unlocks ${item.unlocks}. ${item.expected.outcome}`,
     watch: watchLine(item, rubric, outcomes),
     research: researchFor(rubric, item),
     effortAndOwner: `${item.size}. ${item.ownerRole}.`,
@@ -213,7 +217,15 @@ function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
           const label = cond !== "outcomes" && rubric.conditions[cond] ? condLabel(rubric, cond) : outcomeLabel(rollup.level);
           let grounds: ReportJson["maturity"]["capReasons"][number]["grounds"];
           if (r.state === "not_met" && cond !== "outcomes") {
-            const fromStates = capComps(input).flatMap((id) => input.states.get(id)?.[cond]?.grounds ?? []);
+            const seenGrounds = new Set<string>();
+            const fromStates = capComps(input)
+              .flatMap((id) => input.states.get(id)?.[cond]?.grounds ?? [])
+              .filter((g) => {
+                const key = JSON.stringify(g);
+                if (seenGrounds.has(key)) return false;
+                seenGrounds.add(key);
+                return true;
+              });
             grounds = fromStates.length ? fromStates : [{ kind: "static_fact", at: ".", rule: cond }];
           }
           return { component: "*", condition: cond, label, state: r.state, reason: r.text, cite: citeOf(cond), ...(grounds ? { grounds } : {}) };
@@ -310,11 +322,13 @@ function noRuntimeCause(blocked: string): string {
   return blocked.replace(/^no container runtime on this machine: [^,]*(?:answered|didn't answer)/, "this machine has no container runtime").replace(/^no container runtime: this audit was run with container runtimes turned off \([^)]*\)/, "container runtimes were turned off for this audit");
 }
 
+const INTERNAL_BLOCKED_CODES = new Set(["install_blocked", "test_blocked", "nested_runtime_unavailable"]);
+
 // Only the steps a level depends on: a refused start command doesn't explain a missing Level 1. With
 // components given, only their own steps and the repo's.
 function blockedCauses(input: ModelInput, comps: string[] | null = null): string[] {
   const mine = (c?: string) => !comps || !c || c === "*" || comps.includes(c);
-  return [...new Set(input.audit.evidence.filter((e) => e.kind !== "start" && e.kind !== "doctor" && mine(e.component)).map(blockedBy).filter((b): b is string => Boolean(b) && b !== "the install was blocked on this machine").map((b) => startFailureCause(b) ?? noRuntimeCause(b).replace(/, though the repo's declared image .*$/, "")))];
+  return [...new Set(input.audit.evidence.filter((e) => e.kind !== "start" && e.kind !== "doctor" && mine(e.component)).map(blockedBy).filter((b): b is string => b !== null && b !== "the install was blocked on this machine" && !INTERNAL_BLOCKED_CODES.has(b)).map((b) => startFailureCause(b) ?? noRuntimeCause(b).replace(/, though the repo's declared image .*$/, "")))];
 }
 
 // Each is a clause that follows "it" in the headline.
@@ -658,7 +672,8 @@ export function blocksText(rubric: Rubric, item: RoadmapItem): string {
   const own = item.fixes.map((f) => f.component).find((c) => c !== "*");
   const level = itemLevel(rubric, item);
   if (level !== null) {
-    const rises = [...item.unlocks.matchAll(/(?:^|, )(\S+) to Level (\d)/g)].filter((x) => Number(x[2]) === level).map((x) => x[1]);
+    const rises = [...item.unlocks.matchAll(/(?:^|, |toward )(\S+) to Level (\d)/g)].filter((x) => Number(x[2]) === level).map((x) => x[1]);
+    if (item.fixes.every((f) => f.component === "*") && rises.length > 1) return `Blocks Level ${level} for ${list(rises)}`;
     const who = own && rises.includes(own) ? own : (rises[0] ?? own);
     return who ? `Blocks Level ${level} for ${who}` : `Blocks Level ${level}`;
   }
@@ -1597,6 +1612,7 @@ function assumptionsOf(input: ModelInput): ReportJson["assumptions"] {
   ];
   const commands = audit.contract.filter((k) => k.kind !== "doctor" && !k.fallbackFor).map((k) => ({ component: k.component, kind: k.kind, command: k.command, cwd: k.cwd, source: k.source, reason: k.reason, ...(k.tier ? { tier: k.tier } : {}), ...(k.confidence ? { confidence: k.confidence } : {}) }));
   const kind = audit.tier === "read-only" || audit.environment.notRun ? "none" : audit.environment.containerRuntime ? "container" : audit.evidence.some((e) => e.where === "disposable_vm") ? "disposable_vm" : audit.evidence.some((e) => e.where === "fresh_copy") ? "fresh_copy" : "none";
+  const seenToolchains = new Set<string>();
   const toolchains = audit.evidence
     .filter((e) => e.kind === "doctor" && e.result === "pass" && e.outputTail)
     .map((e) => ({
@@ -1608,7 +1624,13 @@ function assumptionsOf(input: ModelInput): ReportJson["assumptions"] {
         .filter((l) => Boolean(l) && !/^go:\s+downloading\s+/i.test(l))
         .slice(0, 6)
         .join(", "),
-    }));
+    }))
+    .filter((t) => {
+      const key = `${t.where}\0${t.command}\0${t.versions}`;
+      if (seenToolchains.has(key)) return false;
+      seenToolchains.add(key);
+      return true;
+    });
   return { components, commands, environment: { kind, text: replayEnvironment(input) }, toolchains };
 }
 
@@ -1669,8 +1691,42 @@ export function settleByOf(input: ModelInput, caps: { component: string; state: 
   }
   if (/couldn't tell how its tests run/.test(openWhy)) return { kind: "add_command", text: `Add the command the repo runs ${comp}'s tests with, \`readiness contract add --kind test --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
   if (/test runner \S+ wasn't there/.test(openWhy)) return { kind: "add_command", text: `Add the install command that brings in ${comp}'s test runner, \`readiness contract add --kind install --component ${comp} --cmd "<command>"\`, and rerun the audit.` };
-  if (/install failed|postinstall|NotSupportedError|toolchain not available|version mismatch|unsupported .*version/i.test(why)) {
-    return { kind: "declare_env", text: `Install or pin the runtime/toolchain version ${comp} requires (e.g. \`.nvmrc\`, \`go.mod\`, or \`.cursor/environment.json\`) or run in Docker with the matching image, and rerun the audit.` };
+  if (
+    failedInstalls.some((e) => e.diagnosis?.cause === "registry" || e.diagnosis?.cause === "credential") ||
+    /Permission denied \(publickey\)|git\/SSH credentials|registry credentials|private package|ENEEDAUTH/i.test(`${openWhy}; ${installTail}`)
+  ) {
+    return { kind: "declare_env", text: "Provide the required registry or git/SSH credentials (e.g. via `--registry-env` or SSH agent access) and rerun the audit." };
+  }
+  const compInfo = input.components?.find((c) => c.id === comp);
+  const toolchainMet = comp !== "<component>" && input.states?.get(comp)?.toolchain?.state === "met";
+  const pinExamples = (lang?: string): string => {
+    switch (lang) {
+      case "py":
+        return "`.python-version` or `.cursor/environment.json`";
+      case "js":
+      case "ts":
+        return "`.nvmrc` or `.cursor/environment.json`";
+      case "go":
+        return "`go.mod` or `.cursor/environment.json`";
+      case "rust":
+        return "`rust-toolchain.toml` or `.cursor/environment.json`";
+      case "ruby":
+        return "`.ruby-version` or `.cursor/environment.json`";
+      case "java":
+      case "kotlin":
+        return "`.java-version` or `.cursor/environment.json`";
+      case "csharp":
+        return "`global.json` or `.cursor/environment.json`";
+      case "php":
+        return "`composer.json` or `.cursor/environment.json`";
+      default:
+        return "`.cursor/environment.json`";
+    }
+  };
+  const versionSignal = /postinstall|NotSupportedError|toolchain not available|version mismatch|unsupported .*version/i.test(why);
+  const unpinnedInstallSignal = !toolchainMet && /pins no toolchain version/i.test(why);
+  if (versionSignal || unpinnedInstallSignal) {
+    return { kind: "declare_env", text: `Install or pin the runtime/toolchain version ${comp} requires (e.g. ${pinExamples(compInfo?.language)}) or run in Docker with the matching image, and rerun the audit.` };
   }
   if (/image the audit picked|in the audit's image/.test(why)) {
     const onDisposableVm = input.audit.environment.proofEnv?.kind === "disposable_vm" && !input.audit.environment.containerRuntime;
@@ -1710,7 +1766,12 @@ function settleBy(input: ModelInput, status: LevelStatus, caps: CapReason[]): Se
   if (status === "undetermined") return settleByOf(input, caps);
   if (status === "unproven") {
     const held = [...new Set(caps.map((c) => c.component).filter((c) => c !== "*"))];
-    const text = rerunAdvice(input, blockedCauses(input, held.length ? held : null), "prove it");
+    const causes = blockedCauses(input, held.length ? held : null);
+    if (!causes.some((c) => NOT_SUPPORTED.test(c))) {
+      const specific = settleByOf(input, caps);
+      if (specific && specific.kind !== "rerun") return specific;
+    }
+    const text = rerunAdvice(input, causes, "prove it");
     return text ? { kind: "rerun", text } : null;
   }
   if (noneAssessed(input)) return null;

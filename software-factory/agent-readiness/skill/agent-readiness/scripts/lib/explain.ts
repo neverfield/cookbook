@@ -29,7 +29,8 @@ function list(items: string[], max = 4): string {
   const shown = items.slice(0, max);
   const more = items.length > max ? `, and ${items.length - max} more` : "";
   if (shown.length <= 1) return shown.join("") + more;
-  return `${shown.slice(0, -1).join(", ")}${more ? "" : " and"} ${shown[shown.length - 1]}${more}`;
+  if (more) return `${shown.join(", ")}${more}`;
+  return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
 }
 
 function placeOf(audit: Audit, e: Evidence): string {

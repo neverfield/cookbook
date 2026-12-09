@@ -3,8 +3,8 @@ import type { CiCommand } from "../plan/ci.ts";
 import { exists, listFiles, readText } from "../util.ts";
 
 // Workflow filename ranking so primary CI/test workflows beat release, docs, lint or benchmark ones.
-const PRIMARY_WORKFLOW = /(^|[-_.])(ci|test|tests|unit|check|verify|spec|rspec|phpunit|pytest)([-_.]|\.ya?ml$)/i;
-const SECONDARY_WORKFLOW = /(^|[-_.])(coverage|lint|style|format|e2e|integration|compat|i18n|locales?|audit|security|migrations?)([-_.]|\.ya?ml$)/i;
+const PRIMARY_WORKFLOW = /(^|[-_.])(ci|test|tests|unit(?:tests?)?|check|verify|spec|rspec|phpunit|pytest)([-_.]|\.ya?ml$)/i;
+const SECONDARY_WORKFLOW = /(^|[-_.])(coverage|lint|style|format|e2e(?:[-_]?tests?)?|integration(?:[-_]?tests?)?|compat|i18n|locales?|audit|security|migrations?)([-_.]|\.ya?ml$)/i;
 const NON_TEST_WORKFLOW = /(^|[-_.])(release|publish|deploy|bench|benchmark|docs|nightly|codeql|fuzz|docker|stale|label|triage|dependabot)([-_.]|\.ya?ml$)/i;
 
 export function workflowRank(file: string): number {

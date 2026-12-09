@@ -627,6 +627,8 @@ export function evaluateBlastRadius(tree: string, profile: Pick<Profile, "ciFile
         ? `CODEOWNERS covers all ${codeowners.checked.length} sensitive path(s)`
         : `CODEOWNERS present (${codeowners.rulesCount} rule(s)); no sensitive paths matched`,
     );
+  } else if (!codeowners.file) {
+    summaryParts.push(codeowners.issues[0] ?? "no CODEOWNERS file found (.github/CODEOWNERS, CODEOWNERS, or docs/CODEOWNERS)");
   } else if (codeowners.uncovered.length > 0) {
     const named = codeowners.uncovered.slice(0, 4).map((u) => u.path).join(", ");
     const more = codeowners.uncovered.length > 4 ? `, and ${codeowners.uncovered.length - 4} more` : "";

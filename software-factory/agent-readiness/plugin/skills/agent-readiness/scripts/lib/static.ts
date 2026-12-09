@@ -25,10 +25,13 @@ const PATH_LIKE = /^(?:\.{1,2}\/)[\w./-]+$|^[\w.-]+(?:\/[\w.-]+)*\/$|^(?:[\w.-]+
 
 const INSTALL = /^(npm (ci|install|i)\b|pnpm (install|i)\b|yarn( install)?\s*$|yarn install\b|corepack \w+ install\b|bun (install|i)\b|pip3? install\b|python3? -m pip install\b|uv sync\b|poetry (install|sync)\b)/;
 // A server or watcher that never exits: `npm run dev`, `npm run start:sse`, `make serve`, `--watch`.
-const LONG_RUNNING = /\b(run )?(dev|start|serve|watch)([:_-][\w:.-]*)?(\s|$)|--watch\b|compose up\b|docker run\b/;
+// Anchor to start-of-string, whitespace, or `:` so `build:watch` matches while `make install-dev` does not.
+const LONG_RUNNING = /(?:^|\s|:)(run )?(dev|start|serve|watch)([:_-][\w:.-]*)?(\s|$)|--watch\b|compose up\b|docker run\b/;
 const NETWORK_PIPED = /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
 const DESTRUCTIVE = /\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+system\s+prune\b|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
 const DESTRUCTIVE_TARGET_NAME = /^(?:cleanup|clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;
+const RELEASE_TARGET_NAME = /^(?:release|publish)(?:[-:_](?!build\b|binary\b|bin\b|artifacts?\b).*)?$/i;
+const SCRIPT_MUTATING_RELEASE = /\bgit\s+(?:push|tag|commit)\b|\b(?:npm|pnpm|yarn)\s+publish\b|\bgh\s+release\s+create\b/i;
 const DEPLOY = /\b(npm|pnpm|yarn) publish\b|\bdeploy\b|vercel --prod|firebase deploy|terraform (apply|destroy)|kubectl (apply|delete)|helm (upgrade|install)|gh release create|fly deploy|seed-prod/i;
 const ENV_READ = /(?:process\.env\.|process\.env\[['"]|os\.environ(?:\.get)?\(?\[?['"]|getenv\(['"]|ENV\.fetch\(['"]|ENV\[['"])([A-Z][A-Z0-9_]*)/g;
 
@@ -195,7 +198,7 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
     if (tool === "make") {
       const { dir: mdir, makefile, targets } = parseMakeInvocation(words, dir);
       for (const target of targets) {
-        if (isDirect && DESTRUCTIVE_TARGET_NAME.test(target)) return true;
+        if (isDirect && (DESTRUCTIVE_TARGET_NAME.test(target) || RELEASE_TARGET_NAME.test(target))) return true;
         if (tree && isRiskyMakeTarget(tree, mdir, target, makefile, visited, depth + 1, isDirect)) return true;
       }
     } else if (tool === "npm" || tool === "pnpm" || tool === "yarn" || tool === "bun") {
@@ -205,7 +208,7 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
       else if (sub && BUILTIN_RUN.has(sub)) script = sub;
       else if (tool !== "npm" && sub && !PM_COMMANDS.has(sub) && !sub.startsWith("-")) script = sub;
       if (script) {
-        if (isDirect && DESTRUCTIVE_TARGET_NAME.test(script)) return true;
+        if (isDirect && (DESTRUCTIVE_TARGET_NAME.test(script) || RELEASE_TARGET_NAME.test(script))) return true;
         if (tree) {
           const key = `pkg:${dir}:${script}`;
           if (!visited.has(key)) {
@@ -220,7 +223,7 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
       const scriptPath = /^\.{1,2}\//.test(tool) ? tool : words.slice(1).find((w) => !w.startsWith("-"));
       if (scriptPath && !scriptPath.startsWith("$")) {
         const stem = basename(scriptPath).replace(/\.(?:ba|z|da)?sh$/i, "");
-        if (isDirect && DESTRUCTIVE_TARGET_NAME.test(stem)) return true;
+        if (isDirect && (DESTRUCTIVE_TARGET_NAME.test(stem) || RELEASE_TARGET_NAME.test(stem))) return true;
         if (tree) {
           const candidates = [normalize(join(dir, scriptPath)), normalize(scriptPath)];
           const hit = candidates.find((p) => !p.startsWith("..") && existsExact(tree, p));
@@ -232,10 +235,42 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
                 const text = readText(join(tree, hit));
                 const lines = text.split("\n").filter((l) => !l.trim().startsWith("#"));
                 const body = lines.join("\n");
-                if (isRisky(body)) return true;
+                if (isRisky(body) || SCRIPT_MUTATING_RELEASE.test(body)) return true;
                 for (const l of lines) {
                   if (l.trim() && isRiskyCommandInner(l.trim(), tree, dirname(hit) === "." ? dir : dirname(hit), visited, depth + 1)) return true;
                 }
+              } catch {
+                // unreadable script falls through to normal static checks
+              }
+            }
+          }
+        }
+      }
+    } else if (/^(?:node|tsx|ts-node)$/.test(tool)) {
+      let scriptPath: string | undefined;
+      for (let idx = 1; idx < words.length; idx++) {
+        const w = words[idx];
+        if (w === "-e" || w === "--eval" || w === "-p" || w === "--print" || w === "-r" || w === "--require" || w === "--import" || w === "--loader") {
+          idx++;
+          continue;
+        }
+        if (w.startsWith("-")) continue;
+        scriptPath = w;
+        break;
+      }
+      if (scriptPath && !scriptPath.startsWith("$")) {
+        const stem = basename(scriptPath).replace(/\.(?:[cm]?[jt]sx?)$/i, "");
+        if (isDirect && (DESTRUCTIVE_TARGET_NAME.test(stem) || RELEASE_TARGET_NAME.test(stem))) return true;
+        if (tree) {
+          const candidates = [normalize(join(dir, scriptPath)), normalize(scriptPath)];
+          const hit = candidates.find((p) => !p.startsWith("..") && existsExact(tree, p));
+          if (hit) {
+            const key = `node:${hit}`;
+            if (!visited.has(key)) {
+              visited.add(key);
+              try {
+                const text = readText(join(tree, hit));
+                if (isRisky(text) || SCRIPT_MUTATING_RELEASE.test(text)) return true;
               } catch {
                 // unreadable script falls through to normal static checks
               }
@@ -303,10 +338,10 @@ const OTHER_REPO: RegExp[] = [/`([\w.-]+\/[\w.-]+)`\s+(?:repo|repository)\b/i, /
 const CHECKOUT_CUE = /\b(checked out|check it out|clone|cloned|checkout)\b/i;
 
 // The prose right before an inline span, cut at the last clause break, so "don't run `a`, run `b`"
-// reads `b` as a step. The period of "e.g." or "etc." isn't a break.
+// reads `b` as a step. The period (and optional trailing comma) of "e.g.," or "i.e.," isn't a break.
 function clauseBefore(before: string): string {
-  const masked = before.replace(/\b(e\.g|i\.e|eg|etc|vs|cf)\./gi, (m) => m.replace(/\./g, "\u0000"));
-  return (masked.split(/[.!?;,]\s+|\s+(?:but|then|and then)\s+/).pop() ?? masked).replace(/\u0000/g, ".");
+  const masked = before.replace(/\b(e\.g|i\.e|eg|etc|vs|cf)\.(,?)/gi, (m) => m.replace(/\./g, "\u0000").replace(/,/g, "\u0001"));
+  return (masked.split(/[.!?;,]\s+|\s+(?:but|then|and then)\s+/).pop() ?? masked).replace(/\u0000/g, ".").replace(/\u0001/g, ",");
 }
 
 // The paragraph or list item each line sits in, joined into one line, so a cue on the line before
@@ -405,7 +440,29 @@ function indentOf(raw: string): number {
   return raw.match(/^\s*(?:(?:[-*+]|\d+[.)])\s+)?/)?.[0].length ?? 0;
 }
 
-export function extractFromMarkdown(text: string, opts: { exists?: (p: string) => boolean } = {}): Extracted[] {
+function gitCloneTarget(cmd: string): string | null {
+  const m = cmd.match(/^git\s+clone\s+(.+)$/);
+  if (!m) return null;
+  const toks = m[1].trim().split(/\s+/);
+  const pos: string[] = [];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t === "-b" || t === "--branch" || t === "-o" || t === "--origin" || t === "--depth" || t === "--filter" || t === "-c" || t === "--config") {
+      i++;
+      continue;
+    }
+    if (t.startsWith("-")) continue;
+    pos.push(t);
+  }
+  if (pos.length >= 2) return pos[1].replace(/\/$/, "");
+  if (pos.length === 1) {
+    const seg = pos[0].replace(/\/+$/, "").split(/[/:]/).pop()?.replace(/\.git$/i, "");
+    return seg || null;
+  }
+  return null;
+}
+
+export function extractFromMarkdown(text: string, opts: { exists?: (p: string) => boolean; selfNames?: ReadonlySet<string> } = {}): Extracted[] {
   const out: Extracted[] = [];
   const lines = text.split("\n");
   const paragraph = paragraphs(lines);
@@ -422,6 +479,7 @@ export function extractFromMarkdown(text: string, opts: { exists?: (p: string) =
   // A `cd dir` line inside a code block sets the folder for the rest of that block: a folder of this
   // repo, or one the block leaves to the reader, such as `cd src/<server>`.
   let fenceDir: { within: string } | { elsewhere: string } | null = null;
+  let clonedSelfDir: string | null = null;
   let fenceLockfile: string | undefined;
   // The header cells of the markdown table the line is in.
   let tableHeader: string[] | null = null;
@@ -443,6 +501,7 @@ export function extractFromMarkdown(text: string, opts: { exists?: (p: string) =
       } else inFence = false;
       pending = null;
       fenceDir = null;
+      clonedSelfDir = null;
       return;
     }
     const where = { headings: headings.map((h) => h.text), ...(away ? { elsewhere: away.target } : {}), ...(within ? { within: within.dir } : {}) };
@@ -456,9 +515,32 @@ export function extractFromMarkdown(text: string, opts: { exists?: (p: string) =
       }
       pending = null;
       const cmd = joined.text.replace(/\s+#(\s.*)?$/, "").trim();
+      // Handle `git clone <this-repo>` (standalone or chained with `&& cd <repo>`) so README Quick
+      // Starts that clone and `cd` into the audited repo stay at `.` instead of `elsewhere`.
+      const cloneAndCd = cmd.match(/^(git\s+clone\s+[^&;]+?)\s*&&\s*cd\s+(\S+)$/);
+      if (cloneAndCd) {
+        const cloned = gitCloneTarget(cloneAndCd[1].trim());
+        const target = cloneAndCd[2].replace(/\/$/, "");
+        if (cloned && opts.selfNames?.has(cloned.toLowerCase()) && target.toLowerCase() === cloned.toLowerCase()) {
+          clonedSelfDir = cloned;
+          fenceDir = null;
+          return;
+        }
+        fenceDir = !PLACEHOLDER.test(target) && opts.exists?.(target) ? { within: target } : { elsewhere: target };
+        return;
+      }
+      const cloned = gitCloneTarget(cmd);
+      if (cloned && opts.selfNames?.has(cloned.toLowerCase())) {
+        clonedSelfDir = cloned;
+        return;
+      }
       const cd = cmd.match(/^cd\s+(\S+)$/)?.[1];
       if (cd) {
         const target = cd.replace(/\/$/, "");
+        if (clonedSelfDir && target.toLowerCase() === clonedSelfDir.toLowerCase()) {
+          fenceDir = null;
+          return;
+        }
         fenceDir = !PLACEHOLDER.test(target) && opts.exists?.(target) ? { within: target } : { elsewhere: target };
         return;
       }
@@ -1219,7 +1301,16 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
     // "[tests file structure](./contributing#tests-file-structure)", is a link to that section.
     const slugs = new Set(lines.flatMap((l) => (/^#{1,6}\s/.test(l) ? [headingSlug(l.replace(/^#{1,6}\s+/, ""))] : [])));
     const selfLink = (e: Extracted, rel: string) => e.via === "link" && e.anchor !== undefined && rel.replace(/^\.\//, "").toLowerCase() === basename(file).replace(/\.\w+$/, "").toLowerCase() && slugs.has(e.anchor.toLowerCase());
-    for (const e of extractFromMarkdown(text, { exists: fromHere })) {
+    const selfNames = new Set<string>(
+      [
+        basename(tree),
+        profile.components.find((c) => c.path === ".")?.id ?? "",
+        ...[...names.own].map((n) => n.replace(/^@[^/]+\//, "")),
+      ]
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    );
+    for (const e of extractFromMarkdown(text, { exists: fromHere, selfNames })) {
       // A vendored skill's paths belong to its own workflow, such as the plans it writes, not this repo.
       if (e.kind === "path" && thirdParty) continue;
       if (e.kind === "path") {

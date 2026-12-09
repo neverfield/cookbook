@@ -126,7 +126,7 @@ export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgeme
   const a = attributionOf(ev);
   if (a?.verdict === "environment") return { verdict: "blocked", reason: `${a.detail}, a limit of the audit's environment rather than a repo defect` };
   if (a?.verdict === "undetermined") return { verdict: "undetermined", reason: `${UNDETERMINED}${a.detail}` };
-  if (a?.basis !== "experiment" && belowProof(rubric, ev, check)) return placeFailure(rubric, ev, check);
+  if (a?.basis !== "experiment" && a?.basis !== "static" && belowProof(rubric, ev, check)) return placeFailure(rubric, ev, check);
   return { verdict: "repo_fault", reason: ev.summary };
 }
 

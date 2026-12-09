@@ -436,8 +436,16 @@ export function chooseSitesWithFreshSlice(
 // Up to `maxSites` (default 3) files across distinct directories that the tests import and that can
 // receive a type-check canary, ordered by most recently changed first.
 export function typeCanarySites(repo: string, tree: string, comp: Component, commit = "HEAD", maxSites = DEFAULT_TYPE_CANARY_DIRS): CanarySite[] {
-  const files = targetFiles(tree, comp).filter((f) => typeCanaryLineFor(f) !== null);
-  if (files.length === 0) return [];
+  const allFiles = targetFiles(tree, comp).filter((f) => typeCanaryLineFor(f) !== null);
+  if (allFiles.length === 0) return [];
+  // When product source files exist outside top-level `scripts/` (e.g. `typer/` alongside
+  // `scripts/docs.py`), keep maintenance scripts out of the multi-directory type-check canary so
+  // package-scoped checks like `mypy typer` are not falsely failed on helper scripts.
+  const nonScript = allFiles.filter((f) => {
+    const rel = comp.path === "." ? f : f.slice(comp.path.length + 1);
+    return !/^scripts?\//i.test(rel);
+  });
+  const files = nonScript.length > 0 ? nonScript : allFiles;
   const recency = lastChanged(repo, files, { commit });
   const ordered = [...files].sort((a, b) => (recency.get(b) ?? "").localeCompare(recency.get(a) ?? "") || a.localeCompare(b));
   return selectDistinctDirSites(ordered, typeCanaryLineFor, maxSites);

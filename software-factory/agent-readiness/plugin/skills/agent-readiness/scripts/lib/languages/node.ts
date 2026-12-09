@@ -282,7 +282,10 @@ function nodeCommands(tree: string, c: Component, ctx: ContractContext): Contrac
   const timeout = ctx.timeoutSec;
   for (const kind of ["build", "lint", "typecheck", "test"] as const) {
     let script = SCRIPT_ALIASES[kind].find((s) => c.scripts[s] && !(kind === "test" && PLACEHOLDER_TEST.test(c.scripts[s])));
-    if (!script && kind === "typecheck" && c.scripts.check && /\btsc\b/.test(c.scripts.check)) script = "check";
+    if (!script && kind === "typecheck") {
+      if (c.scripts.type && /\btsc\b/.test(c.scripts.type)) script = "type";
+      else if (c.scripts.check && /\btsc\b/.test(c.scripts.check)) script = "check";
+    }
     const fromCi = kind === "test" && ctx.rubric.attribution ? ciTest(c, ctx) : null;
     const secondaryCi = fromCi !== null && (isNonHermeticScript(fromCi.script) || isNonHermeticScript(fromCi.called) || isSecondaryCiTestSource(fromCi.source));
     if (fromCi && fromCi.script !== script && !(script && secondaryCi)) {

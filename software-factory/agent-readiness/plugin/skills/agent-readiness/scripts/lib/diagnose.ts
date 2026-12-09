@@ -364,7 +364,14 @@ function toolchainGap(text: string): string | null {
   if (/Unable to contact node\.js server/.test(text)) return "node is not installed";
   const pnpmNode = text.match(/This version of pnpm requires at least Node\.js v?([\d.]+)/);
   if (pnpmNode) return `Node ${pnpmNode[1]} or later is not installed`;
-  const engine = text.match(/The engine "node" is incompatible with this module\. Expected version "([^"]+)"/) ?? text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: '([^']+)'/) ?? text.match(/ERR_PNPM_UNSUPPORTED_ENGINE[\s\S]{0,200}?Expected version: ([^\n]+)/);
+  // `npm warn EBADENGINE Unsupported engine` is a non-fatal warning unless engine-strict turns it
+  // into `npm error code EBADENGINE` / `npm ERR! notsup`. Do not let a warning mask an unrelated
+  // fatal npm error such as `npm error code EUSAGE` (lockfile mismatch) or `code 128` (git auth).
+  const fatalNpmOther = /npm\s+(?:error|ERR!)\s+code\s+(?!EBADENGINE\b)[\w-]+/i.test(text) && !/npm\s+(?:error|ERR!)\s+(?:code\s+EBADENGINE\b|notsup\b)/i.test(text);
+  const engine =
+    text.match(/The engine "node" is incompatible with this module\. Expected version "([^"]+)"/) ??
+    (fatalNpmOther ? null : text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: '([^']+)'/)) ??
+    text.match(/ERR_PNPM_UNSUPPORTED_ENGINE[\s\S]{0,200}?Expected version: ([^\n]+)/);
   if (engine) return `Node ${engine[1].trim()} is not installed`;
   // Corepack fetched a release it can't start, as an older corepack does with pnpm 12, which ships
   // without bin/pnpm.cjs; with no packageManager pin it fetches the newest.
@@ -759,6 +766,13 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if ((phase === "install" || phase === "doctor") && (/\b(E?401|Unauthorized|authentication required|no auth token)\b/i.test(output) || /Failed to replace env in config: \$\{[A-Z_]+\}/.test(output))) {
     return { cause: "registry", detail: "registry credentials not provided" };
   }
+  if ((phase === "install" || phase === "doctor") && /Permission denied \(publickey\)|fatal: Could not read from remote repository|Host key verification failed/i.test(output)) {
+    const repoMatch =
+      output.match(/(?:git\+)?ssh:\/\/git@[\w.-]+\/([\w.-]+\/[\w.-]+?)(?:\.git)?(?:[\s#'"]|$)/) ??
+      output.match(/git@[\w.-]+:([\w.-]+\/[\w.-]+?)(?:\.git)?(?:[\s#'"]|$)/);
+    const target = repoMatch ? repoMatch[1] : "a private git dependency";
+    return { cause: "registry", detail: `${target} requires git/SSH credentials (Permission denied (publickey))` };
+  }
   const priv = phase === "install" || phase === "doctor" ? privatePackage(output) : null;
   if (priv) return { cause: "registry", detail: `${priv} looks like a private package the registry answered "not found" for, as one does without its credential; pass the credential with --registry-env` };
   // A refused package download explains whatever is missing after it.
@@ -821,10 +835,20 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   // its backtrace as "from /path/x.rb:12:in ...".
   const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|\d+(?:\.\d+)?(?:ms|s)\s+\S+|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$|=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|SKIP):|ok\s+\S+|\S*\s*(?:postinstall|preinstall|install|prepare|build|test):\s+Failed$)/i;
   const meaningful = lines.filter((l) => !noise.test(l));
+  // In npm 10+, every stderr line begins with `npm error ` / `npm warn `. When npm itself fails
+  // (e.g. `npm ci` EUSAGE lockfile mismatch), `meaningful` is empty; extract substantive `npm error`
+  // lines instead of falling back to the trailing deleted `/tmp/readiness-home-...debug-0.log` path.
+  const npmNoise = /^npm\s+(?:error|ERR!)\s+(?:A complete log of this run can be found in:|Please include the following file|Log files were not written|code\s+\d+\s*$|path\s+|command\s+|errno\s+|syscall\s+|Clean install a project|Usage:|Options:|Run "npm help)/i;
+  const npmMeaningful = meaningful.length === 0
+    ? lines
+        .filter((l) => /^npm\s+(?:error|ERR!)\s+\S/i.test(l) && !npmNoise.test(l))
+        .map((l) => l.replace(/^npm\s+(?:error|ERR!)\s+/i, "").trim())
+    : [];
+  const pool = meaningful.length > 0 ? meaningful : npmMeaningful;
   const errLine =
-    [...meaningful].reverse().find((l) => /\b(?:DOMException|TypeError|ReferenceError|RangeError|SyntaxError|NotSupportedError|Error:|Exception:|FATAL)\b/.test(l)) ??
-    [...meaningful].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected/i.test(l)) ??
-    meaningful[meaningful.length - 1] ??
+    [...pool].reverse().find((l) => /\b(?:DOMException|TypeError|ReferenceError|RangeError|SyntaxError|NotSupportedError|Error:|Exception:|FATAL)\b/.test(l)) ??
+    [...pool].reverse().find((l) => /error|fail|assert|exception|remove|missing|expected|in sync|lock file/i.test(l)) ??
+    pool[pool.length - 1] ??
     lines[lines.length - 1] ??
     "no output";
   return { cause: "unknown", detail: errLine.replace(/^error: '(.*)'$/, "$1").slice(0, 160) };

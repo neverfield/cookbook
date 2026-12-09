@@ -335,11 +335,11 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   const preferReplay = (list: Evidence[]) => latest(list.filter(replayed)) ?? latest(list);
   const repoInstall = preferReplay(evs.filter((e) => e.kind === "install" && (e.component === "*" || !e.component)));
   const ownInstall = preferReplay(evs.filter((e) => e.kind === "install" && e.component === componentId));
-  // A repo-wide install this machine blocked, such as another language's registry, doesn't hold a
-  // component whose own install passed; one that failed in the repo still does.
+  // A repo-wide install this machine blocked, such as another language's registry or python3-venv,
+  // doesn't shadow a component's own install result (pass, fail, or its own block); a repo-wide
+  // install that failed in the repo still holds.
   const repoBlocked = Boolean(repoInstall && (repoInstall.result === "blocked" || blockedBy(repoInstall)));
-  const ownPassed = ownInstall?.result === "pass" && repoBlocked;
-  const install = ownInstall && (ownPassed || !(repoInstall && repoInstall.result !== "pass")) ? ownInstall : (repoInstall ?? ownInstall);
+  const install = ownInstall && (repoBlocked || !(repoInstall && repoInstall.result !== "pass")) ? ownInstall : (repoInstall ?? ownInstall);
   states["clean.install"] = fromEvidence(rubric, install, "bootstrap.cold_replay", "the clean install hasn't run");
   const builds = commandsFor(contract, componentId, "build");
   if (builds.length === 0) {

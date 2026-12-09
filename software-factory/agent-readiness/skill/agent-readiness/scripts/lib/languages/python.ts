@@ -701,7 +701,8 @@ interface CiInstallHints {
 
 const DOCS_REQ = /(^|\/)docs?\//i;
 const NON_TEST_JOB = /^(lint|linter|format|fmt|style|docs?|documentation|publish|release|deploy|typecheck|typing|mypy|ruff|flake8|black|pre-commit|codeql|security|label|stale|build-docs)$/i;
-const SKIP_CI_PKGS = new Set(["pip", "uv", "poetry", "pipx", "twine", "build", "flit", "hatch", "pdm", "pipenv", "pre-commit", "ruff", "black", "isort", "flake8", "mypy", "pyright", "pylint", "bandit", "sphinx", "mkdocs", "wheel"]);
+const SKIP_CI_PKGS = new Set(["pip", "uv", "poetry", "pipx", "twine", "build", "flit", "hatch", "pdm", "pipenv", "pre-commit", "ruff", "black", "isort", "flake8", "mypy", "pyright", "pylint", "bandit", "sphinx", "mkdocs", "wheel", "setuptools"]);
+const GHA_CONTEXT_PREFIX = /^(?:env|matrix|github|inputs|steps|needs|runner|secrets|vars|strategy|job)\./i;
 const PIP_VALUE_FLAGS = new Set([
   "-c", "--constraint", "-t", "--target", "-i", "--index-url", "--extra-index-url", "-f", "--find-links",
   "--python", "-p", "--python-version", "--platform", "--implementation", "--abi", "--cache-dir", "--src",
@@ -836,13 +837,18 @@ function parsePipInstallWords(words: string[], startIdx: number, dir: string, re
     }
     if (w.startsWith("-")) continue;
     if (addLocalProjectSpec(w, hints)) continue;
-    if (w.includes("/") || w.includes("\\") || w.includes(":") || w.includes("$") || w.includes("{")) continue;
+    if (w.includes("/") || w.includes("\\") || w.includes(":") || w.includes("$") || w.includes("{") || w.includes("}")) continue;
+    if (GHA_CONTEXT_PREFIX.test(w)) continue;
     if (SAFE_PKG.test(w) && !SKIP_CI_PKGS.has(basePkgName(w))) hints.pipPackages.add(w);
   }
 }
 
 function collectInstallBody(body: string, dir: string, reqSeen: Set<string>, hints: CiInstallHints): void {
-  const words = shellWords(body);
+  // Collapse GitHub Actions `${{ ... }}` expressions into opaque non-whitespace tokens before
+  // splitting shell words so internal spaces (e.g. `${{ env.DEPENDENCY_GROUP }}`) never leak
+  // literal tokens as positional PyPI package arguments.
+  const normalized = body.replace(/\$\{\{[\s\S]*?\}\}/g, "${{expr}}");
+  const words = shellWords(normalized);
   if (words.length === 0) return;
 
   // pip install / python3(.X) -m pip install / uv pip install / .venv/bin/pip install
@@ -2179,9 +2185,14 @@ function pythonCiChecks(tree: string, c: Component, ctx: ContractContext): Contr
           try {
             const full = containedPath(tree, [step.cwd ?? c.path, scriptMatch[1]], step.file);
             const scriptText = exists(full) ? readText(full) : "";
-            const scriptTools = [...new Set([...scriptText.matchAll(/\b(ruff|flake8|mypy|pyright|basedpyright)\b/g)].map((m) => m[1]))];
+            const scriptTools = [
+              ...new Set([
+                ...[...scriptText.matchAll(/\b(ruff|flake8|mypy|pyright|basedpyright)\b/g)].map((m) => m[1]),
+                ...(/\bty\s+check\b/.test(scriptText) ? ["ty"] : []),
+              ]),
+            ];
             const hasLintTool = scriptTools.some((t) => t === "ruff" || t === "flake8");
-            const hasTypeTool = scriptTools.some((t) => t === "mypy" || t === "pyright" || t === "basedpyright");
+            const hasTypeTool = scriptTools.some((t) => t === "mypy" || t === "pyright" || t === "basedpyright" || t === "ty");
             if (scriptTools.length > 0 && !/--fix\b/.test(scriptText) && scriptTools.every((t) => installed.has(t))) {
               const wrappedCmd = `export PATH="$PWD/${venvBinDir}:$PATH" VIRTUAL_ENV="$PWD/${venvDir}"; ${withEnv(unwrapped)}`;
               if (hasLintTool && !hasLint) {

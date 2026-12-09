@@ -238,7 +238,11 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   // F2: the toolchain is the one the repo declares.
   if (ctx && auditsImage && !ctx.toolchain.ok) return undetermined(`${d.detail}, but ${ctx.toolchain.why} ${ev.where === "container" ? "in the image the audit picked" : "on this machine"}, so it may not be the toolchain the repo uses`);
   const wholesale = ev.kind === "install" || ev.kind === "build";
-  if (ctx && auditsImage && !ctx.pinned && wholesale) return undetermined(ev.where === "container" ? `the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in` : `the ${ev.kind} failed (${d.detail}) on this machine, and the repo pins no toolchain version; pin the toolchain version`);
+  const explicitLockfileDrift =
+    ev.kind === "install" &&
+    ev.where !== "container" &&
+    /npm ci` can only install packages when your package\.json and package-lock\.json|ERR_PNPM_OUTDATED_LOCKFILE|The lockfile would have been modified by this install|Your lockfile needs to be updated|pyproject\.toml changed significantly since poetry\.lock|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json/i.test(`${ev.outputTail ?? ""}\n${d.detail}`);
+  if (ctx && auditsImage && !ctx.pinned && wholesale && !explicitLockfileDrift) return undetermined(ev.where === "container" ? `the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in` : `the ${ev.kind} failed (${d.detail}) on this machine, and the repo pins no toolchain version; pin the toolchain version`);
   // F3: the repo declares the command.
   if (ctx?.tier === "convention" && ctx.ciTaskRunner) return undetermined(`${d.detail}, from a convention fallback while CI runs \`${ctx.ciTaskRunner}\`; run CI's entry point to settle whether the repo's tests pass`);
   if (ctx?.confidence === "guessed") return undetermined(`${d.detail}, from a command the audit guessed (${ctx.tier ?? "convention"}) rather than one the repo declares`);

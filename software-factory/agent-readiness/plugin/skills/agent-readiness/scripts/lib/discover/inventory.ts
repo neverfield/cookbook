@@ -153,13 +153,33 @@ function isProductArtifact(dir: string, f: string): boolean {
   return !segs.some((s) => NON_PRODUCT_ARTIFACT_SEG.test(s));
 }
 
+const DEV_SHELL_COMPOSE_CMD = /\b(?:sleep\s+infinity|tail\s+-f\s+\/dev\/null)\b/i;
+const COMPOSE_BACKING_IMAGE = /\b(?:postgres|postgis|mysql|mariadb|mongo|redis|valkey|kafka|redpanda|minio|rabbitmq|elasticsearch|opensearch|mailpit|mailhog|localstack|wiremock|prism)\b/i;
+
+function isProductComposeFile(dir: string, f: string, tree?: string): boolean {
+  if (!COMPOSE_FILE.test(f)) return false;
+  const rel = dir === "." ? f : f.slice(dir.length + 1);
+  // Developer helper compose files under `scripts/` (e.g. `scripts/docker/compose.yaml` for manual
+  // shell completion testing) are not product service anchors.
+  if (/(^|\/)scripts?\//i.test(rel)) return false;
+  if (tree) {
+    try {
+      const text = readText(join(tree, f));
+      if (DEV_SHELL_COMPOSE_CMD.test(text) && !/^\s*ports\s*:/m.test(text) && !COMPOSE_BACKING_IMAGE.test(text)) return false;
+    } catch {
+      // Unreadable file falls back to path-only check.
+    }
+  }
+  return true;
+}
+
 // Durable structural files under a component (or repo root for single-component repos) used for
 // archetype classification, emulation discovery, and contract/migration checks.
 export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = [], tree?: string): StructuralArtifacts {
   const owned = componentFiles(files, dir, otherComponentDirs, submodules).filter((f) => isProductArtifact(dir, f));
   return {
     migrations: owned.filter((f) => isDatabaseMigrationFile(f, tree)),
-    composeFiles: owned.filter((f) => COMPOSE_FILE.test(f)),
+    composeFiles: owned.filter((f) => isProductComposeFile(dir, f, tree)),
     dockerfiles: owned.filter((f) => DOCKERFILE.test(f)),
     apiSpecs: owned.filter((f) => API_SPEC_FILE.test(f)),
     appConfigs: owned.filter((f) => APP_CONFIG_FILE.test(f)),

@@ -133,8 +133,13 @@ export function describesItself(value: string): boolean {
 // literal secret that merely contains `{{...}}` or starts with `$p:` is still flagged and redacted.
 export const RUNTIME_VALUE = /^(?:\s*\{\{\s*[^}\s][^}]*\}\}\s*|\$\([^()\n]+\)|\$(?:\{[A-Za-z_]\w*\}|[A-Z_][A-Z0-9_]+)(?:\/[\w./${}-]+)?)$/;
 
+// URL route paths (e.g. '/login/forgot_password/', '/auth/reset-password/:token') are application
+// routes, not credentials. Require at least two lowercase/param segments so mixed-case random or
+// base64 secrets starting with `/` are never exempted.
+const ROUTE_PATH = /^\/(?:[a-z][a-z0-9_-]*|:[a-z][a-z0-9_]*)(?:\/(?:[a-z][a-z0-9_-]*|:[a-z][a-z0-9_]*))+\/?$/;
+
 export function placeholderValue(name: string, value: string): boolean {
-  return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || namesItself(name, value);
+  return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || ROUTE_PATH.test(value) || namesItself(name, value);
 }
 
 export function isSecretEnvAssignmentName(name: string): boolean {

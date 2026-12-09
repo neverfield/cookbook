@@ -440,10 +440,12 @@ function rootApps(tree: string, files: string[], repoName: string): Component[] 
 const JS_SOURCE = /\.(c|m)?[jt]sx?$/;
 const JS_CONFIG = /(^|\/)[^/]*(\.config|rc)\.(c|m)?[jt]s$/;
 
+const NON_JS_MANIFEST_FILE = /^(?:Cargo\.toml|go\.mod|pyproject\.toml|setup\.py|pom\.xml|build\.gradle(?:\.kts)?|Gemfile|composer\.json|Package\.swift|pubspec\.yaml|mix\.exs)$|\.(?:cs|fs|vb)proj$/;
+
 // A package.json that holds only repo or auxiliary tooling (such as markdownlint, prettier,
 // release-it or a Playwright e2e harness): no runtime dependencies, entry points or test script,
-// and no JS/TS product source of its own. Returns the devDependency names, or null when it is a
-// real package.
+// and no JS/TS product source or nested non-JS app manifest (e.g. `src-tauri/Cargo.toml`).
+// Returns the devDependency names, or null when it is a real package.
 function toolingOnlyPackage(tree: string, dir: string, files: string[], elsewhere: string[]): string[] | null {
   const pkg = readPackageJson(dir === "." ? tree : join(tree, dir)) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
   if (!pkg) return null;
@@ -455,10 +457,12 @@ function toolingOnlyPackage(tree: string, dir: string, files: string[], elsewher
   const ownSource = files.some((f) => {
     if (prefix && !f.startsWith(prefix)) return false;
     const rel = prefix ? f.slice(prefix.length) : f;
-    if (!JS_SOURCE.test(rel) || rel.endsWith(".d.ts") || JS_CONFIG.test(rel)) return false;
     const parentSegs = rel.split("/").slice(0, -1);
     if (parentSegs.some((s) => s.startsWith(".") || SKIP_SEGMENT.test(s) || SATELLITE_SEGMENT.test(s) || DOCS_SEGMENT.test(s) || TOOLS_SEGMENT.test(s))) return false;
-    return !elsewhere.some((p) => within(f, p));
+    if (elsewhere.some((p) => within(f, p))) return false;
+    if (dir !== "." && rel.includes("/") && NON_JS_MANIFEST_FILE.test(basename(rel))) return true;
+    if (!JS_SOURCE.test(rel) || rel.endsWith(".d.ts") || JS_CONFIG.test(rel)) return false;
+    return true;
   });
   const tools = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {});
   return ownSource || tools.length === 0 ? null : tools;
@@ -962,6 +966,7 @@ const NODE_SERVICE_DEPS = new Set([
   "agenda",
   "@temporalio/worker",
   "socket.io",
+  "ws",
 ]);
 
 const NODE_APP_DEPS = new Set([
@@ -1019,7 +1024,7 @@ const EXTERNAL_VENDOR_SDKS: { vendor: string; re: RegExp }[] = [
   { vendor: "anthropic", re: /(?<![\w-])@anthropic-ai\/sdk\b|\banthropic\b/i },
   { vendor: "slack", re: /(?<![\w-])@slack\/web-api\b|\b(slack_sdk|slack-go\/slack|slack-go)\b/i },
   { vendor: "github", re: /(?<![\w-])@octokit\/|\b(pygithub|go-github)\b/i },
-  { vendor: "braintree", re: /\bbraintree\b/i },
+  { vendor: "braintree", re: /(?<![\w@/-])(?:braintree|braintree-web|braintree-web-drop-in|braintree_ruby|braintree-java)(?![\w/-])/i },
   { vendor: "adyen", re: /(?<![\w-])@adyen\/api-library\b|\badyen\b/i },
 ];
 
@@ -1232,14 +1237,24 @@ function manifestsForLanguage(language: Language): string[] {
   }
 }
 
-function manifestBlobFor(tree: string, comp: Component, files: string[]): { runtimeText: string; allText: string; pkg: (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null; pyProjectHasStaticDeps: boolean } {
+function manifestBlobFor(tree: string, comp: Component, files: string[], foldedMemberDirs: string[] = []): { runtimeText: string; allText: string; pkg: (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null; pyProjectHasStaticDeps: boolean } {
   const dir = comp.path === "." ? tree : join(tree, comp.path);
   const isJsComp = comp.language === "js" || comp.language === "ts" || comp.manifest?.endsWith("package.json");
   const pkg = isJsComp ? (readPackageJson(dir) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null) : null;
   if (pkg) {
-    const runtimeDeps = Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {}).join("\n");
-    const devDeps = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {}).join("\n");
-    const peerDeps = Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {}).join("\n");
+    const runtimeSet = new Set(Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {}));
+    const devSet = new Set(Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {}));
+    const peerSet = new Set(Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {}));
+    for (const mdir of foldedMemberDirs) {
+      const mpkg = readPackageJson(join(tree, mdir)) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null;
+      if (!mpkg) continue;
+      for (const d of Object.keys((mpkg.dependencies as Record<string, string> | undefined) ?? {})) runtimeSet.add(d);
+      for (const d of Object.keys((mpkg.devDependencies as Record<string, string> | undefined) ?? {})) devSet.add(d);
+      for (const d of Object.keys((mpkg.peerDependencies as Record<string, string> | undefined) ?? {})) peerSet.add(d);
+    }
+    const runtimeDeps = [...runtimeSet].join("\n");
+    const devDeps = [...devSet].join("\n");
+    const peerDeps = [...peerSet].join("\n");
     return { runtimeText: runtimeDeps, allText: `${runtimeDeps}\n${devDeps}\n${peerDeps}`, pkg, pyProjectHasStaticDeps: false };
   }
   const candidates: string[] = [];
@@ -1314,15 +1329,15 @@ function namesPackage(re: RegExp, text: string): boolean {
   return false;
 }
 
-export function detectBackingStores(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null): string[] {
+export function detectBackingStores(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null, foldedMemberDirs: string[] = []): string[] {
   const found = new Set<string>();
   const resolved = componentPolicy(policy, comp.id);
   for (const s of resolved.backingStores) found.add(s);
-  const { runtimeText } = manifestBlobFor(tree, comp, files);
+  const { runtimeText } = manifestBlobFor(tree, comp, files, foldedMemberDirs);
   for (const p of BACKING_STORE_PATTERNS) {
     if (namesPackage(p.re, runtimeText)) found.add(p.store);
   }
-  const artifacts = structuralArtifacts(files, comp.path);
+  const artifacts = structuralArtifacts(files, comp.path, [], [], tree);
   for (const cf of artifacts.composeFiles) {
     const text = readText(join(tree, cf));
     for (const p of BACKING_STORE_PATTERNS) {
@@ -1332,11 +1347,11 @@ export function detectBackingStores(tree: string, comp: Component, files: string
   return [...found].sort();
 }
 
-export function detectExternalApis(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null): string[] {
+export function detectExternalApis(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null, foldedMemberDirs: string[] = []): string[] {
   const found = new Set<string>();
   const resolved = componentPolicy(policy, comp.id);
   if (resolved.externalApis === "none") return [];
-  const { runtimeText } = manifestBlobFor(tree, comp, files);
+  const { runtimeText } = manifestBlobFor(tree, comp, files, foldedMemberDirs);
   for (const v of EXTERNAL_VENDOR_SDKS) {
     if (namesPackage(v.re, runtimeText)) found.add(v.vendor);
   }
@@ -1401,10 +1416,11 @@ export function classifyComponentArchetype(
   contract: ContractCommand[] = [],
   policy: LoadedPolicy | null = null,
   otherComponentDirs: string[] = [],
+  foldedMemberDirs: string[] = [],
 ): ArchetypeClassification {
   const resolved = componentPolicy(policy, comp.id);
-  const backingStores = detectBackingStores(tree, comp, files, policy);
-  const externalApis = detectExternalApis(tree, comp, files, policy);
+  const backingStores = detectBackingStores(tree, comp, files, policy, foldedMemberDirs);
+  const externalApis = detectExternalApis(tree, comp, files, policy, foldedMemberDirs);
 
   if (resolved.archetype) {
     const archetype = resolved.archetype;
@@ -1424,7 +1440,7 @@ export function classifyComponentArchetype(
 
   const artifacts = structuralArtifacts(files, comp.path, otherComponentDirs, [], tree);
   const ownedFiles = componentFiles(files, comp.path, otherComponentDirs);
-  const { runtimeText, allText, pkg, pyProjectHasStaticDeps } = manifestBlobFor(tree, comp, ownedFiles);
+  const { runtimeText, allText, pkg, pyProjectHasStaticDeps } = manifestBlobFor(tree, comp, ownedFiles, foldedMemberDirs);
 
   const serviceSignals: string[] = [];
   const appSignals: string[] = [];
@@ -1459,10 +1475,24 @@ export function classifyComponentArchetype(
   }
 
   if (pkg) {
-    const runtimeDeps = Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {});
-    const devDeps = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {});
+    const memberPkgs = foldedMemberDirs
+      .map((mdir) => readPackageJson(join(tree, mdir)) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null)
+      .filter((m): m is ReturnType<typeof readPackageJson> & Record<string, unknown> => m !== null);
+    const runtimeDeps = [...new Set([
+      ...Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {}),
+      ...memberPkgs.flatMap((m) => Object.keys((m.dependencies as Record<string, string> | undefined) ?? {})),
+    ])];
+    const devDeps = [...new Set([
+      ...Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {}),
+      ...memberPkgs.flatMap((m) => Object.keys((m.devDependencies as Record<string, string> | undefined) ?? {})),
+    ])];
     const peerDeps = Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {});
     const scripts = (pkg.scripts as Record<string, string> | undefined) ?? {};
+    const memberHasStart = memberPkgs.some((m) => {
+      const ms = (m.scripts as Record<string, string> | undefined) ?? {};
+      return Boolean(ms.start);
+    });
+    const memberHasBin = memberPkgs.some((m) => Boolean(m.bin && (typeof m.bin === "string" || Object.keys(m.bin as Record<string, string>).length > 0)));
 
     const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d));
     const hasExportsOrTypes = Boolean(pkg.exports || pkg.types || pkg.typings || peerDeps.length > 0);
@@ -1472,6 +1502,7 @@ export function classifyComponentArchetype(
     const isPublishedFrameworkLib =
       Boolean(pkg.exports && peerDeps.length > 0) &&
       !scripts.start &&
+      !memberHasStart &&
       artifacts.composeFiles.length === 0 &&
       !servingDockerfile &&
       !contract.some((c) => c.component === comp.id && c.kind === "start");
@@ -1484,19 +1515,40 @@ export function classifyComponentArchetype(
     const appDep = runtimeDeps.find((d) => NODE_APP_DEPS.has(d));
     if (isElectronApp) appSignals.push("Electron desktop app");
     else if (appDep) appSignals.push(`runtime app dependency (${appDep})`);
-    if (runtimeDeps.includes("react-dom") && !pkg.exports && !pkg.main && !peerDeps.length) {
+    const hasWebBundler = [...runtimeDeps, ...devDeps].some((d) => /^(?:webpack|webpack-dev-server|vite|parcel|react-scripts)$/.test(d));
+    const isWebSpaApp = Boolean(
+      runtimeDeps.includes("react-dom") &&
+        !pkg.exports &&
+        !pkg.main &&
+        !pkg.module &&
+        (!peerDeps.length || pkg.private === true || hasWebBundler),
+    );
+    if (isWebSpaApp) {
       appSignals.push("runtime react-dom dependency");
     }
     if (artifacts.appConfigs.length > 0) appSignals.push(`app config (${artifacts.appConfigs[0]})`);
 
-    const hasBin = Boolean(pkg.bin && (typeof pkg.bin === "string" || Object.keys(pkg.bin as Record<string, string>).length > 0));
+    const hasBin = Boolean(pkg.bin && (typeof pkg.bin === "string" || Object.keys(pkg.bin as Record<string, string>).length > 0)) || memberHasBin;
     if (hasBin) cliSignals.push("package.json bin entry");
     const cliDep = runtimeDeps.find((d) => NODE_CLI_DEPS.has(d));
-    if (cliDep && (hasBin || !svcDep)) cliSignals.push(`CLI dependency (${cliDep})`);
+    // Do not let a helper CLI dep like `yargs` turn a React/Webpack web app or server without a
+    // `bin` entry into a CLI.
+    if (cliDep && (hasBin || (!svcDep && appSignals.length === 0 && !isWebSpaApp))) cliSignals.push(`CLI dependency (${cliDep})`);
 
+    // A runnable server with `start` + server dep/backing store whose only packaging field is a
+    // compiled entry `"main"` (e.g. `"main": "dist/index.cjs"`) is a runnable service, not a library.
+    const isRunnableMainServer = Boolean(
+      (scripts.start || memberHasStart) &&
+        (Boolean(svcDep) || backingStores.length > 0) &&
+        !pkg.exports &&
+        !pkg.module &&
+        !pkg.types &&
+        !pkg.typings &&
+        peerDeps.length === 0,
+    );
     // Electron apps declare `"main"` as the Electron entry point rather than an npm library export.
-    const isPrivateApp = pkg.private === true && (isElectronApp || Boolean(appDep) || Boolean(svcDep));
-    const hasLibraryPackaging = !isElectronApp && !isPrivateApp && Boolean(pkg.exports || pkg.main || pkg.module || pkg.types || pkg.typings || peerDeps.length > 0);
+    const isPrivateApp = pkg.private === true && (isElectronApp || Boolean(appDep) || Boolean(svcDep) || isWebSpaApp);
+    const hasLibraryPackaging = !isElectronApp && !isPrivateApp && !isRunnableMainServer && !isWebSpaApp && Boolean(pkg.exports || pkg.main || pkg.module || pkg.types || pkg.typings || peerDeps.length > 0);
     if (hasLibraryPackaging && !hasBin) {
       const fields: string[] = (["exports", "main", "module", "types", "typings"] as const).filter((k) => Boolean(pkg[k]));
       if (peerDeps.length > 0) fields.push("peerDependencies");
@@ -1504,8 +1556,8 @@ export function classifyComponentArchetype(
     }
     const devScript = ["start", "serve", "dev", "preview"].find((s) => Boolean(scripts[s]));
     const devFramework = devDeps.find((d) => NODE_DEV_APP_DEPS.has(d));
-    if (scripts.start && !hasLibraryPackaging && !hasBin && !isElectronApp) {
-      serviceSignals.push("package.json start script");
+    if ((scripts.start || memberHasStart) && (!hasLibraryPackaging || isRunnableMainServer) && !hasBin && !isElectronApp) {
+      serviceSignals.push(scripts.start ? "package.json start script" : "workspace member start script");
     } else if (devScript && devFramework && !hasLibraryPackaging && !svcDep && !appDep && !isElectronApp && !hasBin) {
       ambiguousDevSignals.push(`\`${devScript}\` script with devDependency ${devFramework} and no library packaging or runtime server dependency`);
     }
@@ -1571,9 +1623,17 @@ export function classifyComponentArchetype(
       return !isNonProductPath(rel);
     };
     const goSourceFiles = ownedFiles.filter((f) => isProductGo(f) && !f.endsWith(".pb.go"));
+    // In Go, `internal/` packages cannot be imported or installed as public binaries by external
+    // callers; `package main` files under `internal/`, `tools/`, `hack/`, or `scripts/` are
+    // repo-internal helper generators, not public CLI entry points.
+    const isCliEntryGo = (f: string) => {
+      if (!isProductGo(f)) return false;
+      const rel = comp.path === "." ? f : f.slice(comp.path.length + 1);
+      return !/(?:^|\/)(?:internal|tools|hack|scripts?)\//.test(rel);
+    };
     const hasMain =
-      artifacts.entryPoints.some((f) => f.endsWith("main.go") && isProductGo(f)) ||
-      goSourceFiles.some((f) => /^package\s+main\b/m.test(readText(join(tree, f))));
+      artifacts.entryPoints.some((f) => f.endsWith("main.go") && isCliEntryGo(f)) ||
+      goSourceFiles.some((f) => isCliEntryGo(f) && /^package\s+main\b/m.test(readText(join(tree, f))));
     // Check server listeners across all non-test, non-generated, non-satellite Go files (stripping
     // comments and string literals so doc comments like `// http.ListenAndServe(":3333", r)` never
     // trigger false service classifications).
@@ -1804,7 +1864,8 @@ export function classifyProfileArchetypes(
   ];
   const out: Record<string, ArchetypeClassification> = {};
   for (const c of profile.components) {
-    out[c.id] = classifyComponentArchetype(tree, c, files, contract, policy, excludedDirs);
+    const foldedMemberDirs = (profile.members ?? []).filter((m) => m.of === c.path).map((m) => m.path);
+    out[c.id] = classifyComponentArchetype(tree, c, files, contract, policy, excludedDirs, foldedMemberDirs);
   }
   return out;
 }

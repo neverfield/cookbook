@@ -3714,8 +3714,10 @@ async function replayIn(
         lockfileEvidence(audit, exs, profile, tree, before, installs.filter((r) => r.status === "pass").map((r) => r.cmd), passedOwnInstalls);
       }
       if (installs.some((r) => r.blocked) && installs.every((r) => r.status === "pass" || r.blocked)) {
-        const blocked = installs.find((r) => r.blocked)!.blocked!;
+        const fallbackBlocked = installs.find((r) => (r.cmd.component === "*" || !r.cmd.component) && r.blocked)?.blocked ?? installs.find((r) => r.blocked)!.blocked!;
         for (const comp of [...components].filter((id) => !passedOwnInstalls.has(id))) {
+          const ownBlocked = installs.find((r) => r.cmd.component === comp && r.blocked)?.blocked;
+          const blocked = ownBlocked ?? fallbackBlocked;
           addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "lockfile", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "the frozen install couldn't run on this machine", blocked, image: ex.image ?? undefined });
         }
       }
