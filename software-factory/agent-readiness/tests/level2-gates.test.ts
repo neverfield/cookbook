@@ -181,8 +181,9 @@ describe("scoped fault runs", () => {
 });
 
 // Runs every command instantly, reporting `durationMs` and the outcome `caught(i)` gives for the i-th
-// run with a planted fault. The control run, with only a comment added, passes unless `controlFails`.
-function fakeExecutor(root: string, durationMs: number, caught: (i: number) => boolean, timesOut: (i: number) => boolean = () => false, controlFails = false): Executor {
+// run with a planted fault. The control run (with only a comment added) and unmutated re-checks
+// (when pricing.js is untouched) pass unless `controlFails` / `cleanFails` or `timesOut(n)` says otherwise.
+function fakeExecutor(root: string, durationMs: number, caught: (i: number) => boolean, timesOut: (i: number) => boolean = () => false, controlFails = false, cleanFails = false): Executor {
   let i = 0;
   const pricing = join(root, "app/src/pricing.js");
   return {
@@ -192,9 +193,11 @@ function fakeExecutor(root: string, durationMs: number, caught: (i: number) => b
     imageSource: "audit",
     root,
     async exec() {
-      if (existsSync(pricing) && readFileSync(pricing, "utf8").includes(CONTROL_COMMENT)) return { exitCode: controlFails ? 1 : 0, timedOut: false, durationMs, output: controlFails ? "# pass 4\n# fail 1\n" : "# pass 5\n# fail 0\n" };
+      const content = existsSync(pricing) ? readFileSync(pricing, "utf8") : "";
+      if (content.includes(CONTROL_COMMENT)) return { exitCode: controlFails ? 1 : 0, timedOut: false, durationMs, output: controlFails ? "# pass 4\n# fail 1\n" : "# pass 5\n# fail 0\n" };
       const n = i++;
       if (timesOut(n)) return { exitCode: null, timedOut: true, durationMs, output: "" };
+      if (content === PRICING) return { exitCode: cleanFails ? 1 : 0, timedOut: false, durationMs, output: cleanFails ? "# pass 4\n# fail 1\n" : "# pass 5\n# fail 0\n" };
       const c = caught(n);
       return { exitCode: c ? 1 : 0, timedOut: false, durationMs, output: c ? "# pass 4\n# fail 1\n" : "# pass 5\n# fail 0\n" };
     },
@@ -326,10 +329,10 @@ describe("planting faults within the budget", () => {
   });
 
   test("faults that make the tests hang count neither way; planting stops only when the unmutated tests hang too", async () => {
-    const run = async (timesOut: (i: number) => boolean) => {
+    const run = async (timesOut: (i: number) => boolean, opts: { durationMs?: number; budgetMin?: number; cleanFails?: boolean } = {}) => {
       const repo = gitRepo(files);
       const audit = faultAudit(repo, "2026-12-beta");
-      await plantFaults(audit, repo, repo, fakeExecutor(repo, 1000, () => true, timesOut), next, audit.contract.find((c) => c.kind === "test")!, newBudget(15, 60), () => {});
+      await plantFaults(audit, repo, repo, fakeExecutor(repo, opts.durationMs ?? 1000, () => true, timesOut, false, Boolean(opts.cleanFails)), next, audit.contract.find((c) => c.kind === "test")!, newBudget(opts.budgetMin ?? 15, 60), () => {});
       return audit.evidence.find((e) => e.condition === "faults")!;
     };
     const apart = await run((i) => i === 0 || i === 4);
@@ -339,10 +342,30 @@ describe("planting faults within the budget", () => {
     const together = await run((i) => i === 1 || i === 2);
     assert.equal(together.blocked, undefined, together.summary);
     assert.ok((together.estimate?.decided ?? 0) > 1, together.summary);
+    // Four consecutive hangs in two pairs (1,2 then clean 3 passes, then 4,5 then clean 6 passes):
+    // stall checking re-arms after each passing clean run and never seals a false timeout blocked reason.
+    const fourPairs = await run((i) => i === 1 || i === 2 || i === 4 || i === 5);
+    assert.equal(fourPairs.blocked, undefined, fourPairs.summary);
+    assert.ok((fourPairs.estimate?.decided ?? 0) >= 5, fourPairs.summary);
+    assert.doesNotMatch(fourPairs.summary, /timed out without a fault too/);
     // The unmutated tests hang as well: the runs stall whatever the fault.
     const stalled = await run((i) => i === 1 || i === 2 || i === 3);
     assert.equal(stalled.estimate?.decided, 1);
     assert.match(stalled.blocked ?? "", /kept timing out, with a planted fault and again without one/);
+    // When two hangs exhaust the component budget, report budget exhaustion, not an unmutated hang.
+    const budgetAfterHangs = await run((i) => i === 1 || i === 2, { durationMs: 25_000, budgetMin: 1 });
+    assert.match(budgetAfterHangs.blocked ?? "", /time budget ran out/, budgetAfterHangs.summary);
+    assert.doesNotMatch(budgetAfterHangs.summary, /timed out without a fault too/);
+    // When the unmutated check itself times out only because of the remaining budget cap (byBudget),
+    // report budget exhaustion, not a stall.
+    const cleanByBudget = await run((i) => i === 1 || i === 2 || i === 3, { durationMs: 12_000, budgetMin: 1 });
+    assert.match(cleanByBudget.blocked ?? "", /time budget ran out/, cleanByBudget.summary);
+    assert.doesNotMatch(cleanByBudget.summary, /timed out without a fault too/);
+    // When the unmutated check fails without timing out, stop planting truthfully without claiming a timeout.
+    const cleanFailed = await run((i) => i === 1 || i === 2, { cleanFails: true });
+    assert.equal(cleanFailed.blocked, undefined, cleanFailed.summary);
+    assert.match(cleanFailed.summary, /planting stopped because the tests then failed without a fault/);
+    assert.doesNotMatch(cleanFailed.summary, /timed out without a fault too/);
   });
 
   test("a run with a planted fault gets ten times the clean run, at least 30 seconds, never more than the fixed limit", async () => {
