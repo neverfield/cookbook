@@ -243,7 +243,7 @@ describe("planting faults within the budget", () => {
     const ev = audit.evidence.find((e) => e.condition === "faults")!;
     assert.equal(ev.estimate?.decided, rule.maxDecided);
     assert.equal(ev.estimate?.verdict, "inconclusive");
-    assert.equal(ev.result, "not_run");
+    assert.equal(ev.result, "inconclusive");
     assert.match(ev.summary, /caught 12 of 20 planted faults \(60%\): inconclusive, between \d+% and \d+%.*the cap of 20 was reached/);
     assert.equal(componentStates(audit, next, "app").faults.state, "unknown");
   });
