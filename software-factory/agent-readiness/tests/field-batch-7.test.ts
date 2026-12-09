@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { networkVerdict } from "../skill/agent-readiness/scripts/lib/attribute.ts";
-import { discoverContract } from "../skill/agent-readiness/scripts/lib/contract.ts";
+import { discoverContract, makeTargets } from "../skill/agent-readiness/scripts/lib/contract.ts";
 import { diagnose } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { evaluateSandboxSkips } from "../skill/agent-readiness/scripts/lib/emulation.ts";
 import { addEvidence } from "../skill/agent-readiness/scripts/lib/evidence.ts";
@@ -16,17 +17,20 @@ import { lockedEngineGap } from "../skill/agent-readiness/scripts/lib/languages/
 import { targetFiles } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { placeholderValue } from "../skill/agent-readiness/scripts/lib/redact.ts";
-import { groundContext, newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { NO_MUTANTS, groundContext, newBudget, runContract } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import type { Executor, PhaseResult } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { disposeHome, scrubbedEnv } from "../skill/agent-readiness/scripts/lib/run.ts";
+import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { compute } from "../skill/agent-readiness/scripts/lib/seal.ts";
 import { secretFindings } from "../skill/agent-readiness/scripts/lib/secrets.ts";
 import { checkEmulatedDeps, checkOfflineStubs } from "../skill/agent-readiness/scripts/lib/service-checks.ts";
 import { extractFromMarkdown, instructionItems } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { Component, ContractCommand } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { isMissingPythonVenvError, rewritePythonVenvToUv } from "../skill/agent-readiness/scripts/lib/vm-bootstrap.ts";
+import { loadDraft, saveDraft } from "../skill/agent-readiness/scripts/lib/workspace.ts";
+import { readiness } from "../support/tools/fixture.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
 // Regressions from Set 7 blind audits + Wave 6b/6c verification retests (Wave 7 universal fixes).
@@ -574,5 +578,362 @@ describe("Wave 7 P1: service checks, diagnostics, ecosystem edge cases, and repo
     const winReport = reportFor(winAudit);
     const occurrences = winReport.executive.coverage.split("targets .NET Framework or Windows").length - 1;
     assert.equal(occurrences, 1, `expected deduplicated dotnet-windows reason once, got ${occurrences}: ${winReport.executive.coverage}`);
+  });
+});
+
+describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
+  test("R2-P1-1: rewritePythonVenvToUv strips python.ts's real nested-paren makeVenv prefix and retry-failed bootstrapNote is accurate", async () => {
+    const pyDir = repo({
+      "pyproject.toml": `[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["requests"]\n`,
+      "tests/test_demo.py": "def test_ok(): assert True\n",
+    });
+    const prof = buildProfile(pyDir, pyDir, rubric);
+    const contract = discoverContract(prof, pyDir, rubric, []);
+    const installCmd = contract.find((c) => c.kind === "install")?.command ?? "";
+    assert.ok(installCmd.includes("python3 -m venv"), `expected real makeVenv command, got: ${installCmd}`);
+    assert.ok(installCmd.includes("uv venv"), `expected uv venv fallback inside makeVenv, got: ${installCmd}`);
+
+    const rewritten = rewritePythonVenvToUv(installCmd);
+    assert.ok(rewritten, "rewritePythonVenvToUv must handle nested-paren makeVenv");
+    assert.ok(!rewritten.includes("python3 -m venv"), `must strip failing python3 -m venv prefix: ${rewritten}`);
+    assert.ok(rewritten.includes("uv venv"), `must retain uv venv branch: ${rewritten}`);
+    assert.ok(rewritten.includes("/bin/pip install"), `must retain downstream pip install: ${rewritten}`);
+
+    // Verify failed-retry bootstrapNote marks "(retry failed)" when post-bootstrap retry fails for a real pip error.
+    const installCmds: string[] = [];
+    const ex = fakeExec(pyDir, (cmd) => {
+      if (cmd.includes("/bin/pip install")) {
+        installCmds.push(cmd);
+        if (installCmds.length === 1) return { exitCode: 1, output: "The virtual environment was not created successfully because ensurepip is not available.\n" };
+        assert.ok(!cmd.includes("python3 -m venv"), `retried command must not run python3 -m venv: ${cmd}`);
+        return { exitCode: 1, output: "ERROR: ResolutionImpossible: conflicting requirements\n" };
+      }
+      return { exitCode: 0, output: "v22.0.0\n" };
+    });
+    const fakeBoot = {
+      recoverCommandFailure: async (_ex: Executor, cmd: ContractCommand) => ({
+        retryCommand: rewritePythonVenvToUv(cmd.command) ?? cmd.command,
+        note: "bootstrapped uv for python3-venv",
+        preserveOriginalOnFailure: true,
+      }),
+    };
+    const [res] = await runContract(
+      ex,
+      [{ id: "install:demo", component: "demo", kind: "install", command: installCmd, cwd: ".", source: "pyproject.toml", reason: "install", timeoutSec: 60 }],
+      { components: new Set(["demo"]), budget: newBudget(5, 10), registryValues: [], reruns: [], vmBootstrap: fakeBoot as never },
+    );
+    assert.equal(installCmds.length, 2);
+    assert.match(res.outcome?.output ?? "", /ResolutionImpossible/);
+    assert.match(res.note, /\(retry failed\)/, `failed retry note must not read as recovered: ${res.note}`);
+  });
+
+  test("R2-P1-2: --component subset replay never supersedes shared '*' install needed by sibling components; non-subset supersedes only blocked '*' rows", () => {
+    const dir = repo(
+      {
+        "package.json": JSON.stringify({ name: "mono", private: true, workspaces: ["apps/*"] }, null, 2),
+        "package-lock.json": JSON.stringify(
+          {
+            name: "mono",
+            version: "1.0.0",
+            lockfileVersion: 3,
+            requires: true,
+            packages: {
+              "": { name: "mono", workspaces: ["apps/*"] },
+              "apps/web": { name: "web", version: "1.0.0" },
+              "apps/api": { name: "api", version: "1.0.0" },
+              "node_modules/web": { resolved: "apps/web", link: true },
+              "node_modules/api": { resolved: "apps/api", link: true },
+            },
+          },
+          null,
+          2,
+        ),
+        "apps/web/package.json": JSON.stringify({ name: "web", version: "1.0.0", type: "module", scripts: { test: "node --test test/web.test.js" } }, null, 2),
+        "apps/web/test/web.test.js": `import test from "node:test";\ntest("web", () => {});\n`,
+        "apps/api/package.json": JSON.stringify({ name: "api", version: "1.0.0", type: "module", scripts: { test: "node --test test/api.test.js" } }, null, 2),
+        "apps/api/test/api.test.js": `import test from "node:test";\ntest("api", () => {});\n`,
+      },
+      "field-batch-7-subset-",
+    );
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+
+    const HOST = { SA_READINESS_ALLOW_HOST: "1" };
+    assert.equal(readiness(dir, ["init", "--tier", "local-exec"], HOST).code, 0);
+    assert.equal(readiness(dir, ["scan"], HOST).code, 0);
+
+    // Full replay records shared `*` install for both `web` and `api`. Promote the passing `*` row
+    // to container/clean_replay (mirroring a Docker run) so componentStates evaluates `met`.
+    const full = readiness(dir, ["replay", "--runtime", "none", "--no-mutants", "--no-instructions"], HOST);
+    assert.equal(full.code, 0, full.out);
+    const fullDraft = loadDraft(dir);
+    const starEv = fullDraft.audit.evidence.find((e) => !e.supersededBy && e.kind === "install" && e.component === "*" && e.result === "pass");
+    assert.ok(starEv, "expected passing repo-wide '*' install evidence after full replay");
+    starEv.where = "container";
+    starEv.strength = "clean_replay";
+    saveDraft(fullDraft.paths, fullDraft.audit);
+    assert.equal(componentStates(fullDraft.audit, rubric, "web")["clean.install"].state, "met");
+    assert.equal(componentStates(fullDraft.audit, rubric, "api")["clean.install"].state, "met");
+
+    // Subset replay (`--component web`) must NOT supersede the shared `*` install that `api` relies on.
+    const subset = readiness(dir, ["replay", "--component", "web", "--runtime", "none", "--no-mutants", "--no-instructions"], HOST);
+    assert.equal(subset.code, 0, subset.out);
+    const { audit: afterSubset } = loadDraft(dir);
+    assert.equal(afterSubset.evidence.find((e) => e.id === starEv.id)?.supersededBy, undefined, "shared '*' install must stay active after subset replay");
+    assert.equal(
+      componentStates(afterSubset, rubric, "api")["clean.install"].state,
+      "met",
+      "sibling api must retain clean.install: met after --component web subset replay",
+    );
+
+    // Once the remaining assessed component (`api`) also runs its own install, every assessed
+    // component has active component-scoped install evidence, so a stale blocked `*` row IS superseded.
+    const starInstallId = fullDraft.audit.contract.find((c) => c.kind === "install" && c.component === "*")!.id;
+    const blockedDraft = loadDraft(dir);
+    for (const e of blockedDraft.audit.evidence) {
+      if (e.kind === "install" && e.component === "*") e.supersededBy = "ev-old";
+    }
+    const blockedEv = addEvidence(blockedDraft.audit, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      kind: "install",
+      component: "*",
+      contractId: starInstallId,
+      command: "npm ci",
+      cwd: ".",
+      where: "fresh_copy",
+      strength: "executed",
+      result: "blocked",
+      blocked: "python3-venv is not installed on this machine",
+      summary: "blocked",
+    });
+    saveDraft(blockedDraft.paths, blockedDraft.audit);
+    const subsetApi = readiness(dir, ["replay", "--component", "api", "--runtime", "none", "--no-mutants", "--no-instructions"], HOST);
+    assert.equal(subsetApi.code, 0, subsetApi.out);
+    const { audit: afterBoth } = loadDraft(dir);
+    const staleBlocked = afterBoth.evidence.find((e) => e.id === blockedEv.id);
+    assert.ok(staleBlocked?.supersededBy, "stale blocked `*` install must be superseded once all assessed components have own install evidence");
+    assert.equal(afterBoth.evidence.find((e) => !e.supersededBy && e.kind === "install" && e.component === "web")?.result, "pass");
+    assert.equal(afterBoth.evidence.find((e) => !e.supersededBy && e.kind === "install" && e.component === "api")?.result, "pass");
+
+    // Non-subset replay with a prior non-blocked failing `*` install + passing own install:
+    // the non-blocked failing `*` row must NOT be superseded so `score.ts:370-372` semantics hold.
+    const failDir = repo(
+      {
+        "package.json": JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }, null, 2),
+        "package-lock.json": JSON.stringify(
+          {
+            name: "root",
+            version: "1.0.0",
+            lockfileVersion: 3,
+            requires: true,
+            packages: {
+              "": { name: "root", workspaces: ["apps/*"] },
+              "apps/web": { name: "web", version: "1.0.0" },
+              "apps/api": { name: "api", version: "1.0.0" },
+              "node_modules/web": { resolved: "apps/web", link: true },
+              "node_modules/api": { resolved: "apps/api", link: true },
+            },
+          },
+          null,
+          2,
+        ),
+        "apps/web/package.json": JSON.stringify({ name: "web", version: "1.0.0", type: "module", scripts: { test: "node --test test/web.test.js" } }, null, 2),
+        "apps/web/package-lock.json": JSON.stringify({ name: "web", version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": { name: "web", version: "1.0.0" } } }, null, 2),
+        "apps/web/test/web.test.js": `import test from "node:test";\ntest("web", () => {});\n`,
+        "apps/api/package.json": JSON.stringify({ name: "api", version: "1.0.0", type: "module", scripts: { test: "node --test test/api.test.js" } }, null, 2),
+        "apps/api/test/api.test.js": `import test from "node:test";\ntest("api", () => {});\n`,
+      },
+      "field-batch-7-nonsubset-",
+    );
+    execFileSync("git", ["init", "-q"], { cwd: failDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: failDir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: failDir });
+    execFileSync("git", ["add", "."], { cwd: failDir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: failDir });
+
+    assert.equal(readiness(failDir, ["init", "--tier", "local-exec"], HOST).code, 0);
+    assert.equal(readiness(failDir, ["scan"], HOST).code, 0);
+    const failDraft = loadDraft(failDir);
+    const repoInstallCmd = failDraft.audit.contract.find((c) => c.kind === "install" && c.component === "*")!;
+    repoInstallCmd.command = "exit 1";
+    // Add a component-scoped passing install for `web` (mirroring a polyglot monorepo like superset)
+    // so `passedOwnInstalls.size > 0` triggers the per-component expansion branch on non-subset replay.
+    failDraft.audit.contract.push({
+      id: "cmd-web-install",
+      component: "web",
+      kind: "install",
+      command: "npm ci",
+      cwd: "apps/web",
+      source: "apps/web/package-lock.json",
+      reason: "install web",
+      timeoutSec: 60,
+    });
+    const priorFailedStar = addEvidence(failDraft.audit, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      kind: "install",
+      component: "*",
+      contractId: repoInstallCmd.id,
+      command: "exit 1",
+      cwd: ".",
+      where: "container",
+      strength: "clean_replay",
+      result: "fail",
+      summary: "repo install failed in repo",
+      attribution: { verdict: "repo", basis: "known_cause", detail: "lockfile out of sync" },
+    });
+    const priorBlockedStar = addEvidence(failDraft.audit, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      kind: "install",
+      component: "*",
+      contractId: repoInstallCmd.id,
+      command: "exit 1",
+      cwd: ".",
+      where: "fresh_copy",
+      strength: "executed",
+      result: "blocked",
+      blocked: "python3-venv is not installed on this machine",
+      summary: "blocked",
+    });
+    // Keep both active to verify non-subset supersedes ONLY blocked `*` rows, not failed `*` rows.
+    priorFailedStar.supersededBy = undefined;
+    saveDraft(failDraft.paths, failDraft.audit);
+    const fullFail = readiness(failDir, ["replay", "--runtime", "none", "--no-mutants", "--no-instructions"], HOST);
+    assert.equal(fullFail.code, 0, fullFail.out);
+    const { audit: afterFail } = loadDraft(failDir);
+    assert.equal(afterFail.evidence.find((e) => e.id === priorFailedStar.id)?.supersededBy, undefined, "non-blocked failed '*' install must NOT be superseded on non-subset replay");
+    assert.ok(afterFail.evidence.find((e) => e.id === priorBlockedStar.id)?.supersededBy, "blocked '*' install MUST be superseded on non-subset replay");
+  });
+
+  test("R2-P1-3: EBADENGINE gates Node arm on nodeMajorOlder, reports npm when npm is older, and ignores upper-bound `<` ranges", () => {
+    const npmOlderOut =
+      "npm warn EBADENGINE Unsupported engine { package: 'app@1.0.0', required: { node: '>=20', npm: '>=11' }, current: { node: 'v22.14.0', npm: '10.9.2' } }\nnpm error code EUSAGE\n";
+    const dNpm = diagnose(npmOlderOut, false, "install");
+    assert.equal(dNpm.cause, "missing_tool");
+    assert.equal(dNpm.detail, "npm >=11 is not installed", `must blame npm >=11 when Node 22 satisfies >=20, got: ${dNpm.detail}`);
+
+    const upperBoundOut =
+      "npm warn EBADENGINE Unsupported engine { package: 'app@1.0.0', required: { node: '>=20', npm: '<11' }, current: { node: 'v22.14.0', npm: '10.9.2' } }\nnpm error code EUSAGE\nnpm error Missing: foo@1.0.0 from lock file\n";
+    const dUpper = diagnose(upperBoundOut, false, "install");
+    assert.notEqual(dUpper.cause, "missing_tool", `upper-bound '<11' must not trigger npmMajorOlder, got: ${JSON.stringify(dUpper)}`);
+  });
+
+  test("R2-P1-4: missingPinAppliesTo matches real nodePins() messages with trailing parenthetical", () => {
+    const dir = repo({
+      "apps/api/.nvmrc": "22.14.0\n",
+      "apps/api/package.json": JSON.stringify({ name: "api", scripts: { test: "node --test" } }),
+      "apps/web/package.json": JSON.stringify({ name: "web", scripts: { test: "node --test" } }),
+    });
+    const audit = makeAudit({
+      components: [
+        { id: "api", share: 0.5, test: "pass" },
+        { id: "web", share: 0.5, test: "pass" },
+      ],
+      toolchainPinned: false,
+    });
+    audit.profile!.components[0] = { ...audit.profile!.components[0]!, path: "apps/api", language: "ts", manifest: "apps/api/package.json" };
+    audit.profile!.components[1] = { ...audit.profile!.components[1]!, path: "apps/web", language: "ts", manifest: "apps/web/package.json" };
+    audit.profile!.toolchain = {
+      pinned: false,
+      files: ["apps/api/.nvmrc"],
+      missing: [
+        "the Node version for web (.nvmrc or engines.node)",
+        "the pnpm version for web (packageManager in package.json)",
+      ],
+    };
+    const ex = fakeExec(dir, () => ({ exitCode: 0, output: "" }));
+    const apiPhase: PhaseResult = {
+      cmd: { id: "test:api", component: "api", kind: "test", command: "npm test", cwd: "apps/api", source: "apps/api/package.json", reason: "test", timeoutSec: 60 },
+      status: "fail",
+      note: "failed",
+      outcome: { exitCode: 1, output: "FAIL\n", durationMs: 20, timedOut: false },
+      diagnosis: { cause: "unknown", detail: "test failed" },
+    };
+    const webPhase: PhaseResult = { ...apiPhase, cmd: { ...apiPhase.cmd, id: "test:web", component: "web", cwd: "apps/web" } };
+    assert.equal(groundContext(audit, ex, apiPhase).pinned, true, "pinned sibling api must stay pinned when only web lacks Node/pnpm pins");
+    assert.equal(groundContext(audit, ex, webPhase).pinned, false, "unpinned web must remain unpinned");
+  });
+
+  test("R2-P2-5 & P2-7 & P2-10: imperative 'Run the `npm test` command' stays verified, bin/dev web is long_running, shell (a || b) is not regex alternation, and Make ::= is not a target", () => {
+    const md = [
+      "Run the `npm test` command before committing.",
+      "Use the `pnpm lint` tool to lint everything.",
+      "The `go test` command is wrapped by `./dev test`.",
+      "Run `(cd web || exit 1)` if needed.",
+      "Never run `go (build|test)` directly.",
+    ].join("\n\n");
+    const items = extractFromMarkdown(md);
+    const npmTest = items.find((i) => i.text === "npm test");
+    const pnpmLint = items.find((i) => i.text === "pnpm lint");
+    const goTest = items.find((i) => i.text === "go test");
+    const goRegex = items.find((i) => i.text === "go (build|test)");
+    assert.ok(npmTest && !npmTest.cue, `Run the \`npm test\` command must stay verified (un-cued), got: ${JSON.stringify(npmTest)}`);
+    assert.ok(pnpmLint && !pnpmLint.cue, `Use the \`pnpm lint\` tool must stay verified (un-cued), got: ${JSON.stringify(pnpmLint)}`);
+    assert.equal(goTest?.cue, "example", "non-imperative 'The `go test` command' must stay cue:example");
+    assert.equal(goRegex?.cue, "example", "regex alternation `go (build|test)` must stay cue:example");
+    const subshell = items.find((i) => i.text === "(cd web || exit 1)");
+    assert.notEqual(subshell?.cue, "example", "shell (a || b) must not be classified as regex alternation example");
+
+    const devDir = repo({
+      "AGENTS.md": "```sh\nbin/dev web\nbundle exec bin/dev web\n./dev build short\n./dev test\n```\n",
+      "bin/dev": "#!/bin/sh\necho serve\n",
+      "dev": "#!/bin/sh\necho build\n",
+      "go.mod": "module example.com/app\n\ngo 1.24\n",
+    });
+    const devProf = buildProfile(devDir, devDir, rubric);
+    const devItems = instructionItems(devDir, devProf);
+    assert.equal(devItems.find((i) => i.text === "bin/dev web")?.category, "long_running", "bin/dev web must be long_running");
+    assert.equal(devItems.find((i) => i.text === "bundle exec bin/dev web")?.category, "long_running", "bundle exec bin/dev web must be long_running");
+    assert.equal(devItems.find((i) => i.text === "./dev build short")?.category, "replay", "./dev build short must stay replay");
+    assert.equal(devItems.find((i) => i.text === "./dev test")?.category, "replay", "./dev test must stay replay");
+
+    const targets = makeTargets("FOO ::= bar\nBAZ :::= qux\nSIMPLE := 1\nut: ## run tests\n\tgo test ./...\ndbl:: dep\n\techo ok\n");
+    assert.deepEqual(targets, ["ut", "dbl"], "GNU Make ::= and :::= assignments must not be parsed as targets");
+  });
+
+  test("R2-P2-6, P2-8, P2-9: dotnet tools/ stays portable, --no-mutants is not labeled inconclusive, and setuptoolsPackageDirs does not cross TOML sections", () => {
+    // P2-6: WPF app + portable src/Tools/Gen/Gen.csproj in solution stays assessed (not dotnet-windows).
+    const dotnetDir = repo({
+      "App.sln":
+        'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WpfApp", "src\\WpfApp\\WpfApp.csproj", "{1}"\nEndProject\nProject("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Gen", "src\\Tools\\Gen\\Gen.csproj", "{2}"\nEndProject\n',
+      "src/WpfApp/WpfApp.csproj": `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF></PropertyGroup></Project>`,
+      "src/Tools/Gen/Gen.csproj": `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`,
+    });
+    const dotnetProf = buildProfile(dotnetDir, dotnetDir, rubric);
+    assert.ok(dotnetProf.components.some((c) => c.assessed), "WPF solution with portable src/Tools/Gen project must remain assessed");
+
+    // P2-8: --no-mutants skipped faults must not be labeled 'planted faults were inconclusive'.
+    const noMutAudit = makeAudit({
+      components: [{ id: "app", share: 1, test: "pass", lint: "pass", faults: "not_run" }],
+      lockfile: "fail",
+    });
+    noMutAudit.evidence = noMutAudit.evidence.filter((e) => e.condition !== "faults");
+    addEvidence(noMutAudit, {
+      checkId: "verify.behavioral_oracle",
+      component: "app",
+      condition: "faults",
+      where: "container",
+      strength: "clean_replay",
+      result: "not_run",
+      summary: NO_MUTANTS,
+      skipped: "--no-mutants",
+    });
+    const noMutReport = reportFor(noMutAudit);
+    assert.ok(!noMutReport.executive.headline.includes("were inconclusive"), `--no-mutants must not say inconclusive: ${noMutReport.executive.headline}`);
+    assert.ok(noMutReport.executive.headline.includes("planted faults were skipped"), `expected 'planted faults were skipped', got: ${noMutReport.executive.headline}`);
+
+    // P2-9: setuptoolsPackageDirs inline regex must not cross TOML [section] headers.
+    const tomlDir = repo({
+      "pyproject.toml": `[project]\nname = "pkg"\nversion = "0.1.0"\n\n[tool.setuptools]\nzip-safe = false\n\n[tool.other]\npackage-dir = {"" = "wrong"}\n`,
+      "wrong/helper.py": "def add(a, b): return a + b\n",
+      "tests/test_helper.py": "from helper import add\ndef test_add(): assert add(1, 2) == 3\n",
+    });
+    const tomlComp: Component = { id: "pkg", path: ".", language: "py", manifest: "pyproject.toml", scripts: {}, changes: 1, changeShare: 1, assessed: true, lockfile: null };
+    assert.deepEqual(importedFiles(tomlDir, tomlComp, ["tests/test_helper.py"], "py"), [], "setuptools inline regex must not bleed across TOML section headers");
   });
 });
