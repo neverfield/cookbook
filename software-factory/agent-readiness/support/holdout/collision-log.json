@@ -372,6 +372,34 @@
       "date": "2026-11-27",
       "by": "ci:trials",
       "why": "pinned trial added by Plan A of the trial representativeness review: scanned read-only by npm run trials"
+    },
+    {
+      "repo": "serde-rs/serde",
+      "commit": "5be4690236e16d8a16d80f76703e59091ac3be2e",
+      "date": "2026-12-08",
+      "by": "field:batch-1",
+      "why": "blinded end-user audit of 0.3.0 on a disposable VM; its failures are reproduced by shape in tests/field-batch-1.test.ts"
+    },
+    {
+      "repo": "fastapi/fastapi",
+      "commit": "0124309edd2a59c8413716739e267c4f4e6e2d14",
+      "date": "2026-12-08",
+      "by": "field:batch-1",
+      "why": "blinded end-user audit of 0.3.0 on a disposable VM; its failures are reproduced by shape in tests/field-batch-1.test.ts"
+    },
+    {
+      "repo": "goreleaser/goreleaser",
+      "commit": "b633a143db7f2c211227d858fb3ca669c2d8d72a",
+      "date": "2026-12-08",
+      "by": "field:batch-1",
+      "why": "blinded end-user audit of 0.3.0 on a disposable VM; its failures are reproduced by shape in tests/field-batch-1.test.ts"
+    },
+    {
+      "repo": "temporalio/temporal",
+      "commit": "417387c06ee48153cf9e6f1855e4b0c0e11130a1",
+      "date": "2026-12-08",
+      "by": "field:batch-1",
+      "why": "blinded end-user audit of 0.3.0 on a disposable VM; its failures are reproduced by shape in tests/field-batch-1.test.ts"
     }
   ]
 }
