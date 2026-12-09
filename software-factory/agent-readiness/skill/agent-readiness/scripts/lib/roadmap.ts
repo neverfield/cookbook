@@ -191,7 +191,7 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     }
     if (goalNeedsFaults && s.faults.state === "unknown" && s["clean.test"].state === "not_met") {
       out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: 0, caught: 0, files: fallbackLocation }, evidence: [], title: `Check ${c.id}'s tests with planted faults` });
-    } else if (goalNeedsFaults && s.faults.state === "unknown" && s["clean.test"].state === "met") {
+    } else if (goalNeedsFaults && s.faults.state === "unknown" && rubric.level1.every((cond) => s[cond]?.state === "met")) {
       // The tests passed, yet the fault check decided nothing (no place to plant one in files the
       // tests import, too few clear results, a flaky second run): Level 2 waits on it, so the
       // roadmap says why rather than leaving a cap with no step.
