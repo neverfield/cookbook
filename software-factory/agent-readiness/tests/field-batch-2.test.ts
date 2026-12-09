@@ -407,14 +407,22 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     const cobraHttpCls = classifyProfileArchetypes(cobraHttpDir, cobraHttpProfile, listFiles(cobraHttpDir));
     assert.equal(Object.values(cobraHttpCls)[0]?.archetype, "service", "cobra CLI wrapping http.ListenAndServe must stay service");
 
-    // Go cobra service calling grpc.NewServer() stays service.
-    const cobraGrpcServerDir = repo({
+    // Go cobra service calling grpc.NewServer() stays service, including large repos with >40 files and generated *.pb.go ahead of internal/server/server.go.
+    const largeGoFiles: Record<string, string> = {
       "go.mod": "module example.com/rpcd\ngo 1.24\nrequire (\n\tgithub.com/spf13/cobra v1.8.0\n\tgoogle.golang.org/grpc v1.65.0\n)\n",
-      "main.go": 'package main\nimport "google.golang.org/grpc"\nfunc main() { _ = grpc.NewServer() }\n',
-    });
+      "main.go": 'package main\nfunc main() {}\n',
+      "internal/server/server.go": 'package server\nimport "google.golang.org/grpc"\nfunc Start() { _ = grpc.NewServer() }\n',
+    };
+    for (let i = 0; i < 30; i++) {
+      largeGoFiles[`api/v1/gen_${String(i).padStart(2, "0")}.pb.go`] = `package v1\ntype Msg${i} struct{}\n`;
+    }
+    for (let i = 0; i < 60; i++) {
+      largeGoFiles[`aa_pkg/p${String(i).padStart(2, "0")}/p.go`] = `package p${i}\nfunc F() int { return ${i} }\n`;
+    }
+    const cobraGrpcServerDir = repo(largeGoFiles);
     const cobraGrpcServerProfile = buildProfile(cobraGrpcServerDir, cobraGrpcServerDir, rubric);
     const cobraGrpcServerCls = classifyProfileArchetypes(cobraGrpcServerDir, cobraGrpcServerProfile, listFiles(cobraGrpcServerDir));
-    assert.equal(Object.values(cobraGrpcServerCls)[0]?.archetype, "service", "cobra CLI calling grpc.NewServer() must stay service");
+    assert.equal(Object.values(cobraGrpcServerCls)[0]?.archetype, "service", "large cobra + grpc service with grpc.NewServer() past 40 files must stay service");
 
     // Go cobra client-only gRPC CLI classifies as cli.
     const cobraGrpcClientDir = repo({
@@ -700,9 +708,28 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     const goNoToolCmds = discoverContract(goNoToolProfile, goNoToolDir, rubric, []);
     assert.ok(!goNoToolCmds.some((c) => /golangci-lint/.test(c.command)), "must not emit bare golangci-lint run when golangci-lint is not in go.mod tools");
 
-    // 4. Go repo declaring golangci-lint in go.mod `tool` directive DOES emit hermetic `go tool golangci-lint run`.
+    // 3b. Go repo listing golangci-lint only in `require (...)` (not a `tool` directive) must NOT emit `go tool golangci-lint run`.
+    const goRequireOnlyDir = repo({
+      "go.mod": "module example.com/router\ngo 1.24\n\nrequire (\n\tgithub.com/golangci/golangci-lint/v2 v2.0.0\n)\n",
+      "router.go": "package router\nfunc New() int { return 1 }\n",
+      "router_test.go": 'package router\nimport "testing"\nfunc TestNew(t *testing.T) {}\n',
+      ".github/workflows/ci.yml": [
+        "name: CI",
+        "on: [push]",
+        "jobs:",
+        "  lint:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - uses: golangci/golangci-lint-action@v6",
+      ].join("\n"),
+    });
+    const goRequireOnlyProfile = buildProfile(goRequireOnlyDir, goRequireOnlyDir, rubric);
+    const goRequireOnlyCmds = discoverContract(goRequireOnlyProfile, goRequireOnlyDir, rubric, []);
+    assert.ok(!goRequireOnlyCmds.some((c) => /golangci-lint/.test(c.command)), "require (...) entry must not be mistaken for a go.mod tool directive");
+
+    // 4. Go repo declaring golangci-lint in a go.mod `tool (...)` block DOES emit hermetic `go tool golangci-lint run`.
     const goToolDir = repo({
-      "go.mod": "module example.com/router\ngo 1.24\n\ntool github.com/golangci/golangci-lint/v2/cmd/golangci-lint\n",
+      "go.mod": "module example.com/router\ngo 1.24\n\ntool (\n\tgithub.com/golangci/golangci-lint/v2/cmd/golangci-lint\n)\n",
       "router.go": "package router\nfunc New() int { return 1 }\n",
       "router_test.go": 'package router\nimport "testing"\nfunc TestNew(t *testing.T) {}\n',
       ".github/workflows/ci.yml": [
@@ -717,7 +744,7 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     });
     const goToolProfile = buildProfile(goToolDir, goToolDir, rubric);
     const goToolCmds = discoverContract(goToolProfile, goToolDir, rubric, []);
-    assert.ok(goToolCmds.some((c) => c.kind === "lint" && c.command === "go tool golangci-lint run"), "emits go tool golangci-lint run when declared in go.mod tools");
+    assert.ok(goToolCmds.some((c) => c.kind === "lint" && c.command === "go tool golangci-lint run"), "emits go tool golangci-lint run when declared in go.mod tool block");
   });
 
   test("Rust edition2024 / MSRV mismatch is diagnosed cleanly as missing_tool", () => {
