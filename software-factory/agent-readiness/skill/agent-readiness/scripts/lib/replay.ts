@@ -3300,7 +3300,7 @@ export async function runServiceChecks(
           strength: isRuntime ? cex.strength : "static",
           where: isRuntime ? cex.where : "static",
           result: r.outcome === "pass" ? "pass" : r.outcome === "not_met" ? "fail" : "not_run",
-          ...(r.outcome === "exempt" ? { exempt: r.exempt ?? "library_component" } : {}),
+          ...(r.outcome === "exempt" ? { exempt: r.exempt ?? (r.details?.archetype === "cli" ? "cli_component" : "library_component") } : {}),
           summary: r.summary,
           ...(r.blockedReason ? { blocked: r.blockedReason } : {}),
           ...(isRuntime && cex.image ? { image: cex.image } : {}),

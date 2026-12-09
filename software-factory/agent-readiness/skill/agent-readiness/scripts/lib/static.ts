@@ -160,8 +160,8 @@ function makeRuleDetail(tree: string, dir: string, target: string, makefile?: st
   return null;
 }
 
-function isRiskyMakeTarget(tree: string, dir: string, target: string, makefile: string | null, visited: Set<string>, depth: number): boolean {
-  if (DESTRUCTIVE_TARGET_NAME.test(target)) return true;
+function isRiskyMakeTarget(tree: string, dir: string, target: string, makefile: string | null, visited: Set<string>, depth: number, checkName: boolean): boolean {
+  if (checkName && DESTRUCTIVE_TARGET_NAME.test(target)) return true;
   if (depth > 6) return false;
   const key = `make:${dir}:${makefile ?? ""}:${target}`;
   if (visited.has(key)) return false;
@@ -170,7 +170,9 @@ function isRiskyMakeTarget(tree: string, dir: string, target: string, makefile: 
   if (!detail) return false;
   if (detail.body && isRisky(detail.body)) return true;
   for (const p of detail.prereqs) {
-    if (isRiskyMakeTarget(tree, dir, p, makefile, visited, depth + 1)) return true;
+    // Transitive prerequisites are judged by their recipe body content, not target name, so
+    // ordinary `test: clean` (where `clean` only runs `rm -rf build`) isn't falsely flagged risky.
+    if (isRiskyMakeTarget(tree, dir, p, makefile, visited, depth + 1, false)) return true;
   }
   if (detail.body) {
     for (const rawLine of detail.body.split("\n")) {
@@ -185,6 +187,7 @@ function isRiskyMakeTarget(tree: string, dir: string, target: string, makefile: 
 function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string, visited: Set<string>, depth: number): boolean {
   if (isRisky(cmd)) return true;
   if (depth > 6) return false;
+  const isDirect = depth === 0;
   for (const seg of shellSegments(cmd)) {
     const words = argv(seg);
     if (!words.length) continue;
@@ -192,8 +195,8 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
     if (tool === "make") {
       const { dir: mdir, makefile, targets } = parseMakeInvocation(words, dir);
       for (const target of targets) {
-        if (DESTRUCTIVE_TARGET_NAME.test(target)) return true;
-        if (tree && isRiskyMakeTarget(tree, mdir, target, makefile, visited, depth + 1)) return true;
+        if (isDirect && DESTRUCTIVE_TARGET_NAME.test(target)) return true;
+        if (tree && isRiskyMakeTarget(tree, mdir, target, makefile, visited, depth + 1, isDirect)) return true;
       }
     } else if (tool === "npm" || tool === "pnpm" || tool === "yarn" || tool === "bun") {
       const sub = words[1];
@@ -202,7 +205,7 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
       else if (sub && BUILTIN_RUN.has(sub)) script = sub;
       else if (tool !== "npm" && sub && !PM_COMMANDS.has(sub) && !sub.startsWith("-")) script = sub;
       if (script) {
-        if (DESTRUCTIVE_TARGET_NAME.test(script)) return true;
+        if (isDirect && DESTRUCTIVE_TARGET_NAME.test(script)) return true;
         if (tree) {
           const key = `pkg:${dir}:${script}`;
           if (!visited.has(key)) {
@@ -217,7 +220,7 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
       const scriptPath = /^\.{1,2}\//.test(tool) ? tool : words.slice(1).find((w) => !w.startsWith("-"));
       if (scriptPath && !scriptPath.startsWith("$")) {
         const stem = basename(scriptPath).replace(/\.(?:ba|z|da)?sh$/i, "");
-        if (DESTRUCTIVE_TARGET_NAME.test(stem)) return true;
+        if (isDirect && DESTRUCTIVE_TARGET_NAME.test(stem)) return true;
         if (tree) {
           const candidates = [normalize(join(dir, scriptPath)), normalize(scriptPath)];
           const hit = candidates.find((p) => !p.startsWith("..") && existsExact(tree, p));

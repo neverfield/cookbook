@@ -1067,6 +1067,15 @@ export function extractPyprojectRuntimeDeps(text: string): string {
   return out.join("\n");
 }
 
+function hasStaticPyprojectRuntimeDeps(text: string): boolean {
+  const chunk = extractPyprojectRuntimeDeps(text);
+  if (!chunk.trim()) return false;
+  // Empty `[project] dependencies = []` or `[tool.flit.metadata] requires = []` (e.g. `uv init`
+  // default) carries no quoted dependency entries and must not suppress sibling requirements*.txt
+  // or the source-import check. Poetry dependencies use `pkg = ...` lines (single `=`, not `==`).
+  return /["'][^"']+["']/.test(chunk) || /^[A-Za-z0-9._-]+\s*=(?!=)/m.test(chunk);
+}
+
 // The modules go.mod requires directly. An `// indirect` requirement is a dependency of a dependency,
 // which says nothing about what the module itself does: a CLI that pulls in a registry client gets
 // its HTTP router too.
@@ -1223,7 +1232,7 @@ function manifestsForLanguage(language: Language): string[] {
   }
 }
 
-function manifestBlobFor(tree: string, comp: Component, files: string[]): { runtimeText: string; allText: string; pkg: (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null } {
+function manifestBlobFor(tree: string, comp: Component, files: string[]): { runtimeText: string; allText: string; pkg: (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null; pyProjectHasStaticDeps: boolean } {
   const dir = comp.path === "." ? tree : join(tree, comp.path);
   const isJsComp = comp.language === "js" || comp.language === "ts" || comp.manifest?.endsWith("package.json");
   const pkg = isJsComp ? (readPackageJson(dir) as (ReturnType<typeof readPackageJson> & Record<string, unknown>) | null) : null;
@@ -1231,7 +1240,7 @@ function manifestBlobFor(tree: string, comp: Component, files: string[]): { runt
     const runtimeDeps = Object.keys((pkg.dependencies as Record<string, string> | undefined) ?? {}).join("\n");
     const devDeps = Object.keys((pkg.devDependencies as Record<string, string> | undefined) ?? {}).join("\n");
     const peerDeps = Object.keys((pkg.peerDependencies as Record<string, string> | undefined) ?? {}).join("\n");
-    return { runtimeText: runtimeDeps, allText: `${runtimeDeps}\n${devDeps}\n${peerDeps}`, pkg };
+    return { runtimeText: runtimeDeps, allText: `${runtimeDeps}\n${devDeps}\n${peerDeps}`, pkg, pyProjectHasStaticDeps: false };
   }
   const candidates: string[] = [];
   if (comp.manifest && exists(join(tree, comp.manifest))) candidates.push(comp.manifest);
@@ -1255,7 +1264,7 @@ function manifestBlobFor(tree: string, comp: Component, files: string[]): { runt
     const pyproj = selected.find((rel) => /(?:^|\/)pyproject\.toml$/i.test(rel));
     if (pyproj) {
       const text = readText(join(tree, pyproj));
-      pyProjectHasStaticDeps = extractPyprojectRuntimeDeps(text).trim().length > 0;
+      pyProjectHasStaticDeps = hasStaticPyprojectRuntimeDeps(text);
     }
   }
   for (const rel of selected) {
@@ -1263,13 +1272,14 @@ function manifestBlobFor(tree: string, comp: Component, files: string[]): { runt
     allChunks.push(text);
     // When pyproject.toml declares static non-empty runtime dependencies, a sibling requirements.txt
     // is commonly a dev/test environment file (e.g. installing uvicorn for test fixtures) rather
-    // than the package's own runtime dependencies. When pyproject.toml uses dynamic dependencies or
-    // omits runtime dependencies, keep requirements.txt so services declaring deps there aren't lost.
+    // than the package's own runtime dependencies. When pyproject.toml uses dynamic dependencies,
+    // an empty `dependencies = []` array (e.g. `uv init`), or omits runtime dependencies, keep
+    // requirements.txt so services declaring deps there aren't lost.
     if (pyProjectHasStaticDeps && /(?:^|\/)requirements[^/]*\.txt$/i.test(rel)) continue;
     const runtimeChunk = extractRuntimeManifestChunk(rel, text);
     if (runtimeChunk) runtimeChunks.push(runtimeChunk);
   }
-  return { runtimeText: runtimeChunks.join("\n"), allText: allChunks.join("\n"), pkg: null };
+  return { runtimeText: runtimeChunks.join("\n"), allText: allChunks.join("\n"), pkg: null, pyProjectHasStaticDeps };
 }
 
 // Whether a store or vendor client is named as a package rather than as the host or org/owner
@@ -1414,7 +1424,7 @@ export function classifyComponentArchetype(
 
   const artifacts = structuralArtifacts(files, comp.path, otherComponentDirs, [], tree);
   const ownedFiles = componentFiles(files, comp.path, otherComponentDirs);
-  const { runtimeText, allText, pkg } = manifestBlobFor(tree, comp, ownedFiles);
+  const { runtimeText, allText, pkg, pyProjectHasStaticDeps } = manifestBlobFor(tree, comp, ownedFiles);
 
   const serviceSignals: string[] = [];
   const appSignals: string[] = [];
@@ -1508,11 +1518,11 @@ export function classifyComponentArchetype(
     const publishedLibrary = /^\[build-system\]/m.test(allText) && PY_LIBRARY_CLASSIFIER.test(allText);
     let svcHit = runner ?? (framework && !(publishedLibrary && serviceSignals.length === 0) ? framework : undefined);
     // If a server dep came from requirements.txt because pyproject.toml has no static runtime
-    // dependencies (no pyproject.toml, dynamic dependencies, or empty [project]), verify non-test
-    // Python source files actually import or serve a server framework/runner before demoting or
-    // classifying as a service; only demote when the full non-test Python tree was scanned.
-    const hasStaticPyprojectDeps = extractPyprojectRuntimeDeps(allText).trim().length > 0;
-    if (svcHit && !hasStaticPyprojectDeps) {
+    // dependencies (no pyproject.toml, dynamic dependencies, empty `dependencies = []`, or empty
+    // `[project]`), verify non-test Python source files actually import or serve a server
+    // framework/runner before demoting or classifying as a service; only demote when the full
+    // non-test Python tree was scanned.
+    if (svcHit && !pyProjectHasStaticDeps) {
       const pySources = ownedFiles.filter((f) => f.endsWith(".py") && !isTestFile(f) && !isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1)));
       if (pySources.length > 0) {
         let importsServer = false;

@@ -451,7 +451,7 @@ function cmdScan(a: Args): void {
           strength: "static",
           where: "static",
           result: rec.outcome === "pass" ? "pass" : rec.outcome === "not_met" ? "fail" : "not_run",
-          ...(rec.outcome === "exempt" ? { exempt: rec.exempt ?? "library_component" } : {}),
+          ...(rec.outcome === "exempt" ? { exempt: rec.exempt ?? (rec.details?.archetype === "cli" ? "cli_component" : "library_component") } : {}),
           summary: rec.summary,
           ...(rec.blockedReason ? { blocked: rec.blockedReason } : {}),
         });
