@@ -10,6 +10,7 @@ import { addContractCommand, discoverContract } from "../skill/agent-readiness/s
 import { diagnose, isDiskNearlyFull } from "../skill/agent-readiness/scripts/lib/diagnose.ts";
 import { structuralArtifacts } from "../skill/agent-readiness/scripts/lib/discover/inventory.ts";
 import { instructionKey } from "../skill/agent-readiness/scripts/lib/instructions.ts";
+import { isNonProductPath } from "../skill/agent-readiness/scripts/lib/languages/test-paths.ts";
 import { reproOf } from "../skill/agent-readiness/scripts/lib/model.ts";
 import { scopedCommand } from "../skill/agent-readiness/scripts/lib/mutate.ts";
 import { componentTestFiles } from "../skill/agent-readiness/scripts/lib/plan/test-files.ts";
@@ -18,7 +19,9 @@ import { buildProfile, classifyProfileArchetypes, detectBackingStores, isPinnedS
 import type { ArchetypeClassification } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { redact } from "../skill/agent-readiness/scripts/lib/redact.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
-import { cleanWorktreeArtifactsSince, snapshotWorktreeArtifacts } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
+import { cleanWorktreeArtifactsSince, networkExperiment, snapshotWorktreeArtifacts } from "../skill/agent-readiness/scripts/lib/replay.ts";
+import type { Executor, PhaseResult } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { componentStates, repoStates } from "../skill/agent-readiness/scripts/lib/score.ts";
@@ -26,12 +29,12 @@ import { scanText } from "../skill/agent-readiness/scripts/lib/secrets.ts";
 import { checkApiBreakingDiff, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs } from "../skill/agent-readiness/scripts/lib/service-checks.ts";
 import { scoreDriveApp, staticSignals } from "../skill/agent-readiness/scripts/lib/signals.ts";
 import { instructionItems } from "../skill/agent-readiness/scripts/lib/static.ts";
-import type { Component, Evidence, Profile } from "../skill/agent-readiness/scripts/lib/types.ts";
+import type { Component, ContractCommand, Evidence, Profile } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { listFiles } from "../skill/agent-readiness/scripts/lib/util.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
 // Regressions from the second batch of blinded end-user audits of 0.3.1 on public repositories
-// plus Opus R2 follow-ups: each test guards a universal root-cause fix with minimal synthetic fixtures.
+// plus Wave 2 reviewer findings: each test guards a universal root-cause fix with minimal synthetic fixtures.
 
 const rubric = loadRubric(latestRubricVersion());
 const tempDirs: string[] = [];
@@ -77,27 +80,29 @@ after(() => {
 });
 
 describe("P0: seal headline limit, Undetermined reconciliation, loopback 5xx, ENOSPC, worktree cleanup, JSON Schema arrays, minified secrets", () => {
-  test("executive.headline stays <= 400 chars even with many failing Level 2 conditions and long component names", () => {
+  test("executive.headline stays <= 400 chars with no double periods or unclosed backticks even with many failing Level 2 conditions", () => {
     const audit = makeAudit({
       rubric: rubric.version,
       components: [
-        { id: "skaffold-super-long-service-component-name-alpha", share: 0.6, test: "pass", lint: "pass", faults: "fail", archetype: "service" },
-        { id: "skaffold-super-long-service-component-name-beta", share: 0.4, test: "pass", lint: "pass", faults: "fail", archetype: "service" },
+        { id: "platform-super-long-service-component-name-alpha", share: 0.6, test: "pass", lint: "pass", faults: "fail", archetype: "service" },
+        { id: "platform-super-long-service-component-name-beta", share: 0.4, test: "pass", lint: "pass", faults: "fail", archetype: "service" },
       ],
     });
     audit.serviceChecks = {
-      "skaffold-super-long-service-component-name-alpha": [
-        { checkId: "service.emulated_deps", component: "skaffold-super-long-service-component-name-alpha", outcome: "not_met", summary: "no emulation", details: {} },
-        { checkId: "service.offline_stubs", component: "skaffold-super-long-service-component-name-alpha", outcome: "not_met", summary: "no stubs", details: {} },
-        { checkId: "service.boot_smoke", component: "skaffold-super-long-service-component-name-alpha", outcome: "not_met", summary: "no boot", details: {} },
-        { checkId: "service.migrations_and_contracts", component: "skaffold-super-long-service-component-name-alpha", outcome: "not_met", summary: "drift", details: {} },
+      "platform-super-long-service-component-name-alpha": [
+        { checkId: "service.emulated_deps", component: "platform-super-long-service-component-name-alpha", outcome: "not_met", summary: "no emulation", details: {} },
+        { checkId: "service.offline_stubs", component: "platform-super-long-service-component-name-alpha", outcome: "not_met", summary: "no stubs", details: {} },
+        { checkId: "service.boot_smoke", component: "platform-super-long-service-component-name-alpha", outcome: "not_met", summary: "no boot", details: {} },
+        { checkId: "service.migrations_and_contracts", component: "platform-super-long-service-component-name-alpha", outcome: "not_met", summary: "drift", details: {} },
       ],
     };
     const report = reportFor(audit);
     assert.ok(report.executive.headline.length <= 400, `headline exceeded 400 chars: ${report.executive.headline.length}`);
+    assert.ok(!report.executive.headline.endsWith(".."), `headline must not end with double period: ${report.executive.headline}`);
+    assert.equal((report.executive.headline.match(/`/g)?.length ?? 0) % 2, 0, "headline must not leave an unclosed backtick span");
   });
 
-  test("Undetermined verdicts emit outcome: undetermined, level: null, and Part 5 'What keeps Level 1 undetermined:'", () => {
+  test("Undetermined verdicts emit outcome: undetermined, level: null, Part 5 heading, and accurate empty-actions message", () => {
     const audit = makeAudit({
       rubric: rubric.version,
       toolchainPinned: false,
@@ -113,12 +118,27 @@ describe("P0: seal headline limit, Undetermined reconciliation, loopback 5xx, EN
     assert.match(md, /What keeps Level 1 undetermined:/);
     assert.doesNotMatch(md, /What holds the repo at Level 0:/);
     assert.ok(report.explanations?.some((x) => /undetermined/i.test(x.result)));
+
+    // When no actions can be planned for an undetermined report, renderers say Level 1 is undetermined.
+    const emptyActionsReport = { ...report, actions: [] };
+    const mdEmpty = renderMarkdown(emptyActionsReport, rubric);
+    const htmlEmpty = renderHtml(emptyActionsReport);
+    assert.match(mdEmpty, /No actions can be planned yet: Level 1 is undetermined/);
+    assert.match(htmlEmpty, /No actions can be planned yet: Level 1 is undetermined/);
   });
 
-  test("loopback HTTP 5xx from unit tests is never classified as package mirror network failure, and network-on attribution omits contradiction", () => {
+  test("loopback HTTP 5xx during test phase is not a package mirror failure, while private mirrors and install-phase local registries remain network", () => {
     const out = "=== RUN TestUpload\n    upload_test.go:42: POST http://127.0.0.1:41234/api: received status code 500 Internal Server Error\n--- FAIL: TestUpload (0.01s)\nFAIL";
     const d = diagnose(out, false, "test", 1);
-    assert.notEqual(d.cause, "network", "loopback httptest 500 must not be attributed to package mirror");
+    assert.notEqual(d.cause, "network", "loopback httptest 500 during test must not be attributed to package mirror");
+
+    const privateMirrorOut = "npm ERR! 503 Service Unavailable - GET https://registry.internal/left-pad";
+    const dInternal = diagnose(privateMirrorOut, false, "install", 1);
+    assert.equal(dInternal.cause, "network", "private *.internal mirror 503 must stay classified as network");
+
+    const localInstallRegistryOut = "npm ERR! 503 Service Unavailable - GET http://127.0.0.1:4873/left-pad";
+    const dLocalInstall = diagnose(localInstallRegistryOut, false, "install", 1);
+    assert.equal(dLocalInstall.cause, "network", "install-phase local registry 503 must stay classified as network");
 
     const attr = attribute(
       {
@@ -147,21 +167,112 @@ describe("P0: seal headline limit, Undetermined reconciliation, loopback 5xx, EN
     assert.equal(isDiskNearlyFull([tmpdir()]), false, "normal VM tmpdir with ample space is not nearly full");
   });
 
-  test("cleanWorktreeArtifactsSince removes newly-created untracked artifacts while preserving pre-existing files and caches", () => {
+  test("cleanWorktreeArtifactsSince uses NUL-safe porcelain parsing, preserves nested caches, and never deletes files via arrow-named untracked files", () => {
     const dir = repo({
       "existing.txt": "keep\n",
-      "node_modules/pkg/index.js": "export const x = 1;\n",
+      "tracked-target.txt": "must-stay\n",
+      "packages/web/node_modules/pkg/index.js": "export const x = 1;\n",
     });
     execFileSync("git", ["init", "-q"], { cwd: dir });
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "existing.txt"], { cwd: dir });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "existing.txt", "tracked-target.txt"], { cwd: dir });
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"], { cwd: dir });
     const snap = snapshotWorktreeArtifacts(dir);
     writeFileSync(join(dir, "test.log"), "failed offline run output\n");
-    writeFileSync(join(dir, "node_modules/pkg/cache.json"), "{}\n");
+    writeFileSync(join(dir, "a -> tracked-target.txt"), "tricky filename\n");
+    writeFileSync(join(dir, "packages/web/node_modules/pkg/cache.json"), "{}\n");
     cleanWorktreeArtifactsSince(dir, snap);
     assert.equal(existsSync(join(dir, "test.log")), false, "new untracked artifact removed");
+    assert.equal(existsSync(join(dir, "a -> tracked-target.txt")), false, "arrow-named untracked artifact removed safely");
+    assert.equal(existsSync(join(dir, "tracked-target.txt")), true, "tracked file with matching suffix after arrow must NOT be deleted");
     assert.equal(existsSync(join(dir, "existing.txt")), true, "pre-existing file preserved");
-    assert.equal(existsSync(join(dir, "node_modules/pkg/cache.json")), true, "dependency cache preserved");
+    assert.equal(existsSync(join(dir, "packages/web/node_modules/pkg/cache.json")), true, "nested dependency cache preserved");
+  });
+
+  test("networkExperiment deduplicates identical concrete non-network failures, keeps 3rd try on generic non-zero exit, and runs at most 1 online retry for typecheck", async () => {
+    const dir = repo({ "README.md": "hi\n" });
+    const makeEx = (): Executor => ({
+      where: "disposable_vm",
+      strength: "clean_replay",
+      image: null,
+      imageSource: "audit",
+      root: dir,
+      networkOff: true,
+      exec: async () => ({ exitCode: 0, timedOut: false, durationMs: 1, output: "" }),
+      offline: () => true,
+      online: () => true,
+      close: async () => {},
+    });
+
+    // 1. Concrete identical non-network failure ("module foo is missing") -> only 1 online attempt (no duplicate 3rd run).
+    const concreteCmd: ContractCommand = { id: "cmd-a-test", kind: "test", component: "a", cwd: ".", command: "pytest", source: "ci", reason: "test", timeoutSec: 60 };
+    const concreteOffline: PhaseResult = {
+      cmd: concreteCmd,
+      status: "fail",
+      outcome: { exitCode: 1, timedOut: false, durationMs: 10, output: "AssertionError: expected 1 == 2" },
+      diagnosis: { cause: "unknown", detail: "AssertionError: expected 1 == 2" },
+      note: "",
+    };
+    let concreteAttempts = 0;
+    const concretePushed: PhaseResult[] = [];
+    await networkExperiment(
+      makeEx(),
+      [concreteOffline],
+      async (cmd) => {
+        concreteAttempts++;
+        return { cmd, status: "fail", outcome: { exitCode: 1, timedOut: false, durationMs: 10, output: "AssertionError: expected 1 == 2" }, diagnosis: { cause: "unknown", detail: "AssertionError: expected 1 == 2" }, note: "" };
+      },
+      (r) => concretePushed.push(r),
+    );
+    assert.equal(concreteAttempts, 1, "identical concrete non-network failure must skip duplicate 3rd run");
+    assert.equal(concretePushed.length, 1);
+
+    // 2. Generic "non-zero exit" failure -> keeps 3rd attempt so flaky test is caught.
+    const genericCmd: ContractCommand = { id: "cmd-b-test", kind: "test", component: "b", cwd: ".", command: "pytest", source: "ci", reason: "test", timeoutSec: 60 };
+    const genericOffline: PhaseResult = {
+      cmd: genericCmd,
+      status: "fail",
+      outcome: { exitCode: 1, timedOut: false, durationMs: 10, output: "" },
+      diagnosis: { cause: "unknown", detail: "non-zero exit" },
+      note: "",
+    };
+    let genericAttempts = 0;
+    const genericPushed: PhaseResult[] = [];
+    await networkExperiment(
+      makeEx(),
+      [genericOffline],
+      async (cmd) => {
+        genericAttempts++;
+        return genericAttempts === 1
+          ? { cmd, status: "fail", outcome: { exitCode: 1, timedOut: false, durationMs: 10, output: "" }, diagnosis: { cause: "unknown", detail: "non-zero exit" }, note: "" }
+          : { cmd, status: "pass", outcome: { exitCode: 0, timedOut: false, durationMs: 10, output: "1 passed" }, diagnosis: null, note: "" };
+      },
+      (r) => genericPushed.push(r),
+    );
+    assert.equal(genericAttempts, 2, "generic non-zero exit must still attempt 3rd run to catch flakes");
+    assert.equal(genericPushed[1]?.status, "pass");
+
+    // 3. Offline typecheck failure -> at most 1 online retry (never 2).
+    const tcCmd: ContractCommand = { id: "cmd-c-typecheck", kind: "typecheck", component: "c", cwd: ".", command: "mypy src", source: "ci", reason: "typecheck", timeoutSec: 60 };
+    const tcOffline: PhaseResult = {
+      cmd: tcCmd,
+      status: "fail",
+      outcome: { exitCode: 1, timedOut: false, durationMs: 10, output: "error: Cannot find implementation or library stub" },
+      diagnosis: { cause: "network", detail: "could not fetch remote stub" },
+      note: "",
+    };
+    let tcAttempts = 0;
+    const tcPushed: PhaseResult[] = [];
+    await networkExperiment(
+      makeEx(),
+      [tcOffline],
+      async (cmd) => {
+        tcAttempts++;
+        return { cmd, status: "pass", outcome: { exitCode: 0, timedOut: false, durationMs: 10, output: "Success" }, diagnosis: null, note: "" };
+      },
+      (r) => tcPushed.push(r),
+    );
+    assert.equal(tcAttempts, 1, "typecheck gets a single online retry");
+    assert.equal(tcPushed[0]?.status, "pass");
   });
 
   test("api.breaking_diff treats identical array-valued JSON Schema type fields and unchanged specs as non-breaking", () => {
@@ -196,15 +307,26 @@ describe("P0: seal headline limit, Undetermined reconciliation, loopback 5xx, EN
     assert.equal(r2.outcome, "pass", "reordered identical union type array must not trigger a breaking diff");
   });
 
-  test("secret assignment regex does not span across closing quotes into minified JS code", () => {
+  test("secret assignment regex catches quoted-key JSON/dict secrets while ignoring minified JS UI labels", () => {
     const minified = `e.a.createElement("label",null,"Password:"),h?e.a.createElement("div",{className:"foo"},"bar"):null`;
     assert.equal(scanText(minified).length, 0);
     assert.equal(redact(minified), minified);
+
+    const jsonSecrets = [
+      `{"password": "hunter2-real-Passw0rd-xyz"}`,
+      `{"api_key": "live_9a8b7c6d5e4f3a2b1c0d"}`,
+      `{"secret": "s3cr3t-v4lue-9876543210ab"}`,
+      `{"token": "tok_9f8e7d6c5b4a3210fedc"}`,
+    ];
+    for (const line of jsonSecrets) {
+      assert.equal(scanText(line).length, 1, `quoted-key JSON secret must be detected: ${line}`);
+      assert.notEqual(redact(line), line, `quoted-key JSON secret must be redacted: ${line}`);
+    }
   });
 });
 
 describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fidelity, service gating, CI/contract/blast-radius/MSRV", () => {
-  test("codelab/, vendor/, docs-v2/ are excluded from artifacts, isolation, and gitignored paths are skipped in instructions", () => {
+  test("codelab/, vendor/, docs-v2/ are excluded from artifacts and isolation while scripts/ remains eligible for sensitive-path CODEOWNERS", () => {
     const dir = repo({
       ".gitignore": ".triage/\n",
       "AGENTS.md": "See `.triage/notes.md` and run `npm audit`.\n",
@@ -226,41 +348,45 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     const sigs = staticSignals(dir, profile, []);
     const iso = sigs.find((s) => s.id === "isolation");
     assert.equal(iso?.found, true, `vendor hardcoded port should be ignored: ${iso?.detail}`);
+    assert.equal(isNonProductPath("scripts/deploy.sh"), false, "scripts/deploy.sh must stay covered as a sensitive path");
   });
 
-  test("dual root manifests at '.' scope test files and repro setup commands by ecosystem", () => {
-    const rustComp = comp({ id: "fresh", path: ".", language: "rust", manifest: "Cargo.toml", lockfile: "Cargo.lock", changeShare: 0.9 });
-    const docsComp = comp({ id: "fresh-docs", path: ".", language: "ts", manifest: "package.json", lockfile: "bun.lock", changeShare: 0.1 });
-    const files = ["crates/fresh-editor/plugins/tests/a.test.ts", "crates/fresh-editor/src/lib.rs", "docs/index.md"];
+  test("dual root manifests at '.' derive Rust crate directories from Cargo.toml manifests and scope repro setup commands by ecosystem", () => {
+    const rustComp = comp({ id: "editor", path: ".", language: "rust", manifest: "Cargo.toml", lockfile: "Cargo.lock", changeShare: 0.9 });
+    const docsComp = comp({ id: "editor-docs", path: ".", language: "ts", manifest: "package.json", lockfile: "bun.lock", changeShare: 0.1 });
+    const files = ["rust-core/Cargo.toml", "rust-core/plugins/tests/a.test.ts", "rust-core/src/lib.rs", "docs/index.md"];
     const docsTests = componentTestFiles(files, { components: [rustComp, docsComp], satellites: [] }, docsComp);
-    assert.equal(docsTests.length, 0, "JS/TS component at '.' must not steal test files inside Rust crates/");
+    assert.equal(docsTests.length, 0, "JS/TS component at '.' must not steal test files inside sibling Rust crate directories");
 
     const at = "2026-10-27T15:00:00.000Z";
     const evBun: Evidence = { id: "ev-001", at, checkId: "bootstrap.cold_replay", condition: "clean.install", component: "*", kind: "install", command: "bun install --frozen-lockfile", cwd: ".", strength: "clean_replay", where: "disposable_vm", result: "pass", summary: "ok" };
-    const evCargo: Evidence = { id: "ev-002", at, checkId: "verify.canonical_interface", condition: "commands", component: "fresh", kind: "lint", command: "cargo fmt --check", cwd: ".", strength: "clean_replay", where: "disposable_vm", result: "pass", summary: "ok" };
+    const evCargo: Evidence = { id: "ev-002", at, checkId: "verify.canonical_interface", condition: "commands", component: "editor", kind: "lint", command: "cargo fmt --check", cwd: ".", strength: "clean_replay", where: "disposable_vm", result: "pass", summary: "ok" };
     const repro = reproOf({ evidence: [evBun, evCargo], environment: { image: null, containerRuntime: null, registryEnv: [], inheritEnv: false } }, evCargo);
     assert.ok(repro && !repro.includes("bun install"), `Rust repro must not prepend bun install: ${repro}`);
   });
 
-  test("archetypes classify Electron as app, internal schema.json as non-service, CLI exempt from drive_app & external_fidelity", () => {
+  test("archetypes classify Electron apps vs Electron libraries, Go cobra servers vs client-only CLIs, Rust workspace members, and preserve api.external_fidelity for CLIs with external APIs", () => {
     const dir = repo({
-      "desktop/package.json": JSON.stringify({ name: "desktop", main: "dist/main.js", dependencies: { electron: "^31.0.0" } }),
+      "desktop/package.json": JSON.stringify({ name: "desktop", private: true, main: "dist/main.js", dependencies: { electron: "^31.0.0" } }),
       "desktop/src/main.ts": "export const app = 1;\n",
+      "electron-helper/package.json": JSON.stringify({ name: "electron-helper", exports: { ".": "./dist/index.js" }, types: "./dist/index.d.ts", devDependencies: { electron: "^31.0.0" } }),
+      "electron-helper/src/index.ts": "export const help = 1;\n",
       "plugins/schemas/package.schema.json": JSON.stringify({ type: "object" }),
       "Cargo.toml": '[package]\nname = "tool"\nversion = "0.1.0"\n',
       "src/main.rs": "fn main() {}\n",
     });
-    const desktopComp = comp({ id: "desktop", path: "desktop", language: "ts", manifest: "desktop/package.json", changeShare: 0.5 });
-    const rustComp = comp({ id: "tool", path: ".", language: "rust", manifest: "Cargo.toml", changeShare: 0.5 });
+    const desktopComp = comp({ id: "desktop", path: "desktop", language: "ts", manifest: "desktop/package.json", changeShare: 0.4 });
+    const helperComp = comp({ id: "electron-helper", path: "electron-helper", language: "ts", manifest: "electron-helper/package.json", changeShare: 0.3 });
+    const rustComp = comp({ id: "tool", path: ".", language: "rust", manifest: "Cargo.toml", changeShare: 0.3 });
     const profile: Profile = {
       repoType: "monorepo",
       packageManager: null,
-      manifests: ["desktop/package.json", "Cargo.toml"],
+      manifests: ["desktop/package.json", "electron-helper/package.json", "Cargo.toml"],
       lockfiles: [],
       environmentJson: null,
       historyDays: 90,
       totalChanges: 20,
-      components: [desktopComp, rustComp],
+      components: [desktopComp, helperComp, rustComp],
       satellites: [],
       instructionFiles: [],
       ciFiles: [],
@@ -268,10 +394,53 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     };
     const cls = classifyProfileArchetypes(dir, profile, listFiles(dir));
     assert.equal(cls.desktop?.archetype, "app");
+    assert.equal(cls["electron-helper"]?.archetype, "library", "npm library with exports/types and devDependencies.electron must stay library");
     assert.notEqual(cls.tool?.archetype, "service");
 
+    // Go cobra service with `serve` subcommand calling http.ListenAndServe stays service.
+    const cobraHttpDir = repo({
+      "go.mod": "module example.com/daemon\ngo 1.24\nrequire github.com/spf13/cobra v1.8.0\n",
+      "main.go": 'package main\nfunc main() { execute() }\n',
+      "cmd/serve.go": 'package main\nimport "net/http"\nfunc serve() { _ = http.ListenAndServe(":8080", nil) }\n',
+    });
+    const cobraHttpProfile = buildProfile(cobraHttpDir, cobraHttpDir, rubric);
+    const cobraHttpCls = classifyProfileArchetypes(cobraHttpDir, cobraHttpProfile, listFiles(cobraHttpDir));
+    assert.equal(Object.values(cobraHttpCls)[0]?.archetype, "service", "cobra CLI wrapping http.ListenAndServe must stay service");
+
+    // Go cobra service calling grpc.NewServer() stays service.
+    const cobraGrpcServerDir = repo({
+      "go.mod": "module example.com/rpcd\ngo 1.24\nrequire (\n\tgithub.com/spf13/cobra v1.8.0\n\tgoogle.golang.org/grpc v1.65.0\n)\n",
+      "main.go": 'package main\nimport "google.golang.org/grpc"\nfunc main() { _ = grpc.NewServer() }\n',
+    });
+    const cobraGrpcServerProfile = buildProfile(cobraGrpcServerDir, cobraGrpcServerDir, rubric);
+    const cobraGrpcServerCls = classifyProfileArchetypes(cobraGrpcServerDir, cobraGrpcServerProfile, listFiles(cobraGrpcServerDir));
+    assert.equal(Object.values(cobraGrpcServerCls)[0]?.archetype, "service", "cobra CLI calling grpc.NewServer() must stay service");
+
+    // Go cobra client-only gRPC CLI classifies as cli.
+    const cobraGrpcClientDir = repo({
+      "go.mod": "module example.com/devcli\ngo 1.24\nrequire (\n\tgithub.com/spf13/cobra v1.8.0\n\tgoogle.golang.org/grpc v1.65.0\n)\n",
+      "main.go": 'package main\nimport "google.golang.org/grpc"\nfunc main() { _, _ = grpc.NewClient("localhost:50051") }\n',
+    });
+    const cobraGrpcClientProfile = buildProfile(cobraGrpcClientDir, cobraGrpcClientDir, rubric);
+    const cobraGrpcClientCls = classifyProfileArchetypes(cobraGrpcClientDir, cobraGrpcClientProfile, listFiles(cobraGrpcClientDir));
+    assert.equal(Object.values(cobraGrpcClientCls)[0]?.archetype, "cli", "cobra CLI using gRPC only as a client classifies as cli");
+
+    // Rust workspace library ignores src/main.rs outside [workspace] members.
+    const rustWsLibDir = repo({
+      "Cargo.toml": '[workspace]\nmembers = ["core", "core_derive"]\n',
+      "core/Cargo.toml": '[package]\nname = "core"\nversion = "0.1.0"\n',
+      "core/src/lib.rs": "pub fn run() {}\n",
+      "core_derive/Cargo.toml": '[package]\nname = "core_derive"\nversion = "0.1.0"\n',
+      "core_derive/src/lib.rs": "pub fn derive() {}\n",
+      "integration_harness/Cargo.toml": '[package]\nname = "harness"\nversion = "0.1.0"\npublish = false\n',
+      "integration_harness/src/main.rs": "fn main() {}\n",
+    });
+    const rustWsLibProfile = buildProfile(rustWsLibDir, rustWsLibDir, rubric);
+    const rustWsLibCls = classifyProfileArchetypes(rustWsLibDir, rustWsLibProfile, listFiles(rustWsLibDir));
+    assert.equal(Object.values(rustWsLibCls)[0]?.archetype, "library", "non-member src/main.rs must not turn a Rust workspace library into a CLI");
+
     const cliDir = repo({
-      "go.mod": "module example.com/goreleaser\ngo 1.24\n",
+      "go.mod": "module example.com/releaser\ngo 1.24\n",
       "main.go": "package main\nfunc main() {}\n",
     });
     const cliProfile = buildProfile(cliDir, cliDir, rubric);
@@ -279,34 +448,35 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     assert.equal(drive.applicableApps.length, 0);
     assert.doesNotMatch(drive.signal.detail, /pure library/i);
 
+    // api.external_fidelity remains applicable for a CLI calling external APIs (no blanket CLI exemption).
     const ext = checkExternalApiFidelity({
-      classification: makeClassification({ component: "goreleaser", archetype: "cli", externalApis: ["github"] }),
-      policy: componentPolicy(null, "goreleaser"),
+      classification: makeClassification({ component: "releaser", archetype: "cli", externalApis: ["github"] }),
+      policy: componentPolicy(null, "releaser"),
       tree: cliDir,
       files: ["main.go"],
     });
-    assert.equal(ext.outcome, "exempt");
+    assert.notEqual(ext.outcome, "exempt", "CLI with external APIs must remain subject to api.external_fidelity");
   });
 
-  test("drive_app ignores self-dependency in Flask and non-server dev script like nub", () => {
-    const flaskDir = repo({
-      "pyproject.toml": '[project]\nname = "Flask"\nversion = "3.1.0"\ndependencies = ["werkzeug>=3.1"]\n[project.optional-dependencies]\ndev = ["flask", "pytest"]\n',
-      "src/flask/__init__.py": "class Flask: pass\n",
+  test("drive_app ignores self-dependency in a Python framework library and non-server dev script", () => {
+    const fwDir = repo({
+      "pyproject.toml": '[project]\nname = "WebFramework"\nversion = "3.1.0"\ndependencies = ["werkzeug>=3.1"]\n[project.optional-dependencies]\ndev = ["webframework", "pytest"]\n',
+      "src/webframework/__init__.py": "class App: pass\n",
     });
-    const flaskProfile = buildProfile(flaskDir, flaskDir, rubric);
-    const flaskDrive = scoreDriveApp(flaskDir, flaskProfile, []);
-    assert.equal(flaskDrive.applicableApps.length, 0);
+    const fwProfile = buildProfile(fwDir, fwDir, rubric);
+    const fwDrive = scoreDriveApp(fwDir, fwProfile, []);
+    assert.equal(fwDrive.applicableApps.length, 0);
 
-    const zodDir = repo({
-      "package.json": JSON.stringify({ name: "zod", packageManager: "nub@0.8.3", scripts: { dev: "nub dev" } }),
+    const schemaLibDir = repo({
+      "package.json": JSON.stringify({ name: "schema-lib", packageManager: "nub@0.8.3", scripts: { dev: "nub dev" } }),
       "src/index.ts": "export const z = 1;\n",
     });
-    const zodProfile = buildProfile(zodDir, zodDir, rubric);
-    const zodDrive = scoreDriveApp(zodDir, zodProfile, []);
-    assert.equal(zodDrive.applicableApps.length, 0);
+    const schemaLibProfile = buildProfile(schemaLibDir, schemaLibDir, rubric);
+    const schemaLibDrive = scoreDriveApp(schemaLibDir, schemaLibProfile, []);
+    assert.equal(schemaLibDrive.applicableApps.length, 0);
   });
 
-  test("service checks return blocked on timeout and undetermined on 0-test runs", async () => {
+  test("service checks distinguish budget timeout vs hang, pass multi-package Go with [no test files], and mark 0-test runs undetermined", async () => {
     const dir = repo({ "go.mod": "module example.com/svc\ngo 1.24\n" });
     const cls = makeClassification({ component: "svc", archetype: "service", backingStores: ["postgres"], externalApis: ["stripe"] });
     const policy = componentPolicy(null, "svc");
@@ -323,18 +493,30 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     });
     assert.equal(zeroEmulated.outcome, "undetermined");
 
-    const timedOutRes = await checkEmulatedDeps({
+    const budgetTimedOutRes = await checkEmulatedDeps({
       classification: cls,
       policy,
       tree: dir,
       testFiles: ["svc_test.go"],
       networkOff: true,
       hasEmulatedDeps: true,
-      runOnce: async () => ({ exitCode: null, timedOut: true, durationMs: 5000, output: "" }),
+      runOnce: async () => ({ exitCode: null, timedOut: true, byBudget: true, durationMs: 5000, output: "" }),
       resetDeps: () => ({ ok: true }),
     });
-    assert.equal(timedOutRes.outcome, "blocked");
-    assert.equal(timedOutRes.blockedReason, "timeout");
+    assert.equal(budgetTimedOutRes.outcome, "blocked");
+    assert.equal(budgetTimedOutRes.blockedReason, "time_budget");
+
+    const hangTimedOutRes = await checkEmulatedDeps({
+      classification: cls,
+      policy,
+      tree: dir,
+      testFiles: ["svc_test.go"],
+      networkOff: true,
+      hasEmulatedDeps: true,
+      runOnce: async () => ({ exitCode: null, timedOut: true, byBudget: false, durationMs: 5000, output: "" }),
+      resetDeps: () => ({ ok: true }),
+    });
+    assert.equal(hangTimedOutRes.outcome, "not_met");
 
     const zeroStubs = checkOfflineStubs({
       classification: makeClassification({ component: "svc", archetype: "service", externalApis: [] }),
@@ -346,11 +528,23 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
       offlineTestOutput: "?   \texample.com/svc\t[no test files]\n",
     });
     assert.equal(zeroStubs.outcome, "undetermined");
+
+    // Multi-package Go run where 2 packages pass and 1 package has [no test files] MUST pass.
+    const multiPkgGoStubs = checkOfflineStubs({
+      classification: makeClassification({ component: "svc", archetype: "service", externalApis: [] }),
+      policy,
+      tree: dir,
+      files: ["pkg/a/a_test.go", "pkg/b/b_test.go"],
+      networkOff: true,
+      offlineTestPassed: true,
+      offlineTestOutput: "ok  \texample.com/svc/pkg/a\t0.012s\nok  \texample.com/svc/pkg/b\t0.015s\n?   \texample.com/svc/cmd/cli\t[no test files]\n",
+    });
+    assert.equal(multiPkgGoStubs.outcome, "pass", "multi-package Go run with passing packages + one [no test files] must pass");
   });
 
-  test("packageManager overrides lockfile (nub unsupported), contract add accepts Makefile targets & pyproject sections, CI YAML inline comments & SARIF & goreleaser --snapshot work", () => {
+  test("packageManager overrides lockfile, contract add accepts Makefile targets & pyproject sections, CI YAML inline comments & SARIF & release --snapshot work", () => {
     const nubDir = repo({
-      "package.json": JSON.stringify({ name: "zod", packageManager: "nub@0.8.3" }),
+      "package.json": JSON.stringify({ name: "schema-lib", packageManager: "nub@0.8.3" }),
       "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
       "src/index.ts": "export const z = 1;\n",
     });
@@ -359,7 +553,7 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     assert.match(nubProfile.components[0]?.notAssessedReason ?? "", /nub/);
 
     const makeDir = repo({
-      "go.mod": "module example.com/sk\ngo 1.24\n",
+      "go.mod": "module example.com/sample\ngo 1.24\n",
       Makefile: "test:\n\tgo test ./...\n",
       "pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["tests"]\n[tool.mypy]\nstrict = true\n',
       "main.go": "package main\nfunc main() {}\n",
@@ -414,9 +608,11 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
     assert.ok(co.uncovered.some((u) => u.path === ".github/workflows/ci.yml"));
   });
 
-  test("CI discovery skips CodSpeed & bare tox, finds Go golangci-lint-action / Python ruff+mypy, and signals.ci recognizes tox & tests.yaml", () => {
-    const pyDir = repo({
+  test("CI discovery skips pre-commit, uninstalled Python split-group lint tools, and uninstalled Go golangci-lint-action; emits installed tools only", () => {
+    // 1. Python repo where ruff & mypy ARE installed (in requirements-dev.txt) + pre-commit must be ignored.
+    const pyInstalledDir = repo({
       "pyproject.toml": '[project]\nname = "demo"\nversion = "0.1.0"\n',
+      "requirements-dev.txt": "pytest==8.3.0\nruff==0.6.0\nmypy==1.11.0\n",
       "src/demo.py": "def f(x: int) -> int:\n    return x\n",
       "tests/test_demo.py": "def test_f():\n    assert True\n",
       ".github/workflows/tests.yaml": [
@@ -430,6 +626,7 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
         "  lint:",
         "    runs-on: ubuntu-latest",
         "    steps:",
+        "      - run: pre-commit run --all-files",
         "      - run: ruff check src",
         "      - run: mypy src",
         "  bench:",
@@ -438,20 +635,57 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
         "      - run: pytest --codspeed tests/",
       ].join("\n"),
     });
-    const pyProfile = buildProfile(pyDir, pyDir, rubric);
-    const pyCmds = discoverContract(pyProfile, pyDir, rubric, []);
+    const pyProfile = buildProfile(pyInstalledDir, pyInstalledDir, rubric);
+    const pyCmds = discoverContract(pyProfile, pyInstalledDir, rubric, []);
+    assert.ok(!pyCmds.some((c) => /pre-commit/.test(c.command)), "must never auto-discover pre-commit run");
     assert.ok(!pyCmds.some((c) => c.kind === "test" && /--codspeed|^tox\b/.test(c.command)), `must not pick codspeed or bare tox: ${pyCmds.map((c) => c.command).join(", ")}`);
-    assert.ok(pyCmds.some((c) => c.kind === "lint" && /ruff check/.test(c.command)), "discovers ruff check lint from CI");
-    assert.ok(pyCmds.some((c) => c.kind === "typecheck" && /mypy/.test(c.command)), "discovers mypy typecheck from CI");
-    const sigs = staticSignals(pyDir, pyProfile, pyCmds);
+    assert.ok(pyCmds.some((c) => c.kind === "lint" && /ruff check/.test(c.command)), "discovers ruff check lint when ruff is installed");
+    assert.ok(pyCmds.some((c) => c.kind === "typecheck" && /mypy/.test(c.command)), "discovers mypy typecheck when mypy is installed");
+    const sigs = staticSignals(pyInstalledDir, pyProfile, pyCmds);
     const ciSig = sigs.find((s) => s.id === "ci");
     assert.equal(ciSig?.found, true);
     assert.match(ciSig?.detail ?? "", /runs tests/, "tests.yaml + tox must be recognized as running tests");
 
-    const goDir = repo({
-      "go.mod": "module example.com/gin\ngo 1.24\n",
-      "gin.go": "package gin\nfunc New() int { return 1 }\n",
-      "gin_test.go": 'package gin\nimport "testing"\nfunc TestNew(t *testing.T) {}\n',
+    // 2. Python uv repo with split `--group lint` vs `--group tests` (ruff & mypy NOT installed by test install).
+    const pySplitDir = repo({
+      "pyproject.toml": [
+        '[project]',
+        'name = "splitapp"',
+        'version = "0.1.0"',
+        '[dependency-groups]',
+        'tests = ["pytest>=8"]',
+        'lint = ["ruff>=0.6", "mypy>=1.11"]',
+      ].join("\n") + "\n",
+      "uv.lock": "version = 1\n",
+      "src/splitapp.py": "def f(x: int) -> int:\n    return x\n",
+      "tests/test_split.py": "def test_f():\n    assert True\n",
+      ".github/workflows/ci.yml": [
+        "name: CI",
+        "on: [push]",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: uv sync --group tests",
+        "      - run: uv run pytest",
+        "  lint:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: uv sync --group lint",
+        "      - run: uv run ruff check src",
+        "      - run: uv run mypy src",
+      ].join("\n"),
+    });
+    const pySplitProfile = buildProfile(pySplitDir, pySplitDir, rubric);
+    const pySplitCmds = discoverContract(pySplitProfile, pySplitDir, rubric, []);
+    assert.ok(!pySplitCmds.some((c) => c.kind === "lint"), `split-group uninstalled ruff must not be emitted: ${JSON.stringify(pySplitCmds)}`);
+    assert.ok(!pySplitCmds.some((c) => c.kind === "typecheck"), `split-group uninstalled mypy must not be emitted: ${JSON.stringify(pySplitCmds)}`);
+
+    // 3. Go repo with golangci-lint-action and NO go.mod tool directive must NOT emit uninstalled golangci-lint run.
+    const goNoToolDir = repo({
+      "go.mod": "module example.com/router\ngo 1.24\n",
+      "router.go": "package router\nfunc New() int { return 1 }\n",
+      "router_test.go": 'package router\nimport "testing"\nfunc TestNew(t *testing.T) {}\n',
       ".github/workflows/ci.yml": [
         "name: CI",
         "on: [push]",
@@ -462,9 +696,28 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
         "      - uses: golangci/golangci-lint-action@v6",
       ].join("\n"),
     });
-    const goProfile = buildProfile(goDir, goDir, rubric);
-    const goCmds = discoverContract(goProfile, goDir, rubric, []);
-    assert.ok(goCmds.some((c) => c.kind === "lint" && /golangci-lint/.test(c.command)), "discovers golangci-lint from golangci-lint-action");
+    const goNoToolProfile = buildProfile(goNoToolDir, goNoToolDir, rubric);
+    const goNoToolCmds = discoverContract(goNoToolProfile, goNoToolDir, rubric, []);
+    assert.ok(!goNoToolCmds.some((c) => /golangci-lint/.test(c.command)), "must not emit bare golangci-lint run when golangci-lint is not in go.mod tools");
+
+    // 4. Go repo declaring golangci-lint in go.mod `tool` directive DOES emit hermetic `go tool golangci-lint run`.
+    const goToolDir = repo({
+      "go.mod": "module example.com/router\ngo 1.24\n\ntool github.com/golangci/golangci-lint/v2/cmd/golangci-lint\n",
+      "router.go": "package router\nfunc New() int { return 1 }\n",
+      "router_test.go": 'package router\nimport "testing"\nfunc TestNew(t *testing.T) {}\n',
+      ".github/workflows/ci.yml": [
+        "name: CI",
+        "on: [push]",
+        "jobs:",
+        "  lint:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: go tool golangci-lint run",
+      ].join("\n"),
+    });
+    const goToolProfile = buildProfile(goToolDir, goToolDir, rubric);
+    const goToolCmds = discoverContract(goToolProfile, goToolDir, rubric, []);
+    assert.ok(goToolCmds.some((c) => c.kind === "lint" && c.command === "go tool golangci-lint run"), "emits go tool golangci-lint run when declared in go.mod tools");
   });
 
   test("Rust edition2024 / MSRV mismatch is diagnosed cleanly as missing_tool", () => {
@@ -493,14 +746,14 @@ describe("P2: Opus R2 fixes, report/roadmap/capReasons/maturity.next/instruction
   test("componentCaps preserves real L3 condition ids, maturity.next populates met/unmet, exempt library displays exempt (library), and inconclusive faults are not serialized as not_run", () => {
     const audit = makeAudit({
       rubric: rubric.version,
-      components: [{ id: "gin", share: 1, test: "pass", lint: "pass", faults: "pass", archetype: "library" }],
+      components: [{ id: "router", share: 1, test: "pass", lint: "pass", faults: "pass", archetype: "library" }],
     });
     audit.evidence.push({
       id: "ev-099",
       at: "2026-10-27T15:00:00.000Z",
       checkId: "verify.behavioral_oracle",
       condition: "faults",
-      component: "gin",
+      component: "router",
       strength: "clean_replay",
       where: "disposable_vm",
       result: "inconclusive",
@@ -510,11 +763,11 @@ describe("P2: Opus R2 fixes, report/roadmap/capReasons/maturity.next/instruction
     });
     const report = reportFor(audit);
     assert.equal(report.maturity.level, 2);
-    const ginCaps = report.components.included[0].capReasons;
-    assert.ok(ginCaps.some((c) => c.condition !== "outcomes"), `componentCaps must preserve real L3 condition ids: ${JSON.stringify(ginCaps)}`);
+    const routerCaps = report.components.included[0].capReasons;
+    assert.ok(routerCaps.some((c) => c.condition !== "outcomes"), `componentCaps must preserve real L3 condition ids: ${JSON.stringify(routerCaps)}`);
     assert.ok((report.maturity.next?.met.length ?? 0) + (report.maturity.next?.unmet.length ?? 0) > 0, "maturity.next must populate met/unmet");
     const emuCheck = report.details.checks.find((c) => c.id === "service.emulated_deps");
-    assert.match(emuCheck?.result ?? "", /exempt \(library\): gin/);
+    assert.match(emuCheck?.result ?? "", /exempt \(library\): router/);
     const ev099 = report.details.evidence.find((e) => e.id === "ev-099");
     assert.equal(ev099?.result, "inconclusive");
     assert.notEqual(ev099?.where, "not run");
@@ -523,7 +776,7 @@ describe("P2: Opus R2 fixes, report/roadmap/capReasons/maturity.next/instruction
   test("instructions off-by-one is fixed and 0-ran install-failed instructions are never marked met", () => {
     const auditFailedInstall = makeAudit({
       rubric: rubric.version,
-      components: [{ id: "serde", share: 1, test: "fail", archetype: "library" }],
+      components: [{ id: "codec", share: 1, test: "fail", archetype: "library" }],
       instructions: [
         { id: "ins-001", source: "README.md", line: 10, kind: "command", text: "cargo test", category: "replay", staticResult: "pass", result: "not_run", reason: "not replayed because the install failed", rule: "replay-install" },
         { id: "ins-002", source: "README.md", line: 12, kind: "command", text: "cargo check", category: "replay", staticResult: "pass", result: "not_run", reason: "not replayed because the install failed", rule: "replay-install" },
