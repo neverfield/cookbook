@@ -568,6 +568,48 @@
       "date": "2026-12-09",
       "by": "field:batch-6",
       "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-6.test.ts"
+    },
+    {
+      "repo": "microsoft/terminal",
+      "commit": "44c28f8a0315dbb53ebd0ff4358ba1f59ab1b11f",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "cockroachdb/cockroach",
+      "commit": "11147ab57483aac4cbd8bf18193ff0492f409db6",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "openai/codex",
+      "commit": "b6ca75f2c9286c7224df85531d6421294d586047",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "badlogic/pi-mono",
+      "commit": "a980bd961bda36f9af9306a8bd8a9524fbf043ab",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "zed-industries/zed",
+      "commit": "d68056de83980c92283bc9db0479ab0576e06b15",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
+    },
+    {
+      "repo": "pingcap/tidb",
+      "commit": "0c55bd87c60350dcbc1e5dba3d8227c5199c73d3",
+      "date": "2026-12-09",
+      "by": "field:batch-7",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-7.test.ts"
     }
   ]
 }
