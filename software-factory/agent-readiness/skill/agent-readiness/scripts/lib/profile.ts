@@ -1462,17 +1462,32 @@ export function classifyComponentArchetype(
     const svcHit = runtimeText.match(GO_SERVICE_DEPS)?.[1];
     const cliHit = runtimeText.match(GO_CLI_DEPS)?.[1];
     const hasMain = artifacts.entryPoints.some((f) => f.endsWith("main.go")) || ownedFiles.some((f) => f.endsWith(".go") && !f.endsWith("_test.go") && /^package\s+main\b/m.test(readText(join(tree, f))));
-    // Check server listeners before deciding whether a cobra/urfave/cli binary is client-only so
-    // CLI-wrapped servers (e.g. `myapp serve` calling http.ListenAndServe or grpc.NewServer) stay
-    // classified as services.
-    const hasServerListen = ownedFiles
-      .filter((f) => f.endsWith(".go") && !f.endsWith("_test.go"))
-      .slice(0, 40)
-      .some((f) => /\bhttp\.ListenAndServe(?:TLS)?\b|\bhttp\.Serve(?:TLS)?\b|\bgrpc\.NewServer\b/.test(readText(join(tree, f))));
+    // Check server listeners across all non-test, non-generated Go files (bounded by total bytes
+    // scanned rather than a file-count cliff) before deciding whether a cobra/urfave/cli binary is
+    // client-only, so large CLI-wrapped servers (e.g. `myapp serve` calling http.ListenAndServe or
+    // grpc.NewServer) stay classified as services.
+    const goSourceFiles = ownedFiles.filter((f) => f.endsWith(".go") && !f.endsWith("_test.go") && !f.endsWith(".pb.go"));
+    let hasServerListen = false;
+    let scannedAllGo = true;
+    let bytesScanned = 0;
+    const MAX_GO_LISTEN_BYTES = 16 * 1024 * 1024;
+    for (const f of goSourceFiles) {
+      if (bytesScanned >= MAX_GO_LISTEN_BYTES) {
+        scannedAllGo = false;
+        break;
+      }
+      const text = readText(join(tree, f));
+      bytesScanned += text.length;
+      if (/\bhttp\.ListenAndServe(?:TLS)?\b|\bhttp\.Serve(?:TLS)?\b|\bgrpc\.NewServer\b/.test(text)) {
+        hasServerListen = true;
+        break;
+      }
+    }
     // Go CLIs built on cobra/urfave/cli often import google.golang.org/grpc as a client or optional
     // local control RPC; don't let client-only gRPC alone misclassify a CLI as a network service.
     const isGrpcClientOnlyOnCli =
       Boolean(cliHit) &&
+      scannedAllGo &&
       !hasServerListen &&
       svcHit === "google.golang.org/grpc" &&
       !resolved.servicesFile &&

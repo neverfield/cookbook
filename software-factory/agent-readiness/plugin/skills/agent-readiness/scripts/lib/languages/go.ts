@@ -314,7 +314,11 @@ export const go: LanguageDef = {
       // Official golang:* Docker images do not ship golangci-lint; only emit golangci-lint when
       // go.mod declares it via a `tool` directive (`go tool golangci-lint`) so `go mod download`
       // fetches it during install and it runs hermetically offline.
-      const hasGoModGclTool = /(?:^|\n)\s*(?:tool\s+|\t)github\.com\/golangci\/golangci-lint(?:\/[^\s]+)?\b/.test(goMod(tree, comp.path));
+      const modText = goMod(tree, comp.path);
+      const gclToolLine = /^\s*github\.com\/golangci\/golangci-lint(?:\/[^\s]+)?(?:\s|$)/m;
+      const hasGoModGclTool =
+        /^\s*tool\s+github\.com\/golangci\/golangci-lint(?:\/[^\s]+)?(?:\s|$)/m.test(modText) ||
+        [...modText.matchAll(/^\s*tool\s*\(([\s\S]*?)^\s*\)/gm)].some((m) => gclToolLine.test(m[1]));
       const gclTool = !vet && hasGoModGclTool ? declaredBy(tree, comp.path, /golangci\/golangci-lint-action|\bgolangci-lint\s+run\b|\bgo\s+tool\s+golangci-lint\b/) : null;
       return [
         { kind: "build", command: "go build ./...", source: "readiness", reason: "the Go toolchain's build of every package in the module" },
