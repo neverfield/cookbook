@@ -518,12 +518,14 @@ export function isMakeTestInvocation(body: string): boolean {
 
 // Finds a runnable `make <target>` test command in CI for `path`, including the originating CI step
 // so callers can rank Makefile test steps alongside direct test-runner invocations.
+const OTHER_ECOSYSTEM_MAKE_RUNNER = /\b(?:yarn|npm|pnpm|bun|vitest|jest|mocha|playwright|cypress|cargo\s+test|go\s+test|dotnet\s+test|rspec|phpunit|mvn|gradle)\b/;
+
 export function ciMakeTestHit(steps: CiCommand[], tree: string, path: string, runnerRe?: RegExp): { command: string; target: string; source: string; env: Record<string, string>; step: CiCommand; index: number } | null {
   const mf = makefilePath(tree, path);
   if (!mf) return null;
   const rules = parseMakefileRules(readText(mf));
   const defaultTarget = [...rules.keys()].find((k) => !k.startsWith(".") && !k.includes("%")) ?? null;
-  const hits: { command: string; target: string; source: string; env: Record<string, string>; step: CiCommand; index: number }[] = [];
+  const hits: { command: string; target: string; source: string; env: Record<string, string>; step: CiCommand; index: number; recipeMatch: boolean }[] = [];
   for (let index = 0; index < steps.length; index++) {
     const c = steps[index];
     if (workflowRank(c.file) >= 3) continue;
@@ -536,9 +538,12 @@ export function ciMakeTestHit(steps: CiCommand[], tree: string, path: string, ru
     const nameMatch = TEST_TARGET_NAME.test(target) && (!NON_TEST_TARGET.test(target) || STRONG_TEST_NAME.test(target));
     const recipeMatch = runnerRe ? targetRuns(rules, target, runnerRe) : false;
     if (!nameMatch && !recipeMatch) continue;
-    hits.push({ command: c.command.trim(), target, source: `${c.file}:${c.line}`, env: c.env, step: c, index });
+    // When searching for a specific ecosystem's runner (e.g. Python pytest/unittest), reject a
+    // Makefile target whose recipe clearly runs another ecosystem (e.g. `make frontend-tests` -> yarn/vitest).
+    if (runnerRe && !recipeMatch && targetRuns(rules, target, OTHER_ECOSYSTEM_MAKE_RUNNER)) continue;
+    hits.push({ command: c.command.trim(), target, source: `${c.file}:${c.line}`, env: c.env, step: c, index, recipeMatch });
   }
-  hits.sort((a, b) => workflowRank(a.step.file) - workflowRank(b.step.file) || stepRank(a.step) - stepRank(b.step) || a.index - b.index);
+  hits.sort((a, b) => Number(!a.recipeMatch) - Number(!b.recipeMatch) || workflowRank(a.step.file) - workflowRank(b.step.file) || stepRank(a.step) - stepRank(b.step) || a.index - b.index);
   return hits[0] ?? null;
 }
 

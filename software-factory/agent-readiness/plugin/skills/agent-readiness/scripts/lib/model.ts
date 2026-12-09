@@ -220,7 +220,7 @@ function capReasons(input: ModelInput): ReportJson["maturity"]["capReasons"] {
     return rollup.level < 4
       ? rollup.outcomeReasons.map((r) => {
           const cond = r.condition ?? "outcomes";
-          const label = cond !== "outcomes" && rubric.conditions[cond] ? condLabel(rubric, cond) : outcomeLabel(rollup.level);
+          const label = cond !== "outcomes" && rubric.conditions[cond] ? condLabel(rubric, cond) : outcomeLabel(rollup.level, rubric, r.text);
           let grounds: ReportJson["maturity"]["capReasons"][number]["grounds"];
           if (r.state === "not_met" && cond !== "outcomes") {
             const seenGrounds = new Set<string>();
@@ -384,11 +384,45 @@ export function blockedCauses(input: ModelInput, comps: string[] | null = null):
   ];
 }
 
+// Group skipped components that share the same long notAssessedReason (e.g. `dotnet-windows`) so
+// reports don't repeat the same multi-clause platform explanation for every project.
+function formatSkippedReasons(
+  items: { id: string; changeShare: number; notAssessedReason?: string }[],
+  opts: { mode: "because" | "paren"; pctSuffix?: string; commaBeforeBecause?: boolean },
+): string[] {
+  const byReason = new Map<string, typeof items>();
+  const order: string[] = [];
+  for (const c of items) {
+    const r = c.notAssessedReason ?? (opts.mode === "because" ? "it isn't assessed" : "not assessed");
+    if (!byReason.has(r)) {
+      byReason.set(r, []);
+      order.push(r);
+    }
+    byReason.get(r)!.push(c);
+  }
+  const sep = opts.commaBeforeBecause ? ", because " : " because ";
+  const out: string[] = [];
+  for (const reason of order) {
+    const group = byReason.get(reason)!;
+    const labelOf = (c: (typeof items)[number]) => `${c.id} (${pct(c.changeShare, 1)}%${opts.pctSuffix ?? ""})`;
+    if (group.length > 1 && reason.length > 60) {
+      if (opts.mode === "because") out.push(`${list(group.map(labelOf))}${sep}${becauseOf(reason)}`);
+      else out.push(`${list(group.map(labelOf))} (${reason})`);
+    } else {
+      for (const c of group) {
+        if (opts.mode === "because") out.push(`${labelOf(c)}${sep}${becauseOf(reason)}`);
+        else out.push(`${c.id} (${pct(c.changeShare, 1)}%${opts.pctSuffix ?? ""}, ${reason})`);
+      }
+    }
+  }
+  return out;
+}
+
 // Each is a clause that follows "it" in the headline.
 function whyNoneAssessed(input: ModelInput): string[] {
   const skipped = input.components.filter((c) => !c.assessed).sort((a, b) => b.changeShare - a.changeShare);
   if (skipped.length === 0) return ["found no package it supports"];
-  const detailed = `skipped ${list(skipped.map((c) => `${c.id} (${pct(c.changeShare, 1)}% of changes) because ${becauseOf(c.notAssessedReason ?? "it isn't supported")}`))}`;
+  const detailed = `skipped ${list(formatSkippedReasons(skipped, { mode: "because", pctSuffix: " of changes" }))}`;
   return [detailed, `skipped ${skipped.length} ${skipped.length === 1 ? "component whose toolchain" : "components whose toolchains"} the audit doesn't support yet`];
 }
 
@@ -615,13 +649,31 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   const chosen = input.slots?.cause?.condition;
   const order = chosen && rubric.level2.includes(chosen) ? [chosen, ...rubric.level2.filter((c) => c !== chosen)] : rubric.level2;
   const failing = order.filter((c) => why[c] && stateOf(c).includes("not_met")).map((c) => why[c]!);
-  const unchecked = rubric.level2.filter((c) => UNCHECKED[c] && !stateOf(c).includes("not_met") && stateOf(c).some((s) => s === "blocked" || s === "unknown")).map((c) => UNCHECKED[c]!);
+  const blockedUnchecked: string[] = [];
+  const inconclusiveUnchecked: string[] = [];
+  for (const c of rubric.level2) {
+    if (!UNCHECKED[c] || stateOf(c).includes("not_met")) continue;
+    const states = stateOf(c);
+    if (!states.some((s) => s === "blocked" || s === "unknown")) continue;
+    const hasBlocked = states.includes("blocked");
+    const ranEvidence = rollup.setBy.some((id) => (input.states.get(id)?.[c]?.evidence.length ?? 0) > 0);
+    if (!hasBlocked && ranEvidence) inconclusiveUnchecked.push(UNCHECKED[c]!);
+    else blockedUnchecked.push(UNCHECKED[c]!);
+  }
   // Nothing failed: a check that decides the next level didn't produce a result, which a step can
   // settle; saying the checks can't catch wrong changes would claim a failure no run showed.
   const undecided = failing.length ? null : notMachineCause(input);
   if (undecided) return fit(`Level ${rollup.level + 1} couldn't be proved for ${names}: ${undecided}.${readyLine}`, `Level ${rollup.level + 1} couldn't be proved for ${names}: ${undecided}.`, `Level ${rollup.level + 1} couldn't be proved for ${names}.`);
   const but = failing.length ? list(failing) : `${their} checks can't yet catch wrong changes`;
-  const off = failing.length && unchecked.length ? `; ${list(unchecked)} couldn't run on this machine` : "";
+  const offParts: string[] = [];
+  if (failing.length && inconclusiveUnchecked.length) {
+    const plural = inconclusiveUnchecked.length > 1 || inconclusiveUnchecked[0] === "planted faults" || inconclusiveUnchecked[0].startsWith("some ") || inconclusiveUnchecked[0].endsWith("s");
+    offParts.push(`${list(inconclusiveUnchecked)} ${plural ? "were" : "was"} inconclusive`);
+  }
+  if (failing.length && blockedUnchecked.length) {
+    offParts.push(`${list(blockedUnchecked)} couldn't run on this machine`);
+  }
+  const off = offParts.length ? `; ${offParts.join("; ")}` : "";
   const summarizeFailing = (maxShown: number) => {
     const rest = failing.length - maxShown;
     return `${failing.slice(0, maxShown).join(", ")}, and ${rest} ${rest === 1 ? "other check fails" : "other checks fail"}`;
@@ -826,8 +878,14 @@ export function quadrantOf(rubric: Rubric, x: number, y: number): string {
   return y >= 0.5 ? (x < 0.5 ? doFirst : bigUnlocks) : x < 0.5 ? quickFills : later;
 }
 
-function outcomeLabel(level: Level): string {
-  return level === 3 ? "agent PR volume grows while the targets hold" : "agent PRs meet the team's targets";
+function outcomeLabel(level: Level, rubric?: Rubric, reasonText?: string): string {
+  if (level === 3) return "agent PR volume grows while the targets hold";
+  if (rubric?.level3.rule === "scored-0.3") {
+    if (reasonText && /\bowner\b/i.test(reasonText)) return "a recorded owner";
+    if (reasonText && /\b(?:ci-attested|seal)\b/i.test(reasonText)) return "a CI-attested seal";
+    return "Level 3 readiness requirements";
+  }
+  return "agent PRs meet the team's targets";
 }
 
 function nextLine(input: ModelInput): string {
@@ -874,6 +932,7 @@ function nextLine(input: ModelInput): string {
               .replace(/^is\b/, "are")
               .replace(/^catches\b/, "catch")
           : phrase;
+      if (/^(?:a|an|the)\s/i.test(phrase)) return `${phrase} for ${list(ids)}`;
       return `${list(ids)} ${verbAdjusted}`;
     };
     if (notYet.length) unmet.push(name(notYet));
@@ -891,7 +950,7 @@ function unassessedOf(input: ModelInput): ReportJson["executive"]["unassessed"] 
   const unsupported = held.length > 0 || input.components.some((c) => !c.assessed && NOT_SUPPORTED.test(c.notAssessedReason ?? ""));
   if (!skipped.length && !unsupported) return null;
   const share = skipped.reduce((s, c) => s + c.changeShare, 0);
-  const shown = skipped.slice(0, 3).map((c) => `${c.id} (${pct(c.changeShare, 1)}%), because ${becauseOf(c.notAssessedReason ?? "it isn't assessed")}`);
+  const shown = formatSkippedReasons(skipped.slice(0, 3), { mode: "because", commaBeforeBecause: true });
   const more = skipped.length > 3 ? `; and ${skipped.length - 3} more` : "";
   const heldIds = [...new Set(held.map((e) => (e.component && e.component !== "*" ? e.component : "the repo")))];
   const heldText = held.length ? `${list(heldIds)} ${heldIds.length > 1 ? "have" : "has"} no proven level, because ${blockedBy(held[0])}` : "";
@@ -911,7 +970,7 @@ function coverageLine(input: ModelInput): string {
     : [`The level covers ${assessed.length} ${assessed.length === 1 ? "component" : "components"}`];
   if (skipped.length) {
     const orderedSkipped = [...skipped].sort((a, b) => b.changeShare - a.changeShare);
-    const items = orderedSkipped.slice(0, 8).map((c) => `${c.id} (${pct(c.changeShare, 1)}% of changes, ${c.notAssessedReason})`);
+    const items = formatSkippedReasons(orderedSkipped.slice(0, 8), { mode: "paren", pctSuffix: " of changes" });
     if (orderedSkipped.length > 8) items.push(`${orderedSkipped.length - 8} more`);
     parts.push(assessed.length === 0 ? `(${list(items)})` : `and ignores ${list(items)}`);
   }
@@ -1920,7 +1979,7 @@ function componentCaps(input: ModelInput, id: string): ComponentLevel["capReason
     return l.level < 4
       ? l.outcomeReasons.map((r) => {
           const cond = r.condition ?? "outcomes";
-          const label = cond !== "outcomes" && input.rubric.conditions[cond] ? condLabel(input.rubric, cond) : outcomeLabel(l.level);
+          const label = cond !== "outcomes" && input.rubric.conditions[cond] ? condLabel(input.rubric, cond) : outcomeLabel(l.level, input.rubric, r.text);
           const fromState = r.state === "not_met" && cond !== "outcomes" ? input.states.get(id)?.[cond]?.grounds : undefined;
           const grounds = r.state === "not_met" && cond !== "outcomes" ? (fromState?.length ? fromState : [{ kind: "static_fact" as const, at: ".", rule: cond }]) : undefined;
           return { component: id, condition: cond, label, state: r.state, reason: r.text, cite: citeOf(cond), ...(grounds ? { grounds } : {}) };

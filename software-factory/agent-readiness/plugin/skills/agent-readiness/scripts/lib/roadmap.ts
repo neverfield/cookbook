@@ -460,6 +460,25 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
     currentIds.add(c.id);
     const t = rubric.templates[c.template];
     const filled = placeWording(fromTemplate(t, c.vars), c, audit);
+    if (c.template === "faults") {
+      // Align roadmap target percentage with rubric.mutation.estimate.strongRate (e.g. 65% under 2027-01)
+      // without editing the frozen rubric JSON.
+      const strongRate = rubric.mutation.estimate?.strongRate;
+      if (typeof strongRate === "number" && strongRate > 0) {
+        const strongPct = Math.round(strongRate * 100);
+        filled.doneWhen = filled.doneWhen.replace(/at least \d+% of planted faults caught/i, `at least ${strongPct}% of planted faults caught`);
+      }
+      // When no individual missed files were listed (e.g. inconclusive faults using fallbackLocation),
+      // avoid pointing to "the files named here".
+      const filesVar = String(c.vars.files ?? "");
+      const hasNamedFiles = filesVar.includes("/") || /\.[a-z0-9]{1,5}\b/i.test(filesVar);
+      if (!hasNamedFiles) {
+        filled.steps = filled.steps.map((s) => ({
+          ...s,
+          detail: s.detail.replace(/For the files named here,/g, `For the covered source files in ${filesVar || "this component"},`),
+        }));
+      }
+    }
     const existing = byId.get(c.id);
     const base = {
       kind: c.kind,

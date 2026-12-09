@@ -628,7 +628,10 @@ export const rust: LanguageDef = {
     sites: (line) => braceSites(line, RUST_SYNTAX),
     quoted: rustQuoted,
     // A lone crate is a workspace of one, so this checks it, or every member a fault can be in.
-    compileProbe: (comp) => ({ command: "cargo check --locked --offline -q --workspace", cwd: comp.path }),
+    compileProbe: (comp, { root }) => ({
+      command: `cargo check${lockRoot(root, comp.path) !== null ? " --locked" : ""} --offline -q --workspace`,
+      cwd: comp.path,
+    }),
     compileError: (output) => /^error\[E\d+\]|^error: could not compile /m.test(output),
   },
   replay: {

@@ -485,17 +485,32 @@ function toolchainGap(text: string): string | null {
   const pnpmNode = text.match(/This version of pnpm requires at least Node\.js v?([\d.]+)/);
   if (pnpmNode) return `Node ${pnpmNode[1]} or later is not installed`;
   // `npm warn EBADENGINE Unsupported engine` is a non-fatal warning unless engine-strict turns it
-  // into `npm error code EBADENGINE` / `npm ERR! notsup`. Do not let a warning mask an explicit
-  // unrelated npm error code such as `EUSAGE` (lockfile mismatch), `ERESOLVE`, `E401`, or `128`
-  // (git SSH auth), while still allowing generic `npm error code 1` to surface EBADENGINE.
+  // into `npm error code EBADENGINE` / `npm ERR! notsup`, OR unless the current Node/npm runtime is
+  // strictly older than the package's declared `required` npm/node engines (e.g. npm 10 failing with
+  // EUSAGE lockfile parse drift on a repo requiring npm 11 / Node 24). Do not let an irrelevant
+  // warning (such as Node 22 > required ^20) mask an explicit `EUSAGE`, `ERESOLVE`, `E401`, or `128`.
+  const ebadBlock = text.match(/Unsupported engine[\s\S]{0,400}/)?.[0] ?? null;
+  const ebadReqNode = ebadBlock?.match(/required:\s*\{[^}]*\bnode:\s*['"]([^'"]+)['"]/)?.[1] ?? null;
+  const ebadReqNpm = ebadBlock?.match(/required:\s*\{[^}]*\bnpm:\s*['"]([^'"]+)['"]/)?.[1] ?? null;
+  const ebadCurNode = ebadBlock?.match(/current:\s*\{[^}]*\bnode:\s*['"]v?(\d+(?:\.\d+)*)['"]/)?.[1] ?? null;
+  const ebadCurNpm = ebadBlock?.match(/current:\s*\{[^}]*\bnpm:\s*['"]v?(\d+(?:\.\d+)*)['"]/)?.[1] ?? null;
+  const majorOf = (v: string | null): number | null => {
+    const m = v?.match(/(\d+)/);
+    return m ? Number(m[1]) : null;
+  };
+  const npmMajorOlder = Boolean(ebadReqNpm && ebadCurNpm && majorOf(ebadCurNpm)! < majorOf(ebadReqNpm)!);
+  const nodeMajorOlder = Boolean(ebadReqNode && ebadCurNode && majorOf(ebadCurNode)! < majorOf(ebadReqNode)!);
   const fatalNpmOther =
     /npm\s+(?:error|ERR!)\s+code\s+(?:E(?!BADENGINE\b)[A-Z0-9_]+|128)\b/.test(text) &&
-    !/npm\s+(?:error|ERR!)\s+(?:code\s+EBADENGINE\b|notsup\b)/i.test(text);
+    !/npm\s+(?:error|ERR!)\s+(?:code\s+EBADENGINE\b|notsup\b)/i.test(text) &&
+    !(npmMajorOlder && /npm\s+(?:error|ERR!)\s+code\s+EUSAGE\b/.test(text)) &&
+    !(nodeMajorOlder && npmMajorOlder && /npm\s+(?:error|ERR!)\s+code\s+ERESOLVE\b/.test(text));
   const engine =
     text.match(/The engine "node" is incompatible with this module\. Expected version "([^"]+)"/) ??
-    (fatalNpmOther ? null : text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: '([^']+)'/)) ??
+    (fatalNpmOther ? null : text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: ['"]([^'"]+)['"]/)) ??
     text.match(/ERR_PNPM_UNSUPPORTED_ENGINE[\s\S]{0,200}?Expected version: ([^\n]+)/);
   if (engine) return `Node ${engine[1].trim()} is not installed`;
+  if (!fatalNpmOther && npmMajorOlder && ebadReqNpm) return `npm ${ebadReqNpm.trim()} is not installed`;
   // Corepack fetched a release it can't start, as an older corepack does with pnpm 12, which ships
   // without bin/pnpm.cjs; with no packageManager pin it fetches the newest.
   const fetched = text.match(/Cannot find module '[^'\n]*\/corepack\/v\d+\/(\w+)\/([\w.+-]+)\/[^'\n]*'/);
@@ -527,6 +542,10 @@ export function compilerError(output: string): string | null {
   if (maven) return maven[1].trim();
   const kotlin = output.match(/^e: ((?:file:\/\/)?\S+\.kts?:\d+:\d+ [^\n]+)$/m);
   if (kotlin) return kotlin[1].trim();
+  const ty = output.match(/^error\[([a-z0-9-]+)\]: ([^\n]+)\n\s*-->\s*(\S+:\d+:\d+)/m);
+  if (ty) return `${ty[3]}: error[${ty[1]}]: ${ty[2].trim()}`;
+  const goLinker = output.match(/^(runtime\.main_main[^\n]*function main is undeclared in the main package|[^\n]*build constraints exclude all Go files in \S+)/m);
+  if (goLinker) return goLinker[1].trim();
   return null;
 }
 
@@ -949,6 +968,8 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if (/SyntaxError|error TS\d{4}|IndentationError/.test(output)) return { cause: "compile", detail: "the code doesn't compile" };
   const compiler = compilerError(clean);
   if (compiler) return { cause: "compile", detail: compiler.slice(0, 200) };
+  const goBuildFail = clean.match(/^FAIL\s+(\S+)\s+\[(build|setup) failed\]/m);
+  if (goBuildFail) return { cause: "compile", detail: `${goBuildFail[1]} [${goBuildFail[2]} failed]` };
   const named = failingTests(clean);
   // Go's -v output keeps later packages' passing logs after the first FAIL line, so a Go run is
   // read only from its failing tests' own lines.
@@ -966,7 +987,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const lines = stripTapStacks(focus.trim() ? focus : clean).split("\n").map((l) => l.trim()).filter(Boolean);
   // node --test's TAP block lists code, failureType and the like after the error itself; Ruby lists
   // its backtrace as "from /path/x.rb:12:in ...".
-  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|\d+(?:\.\d+)?(?:ms|s)\s+\S+|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$|=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|SKIP):|ok\s+\S+|\S*\s*(?:postinstall|preinstall|install|prepare|build|test):\s+Failed$)/i;
+  const noise = /^(npm (error|ERR!|warn)|[\s[\u2009]*ELIFECYCLE\b|ERR_PNPM_RECURSIVE_|error Command failed|>\s|\$ |command failed|at |from \S+:\d+:in |# |---$|\.\.\.$|\d+(?:\.\d+)?(?:ms|s)\s+\S+|(code|failureType|type|location|duration_ms|stack|name|operator): |(?:async\s+)?[\w$.<>[\]]+\s+\((?:node:[^)\s]+|file:\/\/[^)\s]+|\/[^)\s]+|[A-Za-z]:\\[^)\s]+):\d+:\d+\)$|=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:PASS|SKIP):|ok\s+\S+|\S*\s*(?:postinstall|preinstall|install|prepare|build|test):\s+Failed$|warning: build failed, waiting for other jobs to finish\.\.\.$)/i;
   const meaningful = lines.filter((l) => !noise.test(l));
   // In npm 10+, every stderr line begins with `npm error ` / `npm warn `. When npm itself fails
   // (e.g. `npm ci` EUSAGE lockfile mismatch or ERESOLVE peer conflict), `meaningful` is empty;

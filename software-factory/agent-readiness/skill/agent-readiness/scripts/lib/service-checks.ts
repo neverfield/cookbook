@@ -3,7 +3,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
-import { diagnose, failingTestHost, failingTestNetworkHost } from "./diagnose.ts";
+import { diagnose, failingTestHost, failingTestNetworkHost, testCounts } from "./diagnose.ts";
 import { structuralArtifacts } from "./discover/inventory.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, evaluateSandboxSkips } from "./emulation.ts";
 import type { SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
@@ -212,7 +212,9 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
         details: { runs, stateResetVerified: false, networkOff: true },
       };
     }
-    if (input.testFiles.length === 0 && /\[no test files\]|0 tests?\b|ran 0 tests|collected 0 items/i.test(out.output)) {
+    const parsedCounts = testCounts(out.output);
+    const hasPassingTests = Boolean(parsedCounts && parsedCounts.total > 0);
+    if (!hasPassingTests && input.testFiles.length === 0 && /\[no test files\]|0 tests?\b|ran 0 tests|collected 0 items/i.test(out.output)) {
       return {
         checkId: "service.emulated_deps",
         component: input.classification.component,
@@ -301,6 +303,8 @@ export interface OfflineStubsCheckInput {
   networkOff: boolean;
   offlineTestOutput: string;
   offlineTestPassed: boolean;
+  offlineTestTimedOut?: boolean;
+  offlineTestCompileFailed?: boolean;
   hasTestCommand?: boolean;
   offlineTestCounts?: { passed: number; failed: number; total: number } | "unread" | null;
   offlineTestBlocked?: string | null;
@@ -354,7 +358,33 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
     };
   }
 
-  const diag = input.offlineTestPassed ? null : diagnose(input.offlineTestOutput, false, "test");
+  const diag = input.offlineTestPassed ? null : diagnose(input.offlineTestOutput, Boolean(input.offlineTestTimedOut), "test");
+  // Do not mark service.offline_stubs not_met when the test suite never ran because compilation or
+  // a native build script (e.g. Cargo build.rs) failed, or when the suite timed out.
+  if (!input.offlineTestPassed && !input.offlineTestFailedOnlyOffline) {
+    if (input.offlineTestTimedOut) {
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "undetermined",
+        summary: `offline stubs could not be verified because the test run timed out (${diag?.detail ?? "the test step ran out of time"})`,
+        details: { ...detected, networkOff: true, timedOut: true },
+      };
+    }
+    if (
+      input.offlineTestCompileFailed ||
+      diag?.cause === "compile" ||
+      /error: failed to run custom build command for|error: could not compile `[^`]+`/i.test(input.offlineTestOutput)
+    ) {
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "undetermined",
+        summary: `offline stubs could not be verified because the test build did not compile (${diag?.detail ?? "build failed"})`,
+        details: { ...detected, networkOff: true, testDiagnosis: diag?.detail ?? null },
+      };
+    }
+  }
   let contactedHost = input.offlineTestPassed ? null : failingTestHost(input.offlineTestOutput);
   // When an offline test explicitly fails on a network/DNS error (e.g. `http://example.com`
   // failing name resolution), extract the non-loopback, non-doc HTTP URL host from the failing

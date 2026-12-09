@@ -80,7 +80,7 @@ export function testScriptOf(scripts: Record<string, string>, name: string, dele
 // workflows and hermetic/unit test scripts outrank secondary (e2e, integration, release) ones.
 export function ciTestScript(ci: CiCommand[], path: string, scripts: Record<string, string>, delegates: RegExp): { script: string; called: string; source: string } | null {
   const found = ci
-    .filter((c) => c.cwd === path && !c.nonLinux)
+    .filter((c) => c.cwd === path && !c.nonLinux && !c.scheduleOrDispatchOnly)
     .flatMap((c, index) => {
       const called = scriptCalled(c.command);
       const script = called && scripts[called] ? testScriptOf(scripts, called, delegates) : null;

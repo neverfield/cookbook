@@ -1838,8 +1838,11 @@ const rankPythonHit = (a: { c: CiCommand; index: number; cmd: string }, b: { c: 
   a.index - b.index;
 
 function ciPythonTest(steps: CiCommand[], tree: string, path: string, pythonBin: string, venvBinDir: string): { command: string; source: string; env: Record<string, string> } | null {
+  // Skip schedule/dispatch-only cron maintenance workflows (e.g. weekly plugin-list bots) when
+  // picking a component's test command so they never shadow convention pytest discovery.
+  const activeSteps = steps.filter((c) => !c.scheduleOrDispatchOnly);
   const dir = join(tree, path);
-  const hits: { c: CiCommand; index: number; cmd: string }[] = steps
+  const hits: { c: CiCommand; index: number; cmd: string }[] = activeSteps
     .map((c, index) => {
       const direct = matchCiPython(c, pythonBin, dir);
       if (direct) return { c, index, cmd: direct };
@@ -1847,7 +1850,7 @@ function ciPythonTest(steps: CiCommand[], tree: string, path: string, pythonBin:
       return { c, index, cmd: script ? `PATH="$PWD/${venvBinDir}:$PATH" ${script}` : null };
     })
     .filter((x): x is { c: CiCommand; index: number; cmd: string } => x.cmd !== null);
-  const make = ciMakeTestHit(steps, tree, path, /\b(pytest|unittest|manage\.py\s+test|tox|nox|python3?\s+-m\s+[\w.]+\.tests?)\b/);
+  const make = ciMakeTestHit(activeSteps, tree, path, /\b(pytest|unittest|manage\.py\s+test|tox|nox|python3?\s+-m\s+[\w.]+\.tests?)\b/);
   if (make) {
     hits.push({ c: make.step, index: make.index, cmd: `PATH="$PWD/${venvBinDir}:$PATH" ${make.command}` });
   }
@@ -1932,7 +1935,10 @@ function pythonTest(tree: string, path: string, pm: Profile["packageManager"], w
   if (pm === "pip" && toxRuns(dir)) return { command: `${python} -m tox`, tier: "convention", confidence: "derived" };
   const modTest = pythonModuleTest(dir);
   if (modTest) return { command: `${python} -m ${modTest}`, tier: "convention", confidence: "derived" };
-  if (exists(join(dir, "tests"))) return { command: `${python} -m unittest discover -s tests -t .`, tier: "convention", confidence: "derived" };
+  if (exists(join(dir, "tests"))) {
+    const topFlag = exists(join(dir, "tests", "__init__.py")) ? " -t ." : "";
+    return { command: `${python} -m unittest discover -s tests${topFlag}`, tier: "convention", confidence: "derived" };
+  }
   return null;
 }
 

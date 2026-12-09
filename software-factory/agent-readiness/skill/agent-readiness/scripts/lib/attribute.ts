@@ -164,6 +164,16 @@ const undetermined = (detail: string): Attribution => ({ verdict: "undetermined"
 
 // A row recorded before grounds, with neither its output nor the replay's context: the rules it was
 // attributed by then, so an audit sealed earlier reads as it did.
+function networkOnDetail(detail: string): string {
+  if (/, which is off while tests run\b/.test(detail)) {
+    return `${detail.replace(/, which is off while tests run\b/, "")} even with the network on`;
+  }
+  if (/\band tests run with the network off\b/.test(detail)) {
+    return detail.replace(/\band tests run with the network off\b/, "even with the network on");
+  }
+  return `${detail} (with the network on)`;
+}
+
 function recorded(ev: AttributionInput, d: Diagnosis, auditsImage: boolean): Attribution {
   if (d.cause === "resource") return undetermined(`${d.detail}, a limit of this machine or the audit's container rather than of the repo`);
   const runner = ev.kind === "test" ? runnerOf(d) : null;
@@ -176,7 +186,7 @@ function recorded(ev: AttributionInput, d: Diagnosis, auditsImage: boolean): Att
   if (ev.kind === "install" && d.cause === "unknown" && !d.fromTool && auditsImage) return undetermined(`the install failed ${inPlacePhrase}, and its output doesn't say why (${d.detail})`);
   if ((ev.kind === "test" || ev.kind === "typecheck") && d.cause === "network") {
     return ev.network === "on"
-      ? undetermined(`${d.detail} (with the network on)`)
+      ? undetermined(networkOnDetail(d.detail))
       : undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
   }
   return { verdict: "repo", basis: ev.where === "container" || ev.where === "disposable_vm" ? "canary" : "known_cause", detail: d.detail };
@@ -231,7 +241,7 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   if (d.cause === "missing_library" && auditsImage) return undetermined(`${d.detail} from ${placePhrase}`);
   if ((ev.kind === "test" || ev.kind === "typecheck") && d.cause === "network") {
     return ev.network === "on"
-      ? undetermined(`${d.detail} (with the network on)`)
+      ? undetermined(networkOnDetail(d.detail))
       : undetermined(`${d.detail}; a run with the network on would settle whose failure it is`);
   }
   const ctx = ev.context;
@@ -288,11 +298,14 @@ export function offlineVerdict(runs: GroundRun[], detail: string, control = "the
 // the rerun failed too, the rerun is judged on its own terms like any run, so a second failure
 // for a reason the audit can't pin on the repo, such as a rate limit, doesn't accuse it.
 // runs: every run of the experiment, the first with the network cut, so the ground records them.
-export function networkVerdict(first: Attribution | null, rerunPassed: boolean, rerun: Attribution | null, rerunDetail: string, runs: GroundRun[] = [], evidence?: string[]): Attribution {
-  if (rerunPassed) return { verdict: "environment", basis: "experiment", changed: "network", detail: "the tests passed when run again with the network on, so they need the network rather than failing on their own" };
+export function networkVerdict(first: Attribution | null, rerunPassed: boolean, rerun: Attribution | null, rerunDetail: string, runs: GroundRun[] = [], evidence?: string[], kind: CommandKind = "test"): Attribution {
+  const subject = kind === "typecheck" ? "the type-check" : kind === "lint" ? "the lint command" : kind === "build" ? "the build" : "the tests";
+  const pronoun = kind === "test" ? "they need" : "it needs";
+  const onlineDetail = networkOnDetail(rerunDetail);
+  if (rerunPassed) return { verdict: "environment", basis: "experiment", changed: "network", detail: `${subject} passed when run again with the network on, so ${pronoun} the network rather than failing on ${kind === "test" ? "their" : "its"} own` };
   if (first && first.verdict === "environment") return first;
-  if (rerun?.verdict === "repo") return { ...rerun, basis: "experiment", changed: "network", detail: `the tests failed again with the network on (${rerunDetail})`, grounds: [...(rerun.grounds ?? []), { kind: "experiment", changed: "network", control: "the run with the network cut", ...(runs.length ? { runs } : {}), ...(evidence?.length ? { evidence } : {}) }] };
-  return { verdict: "undetermined", basis: "experiment", changed: "network", detail: `the tests failed with the network cut and again with it on: ${rerun?.detail ?? rerunDetail}` };
+  if (rerun?.verdict === "repo") return { ...rerun, basis: "experiment", changed: "network", detail: `${subject} failed again with the network on (${onlineDetail})`, grounds: [...(rerun.grounds ?? []), { kind: "experiment", changed: "network", control: "the run with the network cut", ...(runs.length ? { runs } : {}), ...(evidence?.length ? { evidence } : {}) }] };
+  return { verdict: "undetermined", basis: "experiment", changed: "network", detail: `${subject} failed with the network cut and again with it on: ${networkOnDetail(rerun?.detail ?? rerunDetail)}` };
 }
 
 // Whether a failed test run is worth one rerun with the network on: it ran with the network cut, and

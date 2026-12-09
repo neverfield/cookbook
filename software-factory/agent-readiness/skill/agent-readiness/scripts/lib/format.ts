@@ -179,7 +179,16 @@ export function fmtDuration(ms: number): string {
 export function assumptionLines(r: ReportJson): { label: string; text: string }[] | null {
   const a = r.assumptions;
   if (!a) return null;
-  const comp = (c: (typeof a.components)[number]) => `\`${c.path}\`${c.manifest ? ` (${c.manifest})` : ""}${c.assessed ? "" : `, not assessed: ${c.note}`}`;
+  const seenLongNote = new Map<string, string>();
+  const comp = (c: (typeof a.components)[number]) => {
+    let note = c.note;
+    if (!c.assessed && note && note.length > 60) {
+      const firstPath = seenLongNote.get(note);
+      if (firstPath) note = `same as \`${firstPath}\``;
+      else seenLongNote.set(note, c.path);
+    }
+    return `\`${c.path}\`${c.manifest ? ` (${c.manifest})` : ""}${c.assessed ? "" : `, not assessed: ${note}`}`;
+  };
   const cmd = (k: (typeof a.commands)[number]) => `\`${k.command}\` (${k.kind}${k.component === "*" ? "" : `, ${k.component}`}${k.cwd !== "." ? `, in ${k.cwd}` : ""}; from ${k.source}${k.tier ? `; ${TIER_WORD[k.tier]}` : ""}${k.confidence ? `, ${k.confidence}` : ""})`;
   const lines = [
     { label: "Components", text: a.components.length ? a.components.map(comp).join("; ") : "none found" },
@@ -188,12 +197,20 @@ export function assumptionLines(r: ReportJson): { label: string; text: string }[
   ];
   if (a.toolchains.length) lines.push({ label: "Toolchains the doctor found", text: a.toolchains.map((t) => `${t.where}: ${t.versions}`).join("; ") });
   if (a.bootstrappedTools?.length) {
-    const totalMs = a.bootstrappedTools.reduce((sum, t) => sum + Math.max(0, t.durationMs), 0);
-    const items = a.bootstrappedTools.map((t) => `${t.tool} (${fmtDuration(t.durationMs)}; ${t.reason})`).join("; ");
-    lines.push({
-      label: "Cloud Environment setup",
-      text: `auto-bootstrapped ${items} (${fmtDuration(totalMs)} total; efficiency gap, not a capability cap) — preinstall these in \`.cursor/environment.json\` (or explicit toolchain pins) so Cloud Agents start warm`,
-    });
+    if (a.bootstrappedTools.length === 1) {
+      const t = a.bootstrappedTools[0];
+      lines.push({
+        label: "Cloud Environment setup",
+        text: `auto-bootstrapped ${t.tool} (${fmtDuration(t.durationMs)}; ${t.reason}; efficiency gap, not a capability cap) — preinstall it in \`.cursor/environment.json\` (or an explicit toolchain pin) so Cloud Agents start warm`,
+      });
+    } else {
+      const totalMs = a.bootstrappedTools.reduce((sum, t) => sum + Math.max(0, t.durationMs), 0);
+      const items = a.bootstrappedTools.map((t) => `${t.tool} (${fmtDuration(t.durationMs)}; ${t.reason})`).join("; ");
+      lines.push({
+        label: "Cloud Environment setup",
+        text: `auto-bootstrapped ${items} (${fmtDuration(totalMs)} total; efficiency gap, not a capability cap) — preinstall these in \`.cursor/environment.json\` (or explicit toolchain pins) so Cloud Agents start warm`,
+      });
+    }
   }
   if (r.details.evidence.some((e) => e.repro)) lines.push({ label: "Reruns", text: `every step that ran has a command in part 5 that reruns it from a clean checkout of ${r.audit.commit}` });
   return lines;

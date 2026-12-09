@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { mark } from "./marks.ts";
 import { accessSync, chmodSync, constants as fsConstants, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { constants } from "node:os";
+import { constants, userInfo } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { SECRET_ENV_NAME, SUDO, insideString } from "./patterns.ts";
 import { onTeardown, tempDir } from "./teardown.ts";
@@ -16,7 +16,7 @@ export interface RunOutcome {
   output: string;
 }
 
-const PASS_THROUGH = ["PATH", "LANG", "LC_ALL", "TERM", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
+const PASS_THROUGH = ["PATH", "LANG", "LC_ALL", "TERM", "TZ", "USER", "LOGNAME", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"];
 
 export interface EnvOptions {
   registryEnv?: string[];
@@ -117,6 +117,13 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
   const home = t.path;
   homes.set(home, t);
   if (opts.allowSudo) sudoAllowedHomes.add(home);
+  const fallbackUser = (() => {
+    try {
+      return userInfo().username || "readiness";
+    } catch {
+      return "readiness";
+    }
+  })();
   if (opts.inheritEnv) {
     const all: Record<string, string> = {};
     const named = new Set(opts.registryEnv ?? []);
@@ -126,6 +133,8 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
       if (v !== undefined && !k.startsWith("SA_") && !HOST_GIT_CONFIG_ENV.test(k) && (named.has(k) || !isInheritedSecretEnv(k))) all[k] = v;
     }
     if (all.TERM?.toLowerCase() === "dumb") all.TERM = "xterm-256color";
+    if (!all.USER) all.USER = fallbackUser;
+    if (!all.LOGNAME) all.LOGNAME = all.USER;
     const bin = join(home, "bin");
     ensureDir(bin);
     if (!opts.allowSudo) sudoShim(bin);
@@ -138,6 +147,8 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
     const v = process.env[key];
     if (v !== undefined) env[key] = v;
   }
+  if (!env.USER) env.USER = fallbackUser;
+  if (!env.LOGNAME) env.LOGNAME = env.USER;
   // Cloud Agent VMs commonly export TERM=dumb; normalize explicit dumb TERM to xterm-256color
   // while leaving unset TERM unset (matching GitHub Actions and clean containers).
   if (env.TERM?.toLowerCase() === "dumb") env.TERM = "xterm-256color";

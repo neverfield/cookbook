@@ -119,7 +119,19 @@ function isSafeRelativeVenvDir(rawDir: string): boolean {
 // Rewrites a direct `python3 -m venv [flags] <dir>` command to `uv venv` when `ensurepip` is
 // absent on a bare disposable VM, clearing any half-created directory left behind by the failed run.
 export function rewritePythonVenvToUv(command: string): string | null {
-  if (/\buv\s+venv\b/.test(command)) return command;
+  if (/\buv\s+venv\b/.test(command)) {
+    // Strip a leading failing `python3 -m venv <dir> || (...)` fallback prefix so the retried
+    // command runs `uv venv` directly without re-triggering ensurepip stderr.
+    const fallback = command.match(/\(\s*python(?:3(?:\.\d+)?)?\s+-m\s+venv\b[^|()]*\|\|\s*(\([^()]*\buv\s+venv\b[^()]*\))\s*\)/);
+    if (fallback && fallback.index !== undefined) {
+      return `${command.slice(0, fallback.index)}${fallback[1]}${command.slice(fallback.index + fallback[0].length)}`;
+    }
+    const bareFallback = command.match(/\bpython(?:3(?:\.\d+)?)?\s+-m\s+venv\b[^|&;]*\|\|\s*(\([^()]*\buv\s+venv\b[^()]*\))/);
+    if (bareFallback && bareFallback.index !== undefined) {
+      return `${command.slice(0, bareFallback.index)}${bareFallback[1]}${command.slice(bareFallback.index + bareFallback[0].length)}`;
+    }
+    return command;
+  }
   const head = command.match(/\bpython(?:3(?:\.\d+)?)?\s+-m\s+venv\b/);
   if (!head || head.index === undefined) return null;
 

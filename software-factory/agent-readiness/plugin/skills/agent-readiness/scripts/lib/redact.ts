@@ -142,8 +142,19 @@ const ROUTE_PATH = /^\/(?:[a-z][a-z_-]*|v\d+|:[a-z][a-z0-9_]*)(?:\/(?:[a-z][a-z_
 // a field's value type rather than holding a literal credential.
 const SCHEMA_TYPE_DESCRIPTOR = /^(?:(?:non[-_]?empty|nullable|optional|trimmed|lowercase|uppercase|hex|base64|uuid|ascii|utf8|secret)[-_])?(?:string|boolean|integer|number|object|array)$/i;
 
+// UI theme / CSS transition token identifiers assigned to `token` (e.g. `token: "userMessageText"`,
+// `token = "movement-drawer"`) and non-ASCII localized UI labels (e.g. `apiKey: "API-Schlüssel"`).
+function isUiTokenOrLabel(name: string, value: string): boolean {
+  if (/[^\x00-\x7F]/.test(value) && !/\d/.test(value) && value.length <= 40) return true;
+  if (name.toLowerCase() === "token" && value.length <= 32) {
+    if (/^[a-z]{2,}(?:[A-Z][a-z]{1,})+$/.test(value)) return true;
+    if (/^[a-z]{2,}(?:-[a-z]{2,})+$/.test(value)) return true;
+  }
+  return false;
+}
+
 export function placeholderValue(name: string, value: string): boolean {
-  return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || SCHEMA_TYPE_DESCRIPTOR.test(value) || ROUTE_PATH.test(value) || namesItself(name, value);
+  return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || SCHEMA_TYPE_DESCRIPTOR.test(value) || ROUTE_PATH.test(value) || namesItself(name, value) || isUiTokenOrLabel(name, value);
 }
 
 export function isSecretEnvAssignmentName(name: string): boolean {

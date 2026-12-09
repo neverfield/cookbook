@@ -209,12 +209,12 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   }
   for (const c of standalone) {
     const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts, ci());
-    cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason} in ${c.path}${hookNote}`, timeoutSec: timeout, ...(fallbackFor ? { fallbackFor } : {}) });
+    if (install.command.trim()) cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason} in ${c.path}${hookNote}`, timeoutSec: timeout, ...(fallbackFor ? { fallbackFor } : {}) });
   }
   for (const c of own) {
     const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts, ci());
     const where = c.path === "." ? "" : ` in ${c.path}`;
-    cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason}${where}`, timeoutSec: commandTimeout(rubric, c), ...(fallbackFor ? { fallbackFor } : {}) });
+    if (install.command.trim()) cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason}${where}`, timeoutSec: commandTimeout(rubric, c), ...(fallbackFor ? { fallbackFor } : {}) });
   }
   if (profile.environmentJson?.start) {
     cmds.push({ id: "cmd-repo-start", kind: "start", component: "*", cwd: ".", command: profile.environmentJson.start, source: ".cursor/environment.json start", reason: "the repo's declared services", timeoutSec: 180 });
@@ -373,9 +373,18 @@ function escapes(path: string): boolean {
   return isAbsolute(path) || normalize(path).split(/[\\/]/).includes("..");
 }
 
-// Explicit targets and pattern rules such as `test-%`, but not `VAR := value`.
+// Explicit targets and pattern rules such as `test-%`, including multi-target headers and `##`
+// documented targets (`server: ## Build server`), but not `VAR := value`.
 export function makeTargets(text: string | null): string[] {
-  return text ? [...text.matchAll(/^([\w.%/-]+)\s*:(?!=)/gm)].map((m) => m[1]) : [];
+  if (!text) return [];
+  const out: string[] = [];
+  for (const rawLine of text.split("\n")) {
+    const clean = rawLine.replace(/#.*$/, "");
+    const m = clean.match(/^([\w.%/-]+(?:\s+[\w.%/-]+)*)\s*:{1,2}(?!=)/);
+    if (!m) continue;
+    for (const t of m[1].split(/\s+/)) if (t) out.push(t);
+  }
+  return out;
 }
 
 const TEST_RUN = /\b(npm|pnpm|yarn|bun)\s+(run\s+)?test[\w:.-]*|\b(pytest|vitest|jest|mocha|tox|nox|phpunit|pest|rspec|rake)\b|\b(go|cargo|dotnet|mix)\s+test\b|\bnode\s+--test\b|\bpython3?\s+-m\s+(pytest|unittest|[\w.]+\.tests?)\b|\b(?:bin\/rails|php\s+artisan)\s+test\b|\b(?:mvnw?|gradlew?)\b[^\n]*\b(test|verify|check)\b/;
@@ -635,9 +644,9 @@ function checkSource(read: CommitReader, profile: Profile, input: { component: s
     // package.json script entry line (e.g. `"typecheck": "tsc --noEmit"` for `--cmd "npm run typecheck" --source package.json:8`).
     const pkgScriptKey = /(?:^|\/)package\.json$/i.test(cited[1]) ? line.match(/^\s*"([\w:.-]+)"\s*:\s*"/)?.[1] : null;
     const pkgScriptMatch = Boolean(!hasCmdEnv && pkgScriptKey && script !== null && BARE_SCRIPT.test(command) && pkgScriptKey === script);
-    // Makefile target definition line (e.g. `test:` or `unit-test: deps` for `--cmd "make test"`).
+    // Makefile target definition line (e.g. `test:`, `unit-test: deps`, or `server: ## Build binary`).
     const makeCited = !hasCmdEnv && /(?:^|\/)(?:GNUmakefile|makefile|Makefile)$/.test(cited[1]) ? command.match(/^make\s+([\w./-]+)$/) : null;
-    const makeTargetMatch = Boolean(makeCited && makeRuleFor(makeTargets(line), makeCited[1]));
+    const makeTargetMatch = Boolean(makeCited && makeRuleFor(makeTargets(lines.slice(idx, idx + 2).join("\n")), makeCited[1]));
     // pyproject.toml tool config (`[tool.pytest...]`, `[tool.mypy]`, or TOML string-array command like `["pytest", "-v", "--tb=short"]` / `["mypy"]`).
     let tomlRunnerMatch = false;
     if (!hasCmdEnv && /(?:^|\/)pyproject\.toml$/i.test(cited[1]) && !CHAINED.test(command)) {

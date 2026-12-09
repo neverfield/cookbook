@@ -201,9 +201,10 @@ const MOBILE_SEGMENT = /^(android|ios)$/;
 
 // An android/ or ios/ folder is a cross-platform app's shell only when the folder holding it is a
 // React Native, Capacitor or Flutter project; next to anything else it is a native app of its own.
-function packagingSegment(tree: string, dir: string): string | undefined {
+// In Go repos, `pkg/` is the standard library code layout, never packaging.
+function packagingSegment(tree: string, dir: string, stack?: string): string | undefined {
   const parts = dir.split("/");
-  const i = parts.findIndex((s) => PACKAGING_SEGMENT.test(s));
+  const i = parts.findIndex((s) => PACKAGING_SEGMENT.test(s) && !(s === "pkg" && (stack === "go" || exists(join(tree, dir, "go.mod")))));
   if (i < 0) return undefined;
   if (!MOBILE_SEGMENT.test(parts[i])) return parts[i];
   const parent = parts.slice(0, i).join("/") || ".";
@@ -247,7 +248,7 @@ function satelliteHint(tree: string, m: FoundManifest, ctx: HintContext = {}): H
   if (docs) return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: false };
   const last = parts[parts.length - 1];
   if (last && SATELLITE_SUFFIX.test(last)) return { reason: `${last} looks like a sample, demo or benchmark rather than the product`, folder: m.dir, overridable: false };
-  const packaging = m.kind === "other" ? packagingSegment(tree, m.dir) : undefined;
+  const packaging = m.kind === "other" ? packagingSegment(tree, m.dir, m.stack) : undefined;
   if (packaging) return { reason: `it sits under ${packaging}/, which usually holds ${PACKAGING_HOLDS} rather than the product`, folder: upTo(packaging), overridable: false };
   const name = m.kind === "js" ? readPackageJson(join(tree, m.dir))?.name : undefined;
   if (name && CONFIG_PACKAGE.test(name)) return { reason: `${name} is a shared config package, not a product`, folder: m.dir, overridable: false };
@@ -279,11 +280,19 @@ function workspaceOnly(tree: string, manifestPath: string, language: LanguageDef
   return Boolean(language.detect.workspaceOnly?.(manifestPath, readText(join(tree, manifestPath))));
 }
 
-// Several solution or project files in one folder: the one named after the folder or repo, else the
-// shortest name, so ShareX isn't named after ShareX.ImageEditor.sln.
+// Several solution or project files in one folder: the one named after the folder or repo, else
+// a modern .slnx over .sln when both sit side-by-side, else the shortest name, so ShareX isn't
+// named after ShareX.ImageEditor.sln and microsoft/terminal prefers OpenConsole.slnx over Scratch.sln.
 function pickManifest(names: string[], preferred: string): string {
   const stem = (n: string) => n.replace(/\.\w+$/, "").toLowerCase();
-  const sorted = [...names].sort((a, b) => (a === "main.tf" ? -1 : b === "main.tf" ? 1 : a.length - b.length || a.localeCompare(b)));
+  const sorted = [...names].sort((a, b) => {
+    if (a === "main.tf") return -1;
+    if (b === "main.tf") return 1;
+    const aSlnx = a.endsWith(".slnx");
+    const bSlnx = b.endsWith(".slnx");
+    if (aSlnx !== bSlnx && names.some((n) => n.endsWith(".sln"))) return aSlnx ? -1 : 1;
+    return a.length - b.length || a.localeCompare(b);
+  });
   return sorted.find((n) => stem(n) === preferred.toLowerCase()) ?? sorted[0];
 }
 

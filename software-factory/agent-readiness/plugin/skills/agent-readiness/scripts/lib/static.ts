@@ -32,7 +32,7 @@ const INSTALL = /^(npm (ci|install|i)\b|pnpm (install|i)\b|yarn( install)?\s*$|y
 // a command segment (optionally preceded by env vars or a runner wrapper) so path arguments like
 // `pytest tests/serve` or `cd docs/dev && make html` are never falsely skipped.
 const LONG_RUNNING =
-  /(?:^|[\s:])(?:run\s+)?(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|(?:^|(?:&&|\|\||;)\s*)(?:(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:bundle\s+exec|(?:npm|pnpm|yarn|bun)\s+exec|(?:poetry|pipenv|uv)\s+run|(?:ba|z)?sh|exec|npx|pnpx|bunx|ruby|node|python3?)\s+)*)?(?:\.{1,2}\/|\/)?(?:[\w.-]+\/)+(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|--watch\b|compose up\b|docker run\b/;
+  /(?:^|[\s:])(?:run\s+)?(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|(?:^|(?:&&|\|\||;)\s*)(?:(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:bundle\s+exec|(?:npm|pnpm|yarn|bun)\s+exec|(?:poetry|pipenv|uv)\s+run|(?:ba|z)?sh|exec|npx|pnpx|bunx|ruby|node|python3?)\s+)*)?(?:\.{1,2}\/|\/)?(?:[\w.-]+\/)+(?:(?:start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|dev(?:[:_-][\w:.-]*)?(?=\s*(?:$|&&|\|\||;|-(?!-?help\b|-?version\b)|(?:dev|start|serve|watch|server|up)\b)))|--watch\b|compose up\b|docker run\b/;
 const NETWORK_PIPED = /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
 const DESTRUCTIVE = /\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+system\s+prune\b|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
 const DESTRUCTIVE_TARGET_NAME = /^(?:cleanup|clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;
@@ -418,13 +418,26 @@ interface Extracted {
 }
 
 const EXAMPLE_CUE = /\b(like|such as|e\.g\.|eg\.|for example|for instance|i\.e\.|say|as in)[\s,:]*[("'`]*$/i;
-const NEGATED_CUE = /\b(never|don't|do not|doesn't|does not|must not|mustn't|should not|shouldn't|avoid|instead of|rather than|not with|not by|nor)\b/i;
+const NEGATED_CUE = /\b(never|don't|do not|doesn't|does not|must not|mustn't|should not|shouldn't|avoid|instead of|rather than|not with|not by|nor)\b|\(\s*not\s*$/i;
 const DELETED_CUE = /\b(is|are|was|were|has been|have been|got)\s+(now\s+)?(gone|deleted|removed|retired|dropped)\b|\((deleted|removed|gone|retired)\)|\bno longer (exists?|used|there)\b|\bused to (be|live)\b/i;
 // A folder named right after a span, for that span only: "`go generate ./...` in the `tsc` module",
 // or "`pnpm run test:prepare` in `dev-packages/e2e-tests`" at the end of a clause.
 const TRAILING_DIR = /^\s+(?:from\s+)?(?:in|inside|within)\s+(?:the\s+)?`([^`]+)`(?:\s+(?:module|package|crate|workspace|directory|folder|subdirectory|subfolder)\b|\s*(?=[.,;:)]|$))|^\s+\(from\s+`([^`]+)`\)/i;
-// A span that names an approach rather than giving a step: "the `data.sql` + `make explain` approach".
-const NAMES_APPROACH = /^\s+(?:approach|method|technique|workflow)\b/i;
+// A span that names an approach or tool rather than giving a step: "the `data.sql` + `make explain` approach",
+// "the `go test` command".
+const NAMES_APPROACH = /^\s+(?:approach|method|technique|workflow|command|tool|runner|subcommand|binary|cli|utility|invocation)\b/i;
+// An inline prose mention of a generic 2-word runner (`the `go test` command`, `using `go test``) or a
+// regex alternation (`go (build|test)`), not a concrete runnable step.
+const REGEX_ALTERNATION = /\([^()]*\|[^()]*\)/;
+const BARE_GENERIC_RUNNER = /^(?:go|cargo|dotnet|npm|pnpm|yarn|uv|pytest|python3?)\s+(?:test|build|run|vet|lint|check)$/;
+const PROSE_BEFORE_RUNNER = /\b(?:the|a|an|like|or)\s*$/i;
+
+function inExampleParenthetical(raw: string, index: number): boolean {
+  const before = raw.slice(0, index);
+  const open = before.lastIndexOf("(");
+  if (open < 0 || before.indexOf(")", open) >= 0) return false;
+  return /\b(?:e\.g\.|eg\.|i\.e\.|(?:for example|for instance|such as|like)\b)/i.test(before.slice(open));
+}
 // A sentence about a storage bucket or an upstream package: a path in it is the bucket's or the
 // package's, as in "The S3 sync step excludes the entire `api/providers/` subtree" or "Include barrel
 // exports (`enums/index.ts`, etc.) if the upstream has them".
@@ -691,7 +704,9 @@ export function extractFromMarkdown(text: string, opts: { exists?: (p: string) =
       const mapped = MAPS_FROM.test(after) || MAPS_TO.test(raw.slice(0, m.index)) || (!raw.slice(0, m.index).trim() && MAPS_TO.test(lines[i - 1] ?? ""));
       // In a table row, `a | | b` is `a || b` broken by the cell separator.
       const split = /^\s*\|/.test(raw) && /\|\s+\|/.test(span);
-      const cue: Cue | undefined = inLinkText(raw, m.index!, m.index! + m[0].length) ? "link_text" : column && TOOL_COLUMN.test(column) ? "table_name" : split ? "table_split" : EXAMPLE_CUE.test(before) || NAMES_APPROACH.test(after) ? "example" : NEGATED_CUE.test(before) ? "negated" : DELETED_CUE.test(sentenceAt(raw, m.index!)) ? "deleted" : undefined;
+      const proseRunner = BARE_GENERIC_RUNNER.test(span) && PROSE_BEFORE_RUNNER.test(before);
+      const isExampleSpan = EXAMPLE_CUE.test(before) || NAMES_APPROACH.test(after) || inExampleParenthetical(raw, m.index!) || REGEX_ALTERNATION.test(span) || proseRunner;
+      const cue: Cue | undefined = inLinkText(raw, m.index!, m.index! + m[0].length) ? "link_text" : column && TOOL_COLUMN.test(column) ? "table_name" : split ? "table_split" : isExampleSpan ? "example" : NEGATED_CUE.test(before) ? "negated" : DELETED_CUE.test(sentenceAt(raw, m.index!)) ? "deleted" : undefined;
       const trailingMatch = after.match(TRAILING_DIR);
       const trailing = (trailingMatch?.[1] ?? trailingMatch?.[2])?.replace(/\/$/, "");
       const at = placeAt(m.index!);
@@ -702,7 +717,10 @@ export function extractFromMarkdown(text: string, opts: { exists?: (p: string) =
       if (COMMAND_START.test(span) && span.includes(" ")) out.push({ kind: "command", text: span, ...base, ...missingDir });
       else if (PATH_LIKE.test(span) && !span.startsWith("http") && !span.includes("<")) out.push({ kind: "path", text: span, ...base, ...(mapped && !cue ? { cue: "example" as const } : {}), ...(offRepo ? { otherRepo: offRepo } : {}) });
     }
-    for (const m of raw.matchAll(/\[[^\]]*\]\(([^)\s#?]+)(?:[?#]([^)\s]*))?(?:\s+"[^"]*")?\)/g)) {
+    // Strip inline backtick code spans before extracting markdown links so documentation examples
+    // like `` `[Title](./path/to/file.md)` `` are never checked as live links.
+    const rawWithoutCodeSpans = raw.replace(/`[^`]*`/g, (s) => " ".repeat(s.length));
+    for (const m of rawWithoutCodeSpans.matchAll(/\[[^\]]*\]\(([^)\s#?]+)(?:[?#]([^)\s]*))?(?:\s+"[^"]*")?\)/g)) {
       const target = m[1];
       // A scheme, an anchor or a protocol-relative //host link points off the repo.
       if (/^([a-z][\w+.-]*:|#|\/\/)/i.test(target) || target.includes("<")) continue;

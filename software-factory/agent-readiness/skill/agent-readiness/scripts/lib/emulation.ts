@@ -872,7 +872,12 @@ export function evaluateSandboxSkips(opts: {
   if (counts.skipped === 0) {
     return { ok: true, counts, matchedTags: [], reason: `${counts.passed} passed, 0 skipped` };
   }
-  if (opts.hasDependencies === false && opts.policy.sandboxSkipTags.length === 0 && counts.skipped <= Math.max(opts.policy.maxSkippedOffline, 5) && counts.passed > counts.skipped) {
+  if (
+    opts.hasDependencies === false &&
+    opts.policy.sandboxSkipTags.length === 0 &&
+    counts.passed > counts.skipped &&
+    (counts.skipped <= Math.max(opts.policy.maxSkippedOffline, 5) || counts.skipped / (counts.passed + counts.skipped) <= 0.05)
+  ) {
     return {
       ok: true,
       counts,

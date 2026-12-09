@@ -111,10 +111,36 @@ export function lockedEngineGap(root: string, dir: string, version: string): { p
     const npm = join(at, "package-lock.json");
     if (exists(npm)) {
       try {
-        const lock = readJson<{ packages?: Record<string, { version?: string; engines?: unknown }> }>(npm);
+        const lock = readJson<{ packages?: Record<string, { version?: string; engines?: unknown; link?: boolean; resolved?: string }> }>(npm);
+        const relDir = dir === "." ? "" : dir.replace(/\/+$/, "");
+        const atRel = parts.slice(0, i).join("/");
+        const compInLock = atRel ? (relDir === atRel ? "" : relDir.slice(atRel.length + 1)) : relDir;
+        const rootPkg = readPackageJson(at);
+        const wsPatterns = Array.isArray(rootPkg?.workspaces)
+          ? (rootPkg.workspaces as string[])
+          : Array.isArray((rootPkg?.workspaces as { packages?: unknown } | undefined)?.packages)
+            ? ((rootPkg!.workspaces as { packages: string[] }).packages)
+            : [];
+        const wsRegexes = wsPatterns
+          .filter((p): p is string => typeof p === "string" && !p.startsWith("!"))
+          .map((p) => new RegExp(`^${p.replace(/\/+$/, "").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, ".*").replace(/\*/g, "[^/]+")}$`));
+        const isWorkspacePath = (p: string): boolean => wsRegexes.some((re) => re.test(p));
+        const workspaceDirs = new Set<string>();
+        for (const k of Object.keys(lock.packages ?? {})) {
+          if (k && !k.startsWith("node_modules/") && isWorkspacePath(k)) workspaceDirs.add(k);
+        }
         for (const [path, p] of Object.entries(lock.packages ?? {})) {
+          if (!path || p.link) continue;
+          // Scope workspace package entries to the component being checked so one sibling
+          // workspace's `engines.node` (e.g. `apps/p4`) never leaks onto root or sibling packages,
+          // while still honoring local file: dependencies (e.g. `vendor/fetch-compat`) of root.
+          if (!path.startsWith("node_modules/")) {
+            const ownerWs = [...workspaceDirs].find((ws) => path === ws || path.startsWith(`${ws}/node_modules/`));
+            if (ownerWs && ownerWs !== compInLock) continue;
+            if (compInLock && !ownerWs && path !== compInLock && !path.startsWith(`${compInLock}/node_modules/`)) continue;
+          }
           const range = typeof p.engines === "object" && p.engines !== null && !Array.isArray(p.engines) ? (p.engines as Record<string, unknown>).node : undefined;
-          if (path && typeof range === "string" && olderThanRange(version, range)) return { pkg: `${path.replace(/^.*node_modules\//, "")} ${p.version ?? ""}`.trim(), range };
+          if (typeof range === "string" && olderThanRange(version, range)) return { pkg: `${path.replace(/^.*node_modules\//, "")} ${p.version ?? ""}`.trim(), range };
         }
       } catch {
         return null;

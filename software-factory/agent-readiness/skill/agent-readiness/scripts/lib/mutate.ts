@@ -46,9 +46,9 @@ function hooksFor(lang: Language) {
   return languageOf(lang)?.mutation ?? null;
 }
 
-export function testFiles(tree: string, comp: Component): string[] {
+export function testFiles(tree: string, comp: Component, excludeDirs?: readonly string[]): string[] {
   const hooks = hooksFor(comp.language);
-  return hooks ? inComponent(listFiles(tree), comp.path).filter((f) => hooks.isTest(f)) : [];
+  return hooks ? inComponent(listFiles(tree), comp.path, excludeDirs).filter((f) => hooks.isTest(f)) : [];
 }
 
 function sourceExtFor(lang: Language): RegExp | null {
@@ -82,11 +82,11 @@ function sourceExtFor(lang: Language): RegExp | null {
 }
 
 // Every plantable, non-test source file in the component, regardless of whether tests import it.
-export function sourceFiles(tree: string, comp: Component, target?: TargetPlatform): string[] {
+export function sourceFiles(tree: string, comp: Component, target?: TargetPlatform, excludeDirs?: readonly string[]): string[] {
   const hooks = hooksFor(comp.language);
   const ext = sourceExtFor(comp.language);
   if (!hooks || !ext) return [];
-  return inComponent(listFiles(tree), comp.path)
+  return inComponent(listFiles(tree), comp.path, excludeDirs)
     .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f) && (comp.language !== "go" || isCurrentPlatformGoFile(tree, f, target?.platform, target?.arch)))
     .sort();
 }
@@ -95,17 +95,19 @@ const nonProduct = (comp: Component, f: string) => isNonProductPath(comp.path ==
 
 // The source files the component's tests cover, by its language file: for JavaScript and Python,
 // the files they import, directly, through path aliases, or through barrel files that re-export them.
-export function targetFiles(tree: string, comp: Component, target?: TargetPlatform): string[] {
+export function targetFiles(tree: string, comp: Component, target?: TargetPlatform, excludeDirs?: readonly string[]): string[] {
   const hooks = hooksFor(comp.language);
   if (!hooks) return [];
-  return [...new Set(hooks.covered(tree, comp, testFiles(tree, comp), inComponent(listFiles(tree), comp.path), target))].filter((f) => hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f)).sort();
+  const scoped = inComponent(listFiles(tree), comp.path, excludeDirs);
+  const covered = hooks.covered(tree, comp, testFiles(tree, comp, excludeDirs), scoped, target);
+  return [...new Set(inComponent(covered, comp.path, excludeDirs))].filter((f) => hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f)).sort();
 }
 
 // For each file, the test files that reach it, so a fault's run can be narrowed to them; null for
 // a file the run can't be narrowed for. The whole index is null for a language that doesn't say.
-export function testsReaching(tree: string, comp: Component): ((file: string) => string[] | null) | null {
+export function testsReaching(tree: string, comp: Component, excludeDirs?: readonly string[]): ((file: string) => string[] | null) | null {
   const hooks = hooksFor(comp.language);
-  return hooks?.reaching ? hooks.reaching(tree, comp, testFiles(tree, comp)) : null;
+  return hooks?.reaching ? hooks.reaching(tree, comp, testFiles(tree, comp, excludeDirs)) : null;
 }
 
 // pytest and `node --test` options that take the next word as their value.
@@ -323,6 +325,8 @@ export interface PickOptions {
   // Target execution platform/arch (e.g. "linux" inside Docker containers even on macOS hosts).
   platform?: string;
   arch?: string;
+  // Discovered child component directories to exclude when planting faults in an enclosing component.
+  excludeDirs?: readonly string[];
 }
 
 function dedupeByLine(sites: Site[], count: number): Site[] {
@@ -369,7 +373,7 @@ function interleaveSlices(fixed: Site[], fresh: Site[]): Site[] {
 // 25% of new faults come from a distinct fresh-salt ranking interleaved across batches.
 export function chooseSites(repo: string, tree: string, comp: Component, seed: string, count: number, commit = "HEAD", opts: PickOptions = {}): Site[] {
   const target: TargetPlatform | undefined = opts.platform || opts.arch ? { platform: opts.platform, arch: opts.arch } : undefined;
-  const files = targetFiles(tree, comp, target);
+  const files = targetFiles(tree, comp, target, opts.excludeDirs);
   const sites = allSites(tree, files, comp.language);
   if (sites.length === 0 || count <= 0) return [];
   const recency = lastChanged(repo, files, { commit });
@@ -380,7 +384,7 @@ export function chooseSites(repo: string, tree: string, comp: Component, seed: s
     const rank = (s: Site) => sha256(`${seed}:${comp.id}:${faultId(s)}`);
     shuffled = sites.map((s) => ({ s, k: rank(s) })).sort((a, b) => a.k.localeCompare(b.k) || a.s.line - b.s.line).map((x) => x.s);
   } else {
-    const code = codeDigest(tree, [...files, ...testFiles(tree, comp)]);
+    const code = codeDigest(tree, [...files, ...testFiles(tree, comp, opts.excludeDirs)]);
     const rand = seededRandom(seed ? `${code}:${seed}` : code, comp.id);
     shuffled = sites.map((s) => ({ s, k: rand() })).sort((a, b) => a.k - b.k).map((x) => x.s);
   }
