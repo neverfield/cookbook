@@ -966,8 +966,9 @@ const NODE_SERVICE_DEPS = new Set([
   "agenda",
   "@temporalio/worker",
   "socket.io",
-  "ws",
 ]);
+
+const WS_SERVER_USAGE = /\bWebSocketServer\b|\bws\.Server\b|\bWebSocket\.Server\b|\bnew\s+Server\s*\(/;
 
 const NODE_APP_DEPS = new Set([
   "next",
@@ -1494,8 +1495,18 @@ export function classifyComponentArchetype(
     });
     const memberHasBin = memberPkgs.some((m) => Boolean(m.bin && (typeof m.bin === "string" || Object.keys(m.bin as Record<string, string>).length > 0)));
 
-    const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d));
+    const hasBin = Boolean(pkg.bin && (typeof pkg.bin === "string" || Object.keys(pkg.bin as Record<string, string>).length > 0)) || memberHasBin;
     const hasExportsOrTypes = Boolean(pkg.exports || pkg.types || pkg.typings || peerDeps.length > 0);
+    // `ws` is used by both WebSocket clients (SDKs, CLIs) and WebSocket servers. Count it as a
+    // runtime server dependency only when server usage or a non-library/non-CLI `start` script exists.
+    const hasWsServer =
+      runtimeDeps.includes("ws") &&
+      ((!hasBin && !hasExportsOrTypes && Boolean(scripts.start || memberHasStart)) ||
+        ownedFiles
+          .filter((f) => /\.[cm]?[jt]sx?$/i.test(f) && !isTestFile(f) && !isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1)))
+          .slice(0, 80)
+          .some((f) => WS_SERVER_USAGE.test(readText(join(tree, f)))));
+    const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d)) ?? (hasWsServer ? "ws" : undefined);
     // A published npm framework/SDK library with `exports` + `peerDependencies` and no `start`
     // script or deployment artifacts (e.g. a CMS/GraphQL toolkit depending on `@apollo/server`)
     // is a library rather than a standalone runnable service.
@@ -1528,7 +1539,6 @@ export function classifyComponentArchetype(
     }
     if (artifacts.appConfigs.length > 0) appSignals.push(`app config (${artifacts.appConfigs[0]})`);
 
-    const hasBin = Boolean(pkg.bin && (typeof pkg.bin === "string" || Object.keys(pkg.bin as Record<string, string>).length > 0)) || memberHasBin;
     if (hasBin) cliSignals.push("package.json bin entry");
     const cliDep = runtimeDeps.find((d) => NODE_CLI_DEPS.has(d));
     // Do not let a helper CLI dep like `yargs` turn a React/Webpack web app or server without a

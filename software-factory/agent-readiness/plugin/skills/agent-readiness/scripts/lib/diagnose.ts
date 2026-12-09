@@ -365,9 +365,12 @@ function toolchainGap(text: string): string | null {
   const pnpmNode = text.match(/This version of pnpm requires at least Node\.js v?([\d.]+)/);
   if (pnpmNode) return `Node ${pnpmNode[1]} or later is not installed`;
   // `npm warn EBADENGINE Unsupported engine` is a non-fatal warning unless engine-strict turns it
-  // into `npm error code EBADENGINE` / `npm ERR! notsup`. Do not let a warning mask an unrelated
-  // fatal npm error such as `npm error code EUSAGE` (lockfile mismatch) or `code 128` (git auth).
-  const fatalNpmOther = /npm\s+(?:error|ERR!)\s+code\s+(?!EBADENGINE\b)[\w-]+/i.test(text) && !/npm\s+(?:error|ERR!)\s+(?:code\s+EBADENGINE\b|notsup\b)/i.test(text);
+  // into `npm error code EBADENGINE` / `npm ERR! notsup`. Do not let a warning mask an explicit
+  // unrelated npm error code such as `EUSAGE` (lockfile mismatch), `ERESOLVE`, `E401`, or `128`
+  // (git SSH auth), while still allowing generic `npm error code 1` to surface EBADENGINE.
+  const fatalNpmOther =
+    /npm\s+(?:error|ERR!)\s+code\s+(?:E(?!BADENGINE\b)[A-Z0-9_]+|128)\b/.test(text) &&
+    !/npm\s+(?:error|ERR!)\s+(?:code\s+EBADENGINE\b|notsup\b)/i.test(text);
   const engine =
     text.match(/The engine "node" is incompatible with this module\. Expected version "([^"]+)"/) ??
     (fatalNpmOther ? null : text.match(/Unsupported engine[\s\S]{0,200}?required: \{[^}]*node: '([^']+)'/)) ??
@@ -838,7 +841,7 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   // In npm 10+, every stderr line begins with `npm error ` / `npm warn `. When npm itself fails
   // (e.g. `npm ci` EUSAGE lockfile mismatch), `meaningful` is empty; extract substantive `npm error`
   // lines instead of falling back to the trailing deleted `/tmp/readiness-home-...debug-0.log` path.
-  const npmNoise = /^npm\s+(?:error|ERR!)\s+(?:A complete log of this run can be found in:|Please include the following file|Log files were not written|code\s+\d+\s*$|path\s+|command\s+|errno\s+|syscall\s+|Clean install a project|Usage:|Options:|Run "npm help)/i;
+  const npmNoise = /^npm\s+(?:error|ERR!)\s+(?:A complete log of this run can be found in:|Please include the following file|Log files were not written|code\s+\d+\s*$|path\s+|command\s+|errno\s+|syscall\s+|Clean install a project|Usage:|Options:|Run "npm help|\S*\/_logs\/[^\s]+debug-\d+\.log)/i;
   const npmMeaningful = meaningful.length === 0
     ? lines
         .filter((l) => /^npm\s+(?:error|ERR!)\s+\S/i.test(l) && !npmNoise.test(l))

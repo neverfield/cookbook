@@ -322,13 +322,50 @@ function noRuntimeCause(blocked: string): string {
   return blocked.replace(/^no container runtime on this machine: [^,]*(?:answered|didn't answer)/, "this machine has no container runtime").replace(/^no container runtime: this audit was run with container runtimes turned off \([^)]*\)/, "container runtimes were turned off for this audit");
 }
 
-const INTERNAL_BLOCKED_CODES = new Set(["install_blocked", "test_blocked", "nested_runtime_unavailable"]);
+const INTERNAL_BLOCKED_CODES = new Set([
+  "install_blocked",
+  "test_blocked",
+  "nested_runtime_unavailable",
+]);
+
+const HUMAN_BLOCKED_CODES: Record<string, string> = {
+  time_budget: "the audit time budget ran out",
+  timeout: "a check timed out",
+  network_not_cut: "the network couldn't be cut for offline checks",
+  sidecar_unavailable: "a service sidecar container couldn't start",
+  missing_ref: "a git ref wasn't available in the checkout",
+  missing_tool: "a required tool isn't installed on this machine",
+  missing_library: "a required system library isn't installed on this machine",
+  permission: "this machine didn't grant permission to run the check",
+  resource: "this machine hit a memory or disk limit",
+  network: "a required network host couldn't be reached",
+  registry: "a package registry couldn't be reached or authenticated",
+  credential: "required credentials weren't available",
+};
+
+const RAW_SNAKE_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+
+function humanizeBlockedCause(blocked: string): string | null {
+  if (blocked === "the install was blocked on this machine" || INTERNAL_BLOCKED_CODES.has(blocked)) return null;
+  if (blocked in HUMAN_BLOCKED_CODES) return HUMAN_BLOCKED_CODES[blocked];
+  if (RAW_SNAKE_CODE.test(blocked)) return null;
+  return startFailureCause(blocked) ?? noRuntimeCause(blocked).replace(/, though the repo's declared image .*$/, "");
+}
 
 // Only the steps a level depends on: a refused start command doesn't explain a missing Level 1. With
 // components given, only their own steps and the repo's.
-function blockedCauses(input: ModelInput, comps: string[] | null = null): string[] {
+export function blockedCauses(input: ModelInput, comps: string[] | null = null): string[] {
   const mine = (c?: string) => !comps || !c || c === "*" || comps.includes(c);
-  return [...new Set(input.audit.evidence.filter((e) => e.kind !== "start" && e.kind !== "doctor" && mine(e.component)).map(blockedBy).filter((b): b is string => b !== null && b !== "the install was blocked on this machine" && !INTERNAL_BLOCKED_CODES.has(b)).map((b) => startFailureCause(b) ?? noRuntimeCause(b).replace(/, though the repo's declared image .*$/, "")))];
+  return [
+    ...new Set(
+      input.audit.evidence
+        .filter((e) => e.kind !== "start" && e.kind !== "doctor" && mine(e.component))
+        .map(blockedBy)
+        .filter((b): b is string => b !== null)
+        .map(humanizeBlockedCause)
+        .filter((b): b is string => b !== null),
+    ),
+  ];
 }
 
 // Each is a clause that follows "it" in the headline.

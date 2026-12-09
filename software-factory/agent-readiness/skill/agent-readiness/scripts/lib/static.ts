@@ -15,23 +15,29 @@ import { scoreDriveApp } from "./signals.ts";
 import type { DriveAppScore } from "./signals.ts";
 import type { ContractCommand, InstructionItem, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
 import { MAX_FILES, existsExact, inTreePath, listFiles, ownSkillPath, readText, sha256 } from "./util.ts";
+import { canonicalRepoSlug } from "./workspace.ts";
 
 // The PHP, Ruby, JVM and .NET tools are commands only when a version doesn't follow (`ruby 3.3`,
 // `gradle 8.5` are prose), and `ruby` and `php` only with a flag or a file to run.
-const COMMAND_START = /^(npm|pnpm|yarn|npx|pnpx|bunx|uvx|corepack|make|python3?|pip3?|pytest|uv|poetry|node|bun|cargo|go|tsc|eslint|ruff|cd\s+\S+\s*&&|\.\/[\w./-]+|(?:composer|bundle|bundler|rake|rspec|rails|bin\/(?:rails|rake|rspec|console|setup)|vendor\/bin\/[\w.-]+|mvn|mvnw|gradle|gradlew|dotnet)(?!\s+v?\d)|ruby(?=\s+(?:-|\S+\.rb\b|\S*\/))|php(?=\s+(?:-|\S+\.php\b|artisan\b|bin\/)))(\s|$)/;
+const COMMAND_START = /^(npm|pnpm|yarn|npx|pnpx|bunx|uvx|corepack|make|python3?|pip3?|pytest|uv|poetry|node|bun|cargo|go|tsc|eslint|ruff|cd\s+\S+\s*&&|\.\/[\w./-]+|(?:composer|bundle|bundler|rake|rspec|rails|bin\/(?:rails|rake|rspec|console|setup|dev)|vendor\/bin\/[\w.-]+|mvn|mvnw|gradle|gradlew|dotnet)(?!\s+v?\d)|ruby(?=\s+(?:-|\S+\.rb\b|\S*\/))|php(?=\s+(?:-|\S+\.php\b|artisan\b|bin\/)))(\s|$)/;
 const LOCKFILE_NAMES = new Set(["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "uv.lock", "poetry.lock", "Pipfile.lock", "pdm.lock", "Gemfile.lock", "composer.lock", "Cargo.lock"]);
 const SHELL_LANGS = new Set(["", "sh", "bash", "shell", "console", "zsh", "terminal"]);
 const PATH_LIKE = /^(?:\.{1,2}\/)[\w./-]+$|^[\w.-]+(?:\/[\w.-]+)*\/$|^(?:[\w.-]+\/)*[\w.-]+\.(md|mdc|ts|tsx|js|mjs|cjs|json|py|ya?ml|sh|toml|txt|sql)$/;
 
 const INSTALL = /^(npm (ci|install|i)\b|pnpm (install|i)\b|yarn( install)?\s*$|yarn install\b|corepack \w+ install\b|bun (install|i)\b|pip3? install\b|python3? -m pip install\b|uv sync\b|poetry (install|sync)\b)/;
-// A server or watcher that never exits: `npm run dev`, `npm run start:sse`, `make serve`, `--watch`.
-// Anchor to start-of-string, whitespace, or `:` so `build:watch` matches while `make install-dev` does not.
-const LONG_RUNNING = /(?:^|\s|:)(run )?(dev|start|serve|watch)([:_-][\w:.-]*)?(\s|$)|--watch\b|compose up\b|docker run\b/;
+// A server or watcher that never exits: `npm run dev`, `npm run start:sse`, `bin/dev`, `make serve`, `--watch`.
+// Anchor to start-of-string, whitespace, `:`, or `/` so `build:watch` and `./bin/dev` match while `make install-dev` does not.
+const LONG_RUNNING = /(?:^|[\s:/])(run )?(dev|start|serve|watch)([:_-][\w:.-]*)?(\s|$)|--watch\b|compose up\b|docker run\b/;
 const NETWORK_PIPED = /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
 const DESTRUCTIVE = /\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+system\s+prune\b|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
 const DESTRUCTIVE_TARGET_NAME = /^(?:cleanup|clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;
 const RELEASE_TARGET_NAME = /^(?:release|publish)(?:[-:_](?!build\b|binary\b|bin\b|artifacts?\b).*)?$/i;
 const SCRIPT_MUTATING_RELEASE = /\bgit\s+(?:push|tag|commit)\b|\b(?:npm|pnpm|yarn)\s+publish\b|\bgh\s+release\s+create\b/i;
+const JS_EXEC_API = /\b(?:execSync|execFileSync|spawnSync|exec|execFile|spawn|execa|execaSync)\s*\(|\$\s*`/;
+const JS_EXEC_CALL = /\b(?:execSync|execFileSync|spawnSync|exec|execFile|spawn|execa|execaSync)\s*\(([\s\S]{0,400}?)\)|\$\s*`([\s\S]{0,400}?)`/g;
+const JS_SHELL_DANGEROUS =
+  /\bgit\s+(?:push|tag|commit)\b|\b(?:npm|pnpm|yarn)\s+publish\b|\bgh\s+release\s+create\b|\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\b(?:killall|pkill|umount|mkfs)\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+(?:push|system\s+prune)\b|\b(?:drop\s+(?:database|table)|truncate\s+table|prisma\s+migrate\s+reset)\b|\b(?:vercel\s+--prod|firebase\s+deploy|fly\s+deploy|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:upgrade|install)|seed-prod)\b/i;
+const JS_TEST_SCRIPT_PATH = /(?:^|\/)(?:test|tests|__tests__)\/|(?:\.|-)(?:test|spec)\.[cm]?[jt]sx?$/i;
 const DEPLOY = /\b(npm|pnpm|yarn) publish\b|\bdeploy\b|vercel --prod|firebase deploy|terraform (apply|destroy)|kubectl (apply|delete)|helm (upgrade|install)|gh release create|fly deploy|seed-prod/i;
 const ENV_READ = /(?:process\.env\.|process\.env\[['"]|os\.environ(?:\.get)?\(?\[?['"]|getenv\(['"]|ENV\.fetch\(['"]|ENV\[['"])([A-Z][A-Z0-9_]*)/g;
 
@@ -248,8 +254,13 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
       }
     } else if (/^(?:node|tsx|ts-node)$/.test(tool)) {
       let scriptPath: string | undefined;
+      let isTestRunner = false;
       for (let idx = 1; idx < words.length; idx++) {
         const w = words[idx];
+        if (w === "--test" || w.startsWith("--test-")) {
+          isTestRunner = true;
+          continue;
+        }
         if (w === "-e" || w === "--eval" || w === "-p" || w === "--print" || w === "-r" || w === "--require" || w === "--import" || w === "--loader") {
           idx++;
           continue;
@@ -258,19 +269,19 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
         scriptPath = w;
         break;
       }
-      if (scriptPath && !scriptPath.startsWith("$")) {
+      if (!isTestRunner && scriptPath && !scriptPath.startsWith("$") && !JS_TEST_SCRIPT_PATH.test(scriptPath)) {
         const stem = basename(scriptPath).replace(/\.(?:[cm]?[jt]sx?)$/i, "");
         if (isDirect && (DESTRUCTIVE_TARGET_NAME.test(stem) || RELEASE_TARGET_NAME.test(stem))) return true;
         if (tree) {
           const candidates = [normalize(join(dir, scriptPath)), normalize(scriptPath)];
           const hit = candidates.find((p) => !p.startsWith("..") && existsExact(tree, p));
-          if (hit) {
+          if (hit && !JS_TEST_SCRIPT_PATH.test(hit)) {
             const key = `node:${hit}`;
             if (!visited.has(key)) {
               visited.add(key);
               try {
                 const text = readText(join(tree, hit));
-                if (isRisky(text) || SCRIPT_MUTATING_RELEASE.test(text)) return true;
+                if (isRiskyJsScript(text)) return true;
               } catch {
                 // unreadable script falls through to normal static checks
               }
@@ -278,6 +289,89 @@ function isRiskyCommandInner(cmd: string, tree: string | undefined, dir: string,
           }
         }
       }
+    }
+  }
+  return false;
+}
+
+// Strips // and /* */ comments from JS/TS source while keeping single, double, and template
+// string literals intact so comment prose never trips script-exec safety checks.
+function stripJsComments(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "'" || ch === '"') {
+      out += ch;
+      i++;
+      while (i < src.length) {
+        const c = src[i];
+        out += c;
+        i++;
+        if (c === "\\" && i < src.length) {
+          out += src[i];
+          i++;
+        } else if (c === ch || c === "\n") {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === "`") {
+      out += ch;
+      i++;
+      while (i < src.length) {
+        const c = src[i];
+        out += c;
+        i++;
+        if (c === "\\" && i < src.length) {
+          out += src[i];
+          i++;
+        } else if (c === "`") {
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      out += " ";
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += " ";
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      if (i < src.length) i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+// Checks JS/TS script contents for executed mutating/release/destructive shell commands only,
+// ignoring comments, imports, identifiers, and harmless prose strings.
+function isRiskyJsScript(text: string): boolean {
+  const stripped = stripJsComments(text);
+  if (!JS_EXEC_API.test(stripped)) return false;
+  JS_EXEC_CALL.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = JS_EXEC_CALL.exec(stripped)) !== null) {
+    const rawArgs = m[1] ?? m[2] ?? "";
+    const normalized = rawArgs.replace(/['"`\[\],]+/g, " ").replace(/\s+/g, " ");
+    if (JS_SHELL_DANGEROUS.test(normalized)) return true;
+  }
+  // Catch helper wrappers (`const run = (c) => execSync(c); run("npm publish");`) when a string
+  // literal begins with an explicit mutating/release/destructive shell command.
+  const lit = /(['"`])((?:\\.|(?!\1)[^\\\n]){3,240})\1/g;
+  while ((m = lit.exec(stripped)) !== null) {
+    const inner = m[2].trim();
+    if (JS_SHELL_DANGEROUS.test(inner) && /^(?:git|npm|pnpm|yarn|gh|rm|kill|killall|pkill|umount|mkfs|dd|docker|drop|truncate|prisma|vercel|firebase|fly|terraform|kubectl|helm|seed-prod)\b/i.test(inner)) {
+      return true;
     }
   }
   return false;
@@ -1280,6 +1374,18 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
     const norm = normalize(relPath).replace(/^\.\//, "");
     return gitignoredPrefixes.some((p) => norm === p || norm.startsWith(`${p}/`));
   };
+  const repoSlug = canonicalRepoSlug(tree);
+  const dirBase = basename(tree);
+  const selfNames = new Set<string>(
+    [
+      repoSlug.toLowerCase() !== "tree" ? repoSlug : "",
+      dirBase.toLowerCase() !== "tree" ? dirBase : "",
+      profile.components.find((c) => c.path === ".")?.id ?? "",
+      ...[...names.own].map((n) => n.replace(/^@[^/]+\//, "")),
+    ]
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
   for (const file of profile.instructionFiles) {
     // Reached through a symlink to a file the scan also lists: check it once, at its tracked path.
     const real = inTreePath(tree, file);
@@ -1301,15 +1407,6 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
     // "[tests file structure](./contributing#tests-file-structure)", is a link to that section.
     const slugs = new Set(lines.flatMap((l) => (/^#{1,6}\s/.test(l) ? [headingSlug(l.replace(/^#{1,6}\s+/, ""))] : [])));
     const selfLink = (e: Extracted, rel: string) => e.via === "link" && e.anchor !== undefined && rel.replace(/^\.\//, "").toLowerCase() === basename(file).replace(/\.\w+$/, "").toLowerCase() && slugs.has(e.anchor.toLowerCase());
-    const selfNames = new Set<string>(
-      [
-        basename(tree),
-        profile.components.find((c) => c.path === ".")?.id ?? "",
-        ...[...names.own].map((n) => n.replace(/^@[^/]+\//, "")),
-      ]
-        .map((s) => s.trim().toLowerCase())
-        .filter(Boolean),
-    );
     for (const e of extractFromMarkdown(text, { exists: fromHere, selfNames })) {
       // A vendored skill's paths belong to its own workflow, such as the plans it writes, not this repo.
       if (e.kind === "path" && thirdParty) continue;

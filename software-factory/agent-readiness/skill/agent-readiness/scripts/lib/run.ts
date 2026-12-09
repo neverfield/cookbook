@@ -125,7 +125,7 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
     for (const [k, v] of Object.entries(process.env)) {
       if (v !== undefined && !k.startsWith("SA_") && !HOST_GIT_CONFIG_ENV.test(k) && (named.has(k) || !isInheritedSecretEnv(k))) all[k] = v;
     }
-    if (!all.TERM || all.TERM.toLowerCase() === "dumb") all.TERM = "xterm-256color";
+    if (all.TERM?.toLowerCase() === "dumb") all.TERM = "xterm-256color";
     const bin = join(home, "bin");
     ensureDir(bin);
     if (!opts.allowSudo) sudoShim(bin);
@@ -138,9 +138,9 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
     const v = process.env[key];
     if (v !== undefined) env[key] = v;
   }
-  // Cloud Agent VMs commonly export TERM=dumb; normalize unset/dumb TERM to xterm-256color so
-  // terminal-aware test suites (e.g. rich/ANSI tests) match CI/container terminal semantics.
-  if (!env.TERM || env.TERM.toLowerCase() === "dumb") env.TERM = "xterm-256color";
+  // Cloud Agent VMs commonly export TERM=dumb; normalize explicit dumb TERM to xterm-256color
+  // while leaving unset TERM unset (matching GitHub Actions and clean containers).
+  if (env.TERM?.toLowerCase() === "dumb") env.TERM = "xterm-256color";
   for (const key of opts.registryEnv ?? []) {
     const v = process.env[key];
     if (v !== undefined) env[key] = v;
