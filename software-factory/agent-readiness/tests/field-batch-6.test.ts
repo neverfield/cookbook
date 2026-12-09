@@ -235,8 +235,21 @@ describe("Wave 6: package manager, lockfile drift, test signals & attribution", 
     });
     assert.equal(buildAttr?.verdict, "repo");
 
-    // Opaque build failure with unpinned toolchain stays undetermined.
-    const opaqueOut = "Build script exited with code 1\n";
+    // Unpinned container with Bun frozen-lockfile message stays undetermined (version-sensitive in audit-picked image).
+    const bunContainerAttr = attribute({
+      kind: "install",
+      where: "container",
+      result: "fail",
+      timedOut: false,
+      summary: "install failed",
+      outputTail: bunOut,
+      diagnosis: diagnose(bunOut, false, "install", 1),
+      context: { pinned: false, toolchain: { ok: true, what: "bun 1.1.38" }, tier: "manifest", confidence: "declared" },
+    });
+    assert.equal(bunContainerAttr?.verdict, "undetermined");
+
+    // Opaque build failure (even mentioning a node_modules .js stack frame) with unpinned toolchain stays undetermined.
+    const opaqueOut = "Build script exited with code 1\n    at compile (/work/node_modules/bundler/index.js:12:4)\n";
     const opaqueAttr = attribute({
       kind: "build",
       where: "disposable_vm",
@@ -372,8 +385,9 @@ describe("Wave 6: instruction verification, static evidence & safety", () => {
     assert.equal(audit.instructions[0].rule, "replay-install");
     assert.equal(audit.instructions[1].result, "pass");
 
-    // checkOnly rewrites cargo fmt and rustfmt.
+    // checkOnly rewrites cargo fmt (including +toolchain), and rustfmt.
     assert.equal(checkOnly("cargo fmt", {}, null).command, "cargo fmt --check");
+    assert.equal(checkOnly("cargo +nightly fmt", {}, null).command, "cargo +nightly fmt --check");
     assert.equal(checkOnly("rustfmt src/lib.rs", {}, null).command, "rustfmt --check src/lib.rs");
 
     // safetyGuidanceOf must not recommend "waive" for a secret solely because the file is under docs/.
@@ -394,14 +408,40 @@ describe("Wave 6: service checks, API specs & Rust coverage", () => {
     assert.equal(detectMigrationCommand(dir, "backend", { "migrate:combine": "node scripts/combine.js", "migrations:generate": "node gen.js", "db:merge-migrations": "cat *.sql" }), null);
     assert.equal(detectMigrationCommand(dir, "backend", { "db:migrate": "prisma migrate deploy" }), "npm run db:migrate");
 
-    const files = ["backend/package.json", "supabase/migrations/001_init.sql", "docs/api/openapi.yml"];
-    assert.deepEqual(componentMigrationFiles(files, "backend"), ["supabase/migrations/001_init.sql"]);
+    const files = ["backend/package.json", "frontend/package.json", "supabase/migrations/001_init.sql", "docs/api/openapi.yml"];
+    assert.deepEqual(componentMigrationFiles(files, "backend", { allowRootFallback: true, otherComponentPaths: ["frontend"] }), ["supabase/migrations/001_init.sql"]);
+    assert.deepEqual(componentMigrationFiles(files, "frontend", { allowRootFallback: false, otherComponentPaths: ["backend"] }), []);
+    assert.deepEqual(componentMigrationFiles(files, "backend", { allowRootFallback: true, otherComponentPaths: ["."] }), [], "must not inherit root migrations when a root `.` component owns them");
     assert.deepEqual(structuralArtifacts(files, ".").apiSpecs, ["docs/api/openapi.yml"]);
     assert.deepEqual(discoverApiSpecs(files, ".").map((s) => s.path), ["docs/api/openapi.yml"]);
 
-    const cls: ArchetypeClassification = {
+    const backendCls: ArchetypeClassification = {
       component: "backend",
       path: "backend",
+      archetype: "service",
+      source: "structural",
+      exempt: null,
+      settleBy: null,
+      signals: ["express"],
+      backingStores: ["postgres"],
+      externalApis: [],
+      requiresServiceGates: true,
+    };
+    const frontendCls: ArchetypeClassification = {
+      component: "frontend",
+      path: "frontend",
+      archetype: "app",
+      source: "structural",
+      exempt: null,
+      settleBy: null,
+      signals: ["react-dom"],
+      backingStores: [],
+      externalApis: [],
+      requiresServiceGates: true,
+    };
+    const nonDbApiCls: ArchetypeClassification = {
+      component: "api",
+      path: "api",
       archetype: "service",
       source: "structural",
       exempt: null,
@@ -413,11 +453,56 @@ describe("Wave 6: service checks, API specs & Rust coverage", () => {
     };
     const policy = { archetype: "service" as const, inheritRoot: false, backingStores: [], commands: [], sandboxSkipTags: [], maxSkippedOffline: 0 };
 
-    const mig = await checkMigrationsAndContracts({ classification: cls, tree: dir, files, migrationCommand: null });
-    assert.equal(mig.outcome, "not_met", "finds root supabase/migrations even when component is in backend/");
+    // sam-lms shape: DB-backed backend inherits root supabase/migrations, stateless frontend does NOT.
+    const backendMig = await checkMigrationsAndContracts({
+      classification: backendCls,
+      tree: dir,
+      files,
+      migrationCommand: null,
+      otherComponentPaths: ["frontend"],
+    });
+    assert.equal(backendMig.outcome, "not_met", "DB-backed backend inherits root supabase/migrations");
+
+    const frontendMig = await checkMigrationsAndContracts({
+      classification: frontendCls,
+      tree: dir,
+      files,
+      migrationCommand: null,
+      otherComponentPaths: ["backend"],
+    });
+    assert.equal(frontendMig.outcome, "pass", "stateless frontend app must not inherit root supabase/migrations");
+
+    // Root + subfolder shape (e.g. root Rails app + web/ + api/): neither subfolder inherits root migrations.
+    const rootOwnedFiles = ["Gemfile", "db/migrations/001_create.rb", "web/package.json", "api/package.json"];
+    const rootOwnedWeb = await checkMigrationsAndContracts({
+      classification: { ...frontendCls, component: "web", path: "web" },
+      tree: dir,
+      files: rootOwnedFiles,
+      migrationCommand: null,
+      otherComponentPaths: [".", "api"],
+    });
+    assert.equal(rootOwnedWeb.outcome, "pass", "subfolder web does not inherit root migrations owned by `.`");
+    const rootOwnedApi = await checkMigrationsAndContracts({
+      classification: { ...backendCls, component: "api", path: "api" },
+      tree: dir,
+      files: rootOwnedFiles,
+      migrationCommand: null,
+      otherComponentPaths: [".", "web"],
+    });
+    assert.equal(rootOwnedApi.outcome, "pass", "even DB-backed subfolder api does not inherit root migrations owned by `.`");
+
+    // Multi-component repo with web + api without DB stores: neither falsely fails on root migrations.
+    const nonDbApiMig = await checkMigrationsAndContracts({
+      classification: nonDbApiCls,
+      tree: dir,
+      files: ["web/package.json", "api/package.json", "migrations/001.sql"],
+      migrationCommand: null,
+      otherComponentPaths: ["web"],
+    });
+    assert.equal(nonDbApiMig.outcome, "pass", "non-DB api in multi-app repo does not falsely fail on root migrations");
 
     const stubs = checkOfflineStubs({
-      classification: cls,
+      classification: nonDbApiCls,
       policy,
       tree: dir,
       files,
@@ -427,12 +512,13 @@ describe("Wave 6: service checks, API specs & Rust coverage", () => {
       hasTestCommand: false,
     });
     assert.equal(stubs.outcome, "pass", "service with externalApis: [] does not fail offline_stubs solely because hasTestCommand is false");
+    assert.equal(stubs.details?.staticNoDeps, true, "no-deps pass marks staticNoDeps so replay records static strength");
 
-    const ext = checkExternalApiFidelity({ classification: cls, policy, tree: dir, files });
+    const ext = checkExternalApiFidelity({ classification: nonDbApiCls, policy, tree: dir, files });
     assert.equal(ext.outcome, "exempt");
     assert.equal(ext.exempt, undefined, "service with no external APIs is not stamped library_component");
 
-    const brk = checkApiBreakingDiff({ classification: cls, repo: dir, tree: dir, files: ["backend/package.json"] });
+    const brk = checkApiBreakingDiff({ classification: nonDbApiCls, repo: dir, tree: dir, files: ["backend/package.json"] });
     assert.equal(brk.outcome, "exempt");
     assert.equal(brk.exempt, undefined, "service with no API specs is not stamped library_component");
   });
@@ -476,6 +562,10 @@ describe("Wave 6: service checks, API specs & Rust coverage", () => {
     assert.ok(covered.includes("src/a.rs"));
     assert.ok(covered.includes("src/b.rs"), "src/b.rs must be eligible for fault planting when tests/integration.rs exists alongside inline #[cfg(test)]");
 
+    // src/tests/*.rs is a unit-test module, NOT a crate-root tests/*.rs integration test.
+    const unitOnly = rustCovered(dir, ".", ["src/tests/unit.rs"], ["Cargo.toml", "src/lib.rs", "src/a.rs", "src/b.rs", "src/tests/unit.rs"]);
+    assert.deepEqual(unitOnly, ["src/a.rs"], "src/tests/*.rs does not promote unrelated src/b.rs when inline #[cfg(test)] exists");
+
     assert.equal(clippyDeclared(dir, "."), "AGENTS.md");
 
     // Even without clippyDeclared, an explicit cargo clippy command in audit.contract triggers clippy setup.
@@ -497,7 +587,7 @@ describe("Wave 6: universal signals & report polish", () => {
     const dir = repo({
       "package.json": JSON.stringify({ name: "app", scripts: { "test:unit": "vitest run", test: "echo placeholder" } }),
       "package-lock.json": "{}",
-      "src/main.rs": 'fn main() { let _ = std::env::var("RUST_API_KEY"); let _ = option_env!("BUILD_TAG"); let _ = std::env::var("GITHUB_STEP_SUMMARY"); }\n',
+      "src/main.rs": 'fn main() { let _ = std::env::var("RUST_API_KEY"); let _ = option_env!("BUILD_TAG"); let _ = env!("CARGO_PKG_VERSION"); let _ = env!("CARGO_MANIFEST_DIR"); let _ = env!("OUT_DIR"); let _ = option_env!("TARGET"); let _ = std::env::var("GITHUB_STEP_SUMMARY"); }\n',
       "src/App.swift": 'let token = ProcessInfo.processInfo.environment["SWIFT_TOKEN"]\n',
       ".env.example": "RUST_API_KEY=\n# BUILD_TAG=dev\n# SWIFT_TOKEN=optional\n",
       "scripts/dev.sh": "#!/bin/sh\n# Connects to localhost:5432\necho \"Visit http://localhost:3000\"\n",
@@ -508,8 +598,8 @@ describe("Wave 6: universal signals & report polish", () => {
     ];
     const sigs = staticSignals(dir, profile, contract);
     const env = sigs.find((s) => s.id === "env_sample")!;
-    assert.equal(env.found, true, `env_sample should cover Rust+Swift vars via # KEY= templates and ignore GITHUB_STEP_SUMMARY: ${env.detail}`);
-    assert.doesNotMatch(env.detail, /GITHUB_STEP_SUMMARY/);
+    assert.equal(env.found, true, `env_sample should cover Rust+Swift vars via # KEY= templates and ignore GITHUB_STEP_SUMMARY & Cargo compile-time vars: ${env.detail}`);
+    assert.doesNotMatch(env.detail, /GITHUB_STEP_SUMMARY|CARGO_PKG_VERSION|CARGO_MANIFEST_DIR|OUT_DIR|TARGET/);
 
     const iso = sigs.find((s) => s.id === "isolation")!;
     assert.equal(iso.found, true, `comments and echo lines in shell scripts must not trigger fixed-port collision: ${iso.detail}`);
