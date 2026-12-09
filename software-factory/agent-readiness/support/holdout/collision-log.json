@@ -498,6 +498,41 @@
       "date": "2026-12-09",
       "by": "field:batch-4",
       "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-4.test.ts"
+    },
+    {
+      "repo": "go-kit/kit",
+      "commit": "78fbbceece7bbcf073bee814a7772f4397ea756c",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "arindam200/awesome-ai-apps",
+      "commit": "a171478e316ed52e00edf316fdf856cefb40c231",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "nektos/act",
+      "commit": "9ae6f10002ba61c3af7112d2a2df1458e22d872a",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "pytest-dev/pytest",
+      "commit": "26a3e489cd504a7302540d0fd929fa91c54b0b20",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
+    },
+    {
+      "repo": "streamlit/streamlit",
+      "commit": "058474264eb947776ba01eb3c195f372fe56e09e",
+      "date": "2026-12-09",
+      "by": "field:batch-5",
+      "why": "blinded end-user audit of 0.3.1 on a disposable VM; its failures are reproduced by shape in tests/field-batch-5.test.ts"
     }
   ]
 }
