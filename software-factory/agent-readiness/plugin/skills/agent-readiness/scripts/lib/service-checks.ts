@@ -3,7 +3,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { createConnection } from "node:net";
 import { dirname, join } from "node:path";
-import { diagnose, externalHost } from "./diagnose.ts";
+import { diagnose, failingTestHost } from "./diagnose.ts";
 import { structuralArtifacts } from "./discover/inventory.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, evaluateSandboxSkips } from "./emulation.ts";
 import type { SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
@@ -100,6 +100,8 @@ export interface EmulatedDepsRunInput {
   testcontainersPolicy?: TestcontainersPolicy;
   runOnce: (runIndex: 1 | 2) => Promise<RunOutcome>;
   resetDeps: () => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
+  // Compose files the component already commits, such as develop/docker-compose/docker-compose.yml.
+  composeFiles?: string[];
 }
 
 export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<ServiceCheckReport> {
@@ -133,8 +135,8 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
       checkId: "service.emulated_deps",
       component: input.classification.component,
       outcome: "not_met",
-      summary: `${input.classification.component} depends on backing stores (${input.classification.backingStores.join(", ")}) with no local emulation config (.agent-readiness/compose.test.yml or .cursor/environment.json services)`,
-      details: { backingStores: input.classification.backingStores, hasEmulatedDeps: false },
+      summary: `${input.classification.component} depends on backing stores (${input.classification.backingStores.join(", ")}) with no local emulation config (.agent-readiness/compose.test.yml or .cursor/environment.json services)${input.composeFiles?.length ? `; the repo already has ${input.composeFiles.slice(0, 3).join(", ")}, which components.${input.classification.component}.servicesFile in .agent-readiness/policy.json can name` : ""}`,
+      details: { backingStores: input.classification.backingStores, hasEmulatedDeps: false, ...(input.composeFiles?.length ? { composeFiles: input.composeFiles } : {}) },
     };
   }
 
@@ -306,7 +308,7 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
     };
   }
 
-  const contactedHost = input.offlineTestPassed ? null : externalHost(input.offlineTestOutput);
+  const contactedHost = input.offlineTestPassed ? null : failingTestHost(input.offlineTestOutput);
   const diag = input.offlineTestPassed ? null : diagnose(input.offlineTestOutput, false, "test");
   if (!input.offlineTestPassed && (contactedHost || diag?.cause === "network" || input.offlineTestFailedOnlyOffline)) {
     return {

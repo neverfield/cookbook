@@ -58,6 +58,7 @@ import { onTeardown, removeOrphanedTempDirs, tempDir, tryRemoveTree } from "./te
 import type { TempDir } from "./teardown.ts";
 import { addDays, assertFreeSpace, containedPath, exists, fail, treeBytes, listFiles, randomHex, readJson, readText, sha256, today, writeJson } from "./util.ts";
 import { commandsFor } from "./score.ts";
+import { structuralArtifacts } from "./discover/inventory.ts";
 import { BUDGET_OUT, CUT_OFF, completedReplayComponents, componentInstructions, componentsContract, needsRepoWideExecutor, needsRepoWideExecutorFor } from "./scope.ts";
 import { guideFolders, makeRecipe, ownPackageNames } from "./static.ts";
 import { SUPPORTED_DOC, notSupportedReason } from "./support.ts";
@@ -1006,22 +1007,28 @@ export function phaseRow(ex: Executor, r: PhaseResult, context?: GroundContext):
 
 // The output's last 4 KB, led by the build tool's root error or failing test summary when those
 // fall outside the tail (such as Maven stack traces or long TAP runs ending in passing tests).
+// The stored output: its last 4 KB, led by what that tail would cut and a reader needs to say why
+// the run failed: the root error, and the failing tests with Go's `--- FAIL:` lines, which a long
+// `go test -v` run prints far above its last packages' passing logs.
 export function outputTail(redacted: string): string {
   const kept = tail(redacted);
   if (kept === redacted) return kept;
+  const head: string[] = [];
   const root = rootError(redacted);
-  if (root) return `${root}\n${kept}`;
+  if (root) head.push(root);
   const failed = failingTests(redacted);
   if (failed.length > 0 && failed.some((name) => !kept.includes(name))) {
-    const summary = `Failing tests (${failed.length}): ${failed.slice(0, 10).join(", ")}${failed.length > 10 ? `, and ${failed.length - 10} more` : ""}`;
+    head.push(`Failing tests (${failed.length}): ${failed.slice(0, 10).join(", ")}${failed.length > 10 ? `, and ${failed.length - 10} more` : ""}`);
+    const goFails = [...new Set(redacted.split("\n").filter((l) => /^\s*--- FAIL: /.test(l)).map((l) => l.trimEnd()))].filter((l) => !kept.includes(l));
+    if (goFails.length) head.push(goFails.slice(0, 30).join("\n") + (goFails.length > 30 ? `\n... and ${goFails.length - 30} more --- FAIL: lines` : ""));
     const excerpt = failingPart(redacted).trim();
     const budget = 1800;
-    const failureBlock = excerpt.length > budget ? `${excerpt.slice(0, budget)}\n... (truncated)` : excerpt;
-    const prefix = failureBlock ? `${summary}\n${failureBlock}` : summary;
-    const tailKeep = tail(redacted, Math.max(1000, 4000 - prefix.length));
-    return `${prefix}\n...\n${tailKeep}`;
+    if (excerpt) head.push(excerpt.length > budget ? `${excerpt.slice(0, budget)}\n... (truncated)` : excerpt);
   }
-  return kept;
+  if (!head.length) return kept;
+  if (root && head.length === 1) return `${root}\n${kept}`;
+  const prefix = head.join("\n");
+  return `${prefix}\n...\n${tail(redacted, Math.max(1000, 4000 - prefix.length))}`;
 }
 
 // What the replay knows about a failed run beyond its output. doctor: the toolchain check in the
@@ -1609,10 +1616,14 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   const mutants: Mutant[] = [];
   let n = audit.mutants.filter((m) => m.component === comp.id).length + 1;
   let cut = 0;
-  // Runs with a planted fault that timed out on their own, not by the budget. Two in a row means the
-  // runs stall whatever the fault, so the rest aren't run.
+  // Runs with a planted fault that timed out on their own, not by the budget. A fault can make the
+  // tests hang (an endless loop, a server left listening), which says nothing either way, so it counts
+  // as neither caught nor missed. After two in a row the unmutated tests run once more: when they hang
+  // too the runs stall whatever the fault and the rest aren't run; when they pass, planting goes on.
   let stalls = 0;
   let stalledOut = 0;
+  let hangs = 0;
+  let stallChecked = false;
   const runs = rubric.mutation.caughtRuns ?? rubric.mutation.flakeRuns;
   const decided = () => mutants.filter((m) => m.result === "caught" || m.result === "survived");
   const isCarried = (m: Mutant) => prior.includes(m.faultId!);
@@ -1663,6 +1674,13 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       ...(site.slice ? { slice: site.slice } : {}),
       ...(site.stratum ? { stratum: site.stratum } : {}),
     };
+    if (stalls >= 2 && !stallChecked && !overBudget(budget, comp.id)) {
+      stallChecked = true;
+      const limit = capped(budget, comp.id, faultSec);
+      const clean = await fresh(testCmd.command, testCmd.cwd, limit.sec);
+      charge(budget, comp.id, clean.durationMs);
+      if (!clean.timedOut) stalls = 0;
+    }
     if (stalls >= 2) {
       stalledOut++;
       mutants.push({ ...record, result: "not_run", exitCodes: [] });
@@ -1697,11 +1715,15 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
         codes.push(out.exitCode ?? -1);
         if (out.timedOut) {
           if (limit.byBudget) cut++;
-          else stalls++;
+          else {
+            stalls++;
+            hangs++;
+          }
           result = "not_run";
           break;
         }
         stalls = 0;
+        stallChecked = false;
         // Stopped at the audit's memory limit or a full disk: the run says nothing about the tests,
         // as an install, build or test stopped there doesn't, so it counts neither way.
         if (out.exitCode !== 0 && diagnose(out.output, false, "test", out.exitCode).cause === "resource") {
@@ -1758,7 +1780,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
       ...(freshSaltSlice ? { freshSalt: freshSaltSlice } : {}),
       ...(draftReach ? { reach: draftReach } : {}),
     });
-    const cutNote = (cut ? "; the time budget ran out before the estimate was decided" : "") + (stalledOut ? "; planting stopped after two runs with planted faults timed out" : "") + memoryNote(memoryStops);
+    const cutNote = (cut ? "; the time budget ran out before the estimate was decided" : "") + hangNote(hangs, stalledOut) + memoryNote(memoryStops);
     const scopedNote = [...scopes.values()].some(Boolean) ? "; each ran only the tests that import its file" : "";
     const share = `caught ${est.caught} of ${est.decided} ${est.carried ? "new " : ""}planted faults (${pct(est.rate)})`;
     result = est.verdict === "strong" ? "pass" : est.verdict === "weak" ? "fail" : "not_run";
@@ -1771,7 +1793,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
           ? `${share}: weak, at most ${pct(est.high)} with ${confidence(rule.weakConfidence)} confidence${scopedNote}${cutNote}${tailNote}`
           : `${share}: inconclusive, between ${pct(est.low)} and ${pct(est.high)}, too few to tell strong tests from weak ones${why}${scopedNote}${cutNote}${tailNote}`;
   } else {
-    const cutNote = (cut ? `; the time budget cut off ${cut} of ${sites.length}` : "") + (stalledOut ? `; ${stalledOut} weren't run after two runs with planted faults timed out` : "") + memoryNote(memoryStops);
+    const cutNote = (cut ? `; the time budget cut off ${cut} of ${sites.length}` : "") + hangNote(hangs, stalledOut) + memoryNote(memoryStops);
     const need = killRateOf(rubric.mutation);
     result = faultsVerdict(caught, counted.length, rubric.mutation);
     const share = need < 1 ? ` the ${Math.round(need * 100)}% the rubric requires` : "";
@@ -1787,11 +1809,19 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   if (networkOn) summary += `; ${PLANTED_ONLINE}`;
   log(`  faults in ${comp.id}: ${summary}`);
   // Too few results because the budget ran out is the audit's limit, not weak tests.
-  const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : stalledOut && result === "not_run" ? { blocked: "test runs with planted faults kept timing out, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
+  const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : stalledOut && result === "not_run" ? { blocked: "the tests kept timing out, with a planted fault and again without one, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
   addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result, summary, image: ex.image ?? undefined, ...(missed.length ? { missedFaults: missed } : {}), ...(est ? { estimate: est } : {}), ...blocked });
 }
 
 const MISSED_AFTER_SEAL = " (the sealed report says where)";
+
+// Faults that made the tests hang count neither way; the note says how many, and whether planting
+// stopped because the unmutated tests hung as well.
+function hangNote(hangs: number, stalledOut: number): string {
+  if (!hangs) return "";
+  const counted = `; ${hangs} planted ${hangs === 1 ? "fault" : "faults"} made the tests run past their time limit and ${hangs === 1 ? "counts" : "count"} neither way`;
+  return stalledOut ? `${counted}; planting stopped because the tests then timed out without a fault too` : counted;
+}
 
 // Before any fault: one change that can't alter behaviour, a comment at the end of a file the faults
 // go in, and one run of the tests. Tests that check the source's text (a `git diff`, a hash, a
@@ -3094,6 +3124,29 @@ export async function runServiceChecks(
     const compTestFiles = treeFiles.filter((f) => (comp.path === "." || f.startsWith(`${comp.path}/`)) && /(?:\.test\.|\.spec\.|_test\.|test_)/.test(f));
 
     const records: ServiceCheckReport[] = [];
+    const persist = () => {
+      audit.serviceChecks ??= {};
+      const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();
+      for (const existing of audit.serviceChecks[compId] ?? []) merged.set(existing.checkId, existing);
+      for (const r of records) merged.set(r.checkId, toServiceCheckRecord(r));
+      audit.serviceChecks[compId] = [...merged.values()];
+      for (const r of records) {
+        log(`  ${r.checkId.padEnd(32)} ${compId.padEnd(12)} ${r.outcome} (${r.summary})`);
+      }
+    };
+
+    // The install was blocked on this machine, so nothing these checks run on is in place. A more
+    // specific limit (no nested container runtime, a sidecar that didn't start) still names itself;
+    // otherwise a check that would have needed the install is blocked by it, never not met for want
+    // of a run that couldn't happen.
+    const installGate = testRuns.length > 0 && testRuns.every((r) => r.status === "not_run" && r.blocked && r.note === INSTALL_BLOCKED) ? testRuns[0].blocked! : null;
+    const gateByInstall = () => {
+      if (!installGate) return;
+      for (const r of records) {
+        if (!SERVICE_CHECK_IDS.has(r.checkId) || (r.outcome !== "not_met" && r.outcome !== "undetermined")) continue;
+        Object.assign(r, { outcome: "blocked", blockedReason: "install_blocked", summary: `not run: ${installGate}` });
+      }
+    };
 
     // 1. service.emulated_deps
     if (cex.unavailable) {
@@ -3167,6 +3220,7 @@ export async function runServiceChecks(
       const wrapCmd = (cmd: string) =>
         loopbackServices.length > 0 ? wrapLoopbackIsolatedCommand(loopbackServices, cmd, cex.where === "disposable_vm" ? false : canCutNetwork()) : cmd;
       const runTestOnce = async (idx: 1 | 2): Promise<RunOutcome> => {
+        if (installGate) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${installGate}` };
         if (idx === 1 && loopbackServices.length === 0 && offlineTestPassed && testRes.outcome) {
           return testRes.outcome;
         }
@@ -3183,6 +3237,7 @@ export async function runServiceChecks(
         networkOff,
         hasEmulatedDeps,
         testcontainersPolicy: tcPolicy,
+        composeFiles: structuralArtifacts(treeFiles, comp.path).composeFiles,
         runOnce: runTestOnce,
         resetDeps: () => {
           if (cluster) {
@@ -3293,16 +3348,12 @@ export async function runServiceChecks(
       records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
     }
 
-    audit.serviceChecks ??= {};
-    const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();
-    for (const existing of audit.serviceChecks[compId] ?? []) merged.set(existing.checkId, existing);
-    for (const r of records) merged.set(r.checkId, toServiceCheckRecord(r));
-    audit.serviceChecks[compId] = [...merged.values()];
-    for (const r of records) {
-      log(`  ${r.checkId.padEnd(32)} ${compId.padEnd(12)} ${r.outcome} (${r.summary})`);
-    }
+    gateByInstall();
+    persist();
   }
 }
+
+const SERVICE_CHECK_IDS: ReadonlySet<string> = new Set(["service.emulated_deps", "service.offline_stubs", "service.boot_smoke", "service.migrations_and_contracts"]);
 
 async function replayIn(
   audit: Audit,
@@ -3511,7 +3562,11 @@ async function replayIn(
           const firstCounts = testRes.outcome ? countTests(profile, comp, testRes.outcome.output) : null;
           const secondCounts = countTests(profile, comp, second.output);
           if (second.exitCode !== 0 || (secondCounts?.failed ?? 0) > 0) {
-            addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary: "tests passed once and failed on a second run, so faults weren't planted (possible flaky tests)" });
+            const fetched = diagnose(redact(second.output, registryValues), false, "test", second.exitCode).fetchFrom;
+            const summary = fetched
+              ? `faults weren't planted: the second unmutated test run tried to fetch a dependency, plugin or toolchain from ${fetched} with the network cut, a gap in what the install left in place, not flaky tests`
+              : "tests passed once and failed on a second run, so faults weren't planted (possible flaky tests)";
+            addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp, strength: ex.strength, where: ex.where, result: "not_run", summary });
             return;
           }
           if (lang === "ruby") {

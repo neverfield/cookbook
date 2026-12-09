@@ -1,6 +1,6 @@
 import type { Rubric } from "./rubric.ts";
 import type { Level, ReportJson } from "./types.ts";
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, truncateSummary, unownedLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, archetypeLine, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, truncateSummary, unownedLine, waiverHint } from "./format.ts";
 
 export { scaleLine } from "./format.ts";
 
@@ -218,7 +218,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   }
   if (r.matrix.points.length) {
     out.push(`Effort against impact (impact is the share of recent changes an action unblocks): ${r.matrix.points.map((p) => {
-      const together = r.roadmap.items.find((i) => i.id === p.itemId)?.unlocks.includes(" together with ") ?? false;
+      const together = (r.roadmap.items.find((i) => i.id === p.itemId)?.unlocks.includes(" together with ") ?? false) && (p.impact ?? p.y) > 0;
       const pctLabel = `${Math.round((p.impact ?? p.y) * 100)}%${together ? " shared" : ""}`;
       return `${p.label} (${p.quadrant ? `${p.quadrant}: ` : ""}effort ${p.x <= 0.35 ? "small" : p.x <= 0.7 ? "medium" : "large"}, ${pctLabel})`;
     }).join("; ")}.`, "");
@@ -247,6 +247,8 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
   for (const c of comps.excluded) out.push(`| \`${c.id}\` | \`${c.path}\` | ${c.toolchain} | ${file(c.manifest)} | ${file(c.lockfile)} | ${c.reason.startsWith("not a component") ? "n/a" : `${Math.round(c.changeShare * 100)}%`} | not assessed: ${c.reason} |`);
   out.push("", `Repo level: ${levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => levelWord(rubric, l))}. ${r.maturity.rule}`, "");
   if (unowned) out.push(`Unowned code share: ${unowned}.`, "");
+  const kinds = archetypeLine(r);
+  if (kinds) out.push(kinds, "");
   const reach = faultReachLine(r);
   if (reach) out.push(reach, "");
   if (r.maturity.capReasons.length) {

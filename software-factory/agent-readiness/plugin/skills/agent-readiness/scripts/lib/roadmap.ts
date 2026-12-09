@@ -8,7 +8,7 @@ import type { CompStates } from "./score.ts";
 import { commandsFor, gatingInstruction, heldForReview } from "./score.ts";
 import { removalAdvice } from "./secrets.ts";
 import type { Audit, CondId, CondState, Component, Effort, Evidence, Fix, Level, OutcomeStats, OutcomesSnapshot, RiskLevel, Roadmap, RoadmapItem, RoadmapRisk, RoadmapStatus, SafetyFinding, Watch } from "./types.ts";
-import { fill, nowIso } from "./util.ts";
+import { fill, nowIso, pinAdvice } from "./util.ts";
 import { verdictOf } from "./verdict.ts";
 import { serviceLabel } from "./diagnose.ts";
 
@@ -38,6 +38,7 @@ interface Candidate {
   vars: Record<string, string | number>;
   evidence: string[];
   title?: string;
+  why?: string;
 }
 
 const EFFORT_ORDER: Record<Effort, number> = { small: 0, medium: 1, large: 2 };
@@ -190,6 +191,12 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
     }
     if (goalNeedsFaults && s.faults.state === "unknown" && s["clean.test"].state === "not_met") {
       out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: 0, caught: 0, files: fallbackLocation }, evidence: [], title: `Check ${c.id}'s tests with planted faults` });
+    } else if (goalNeedsFaults && s.faults.state === "unknown" && s["clean.test"].state === "met") {
+      // The tests passed, yet the fault check decided nothing (no place to plant one in files the
+      // tests import, too few clear results, a flaky second run): Level 2 waits on it, so the
+      // roadmap says why rather than leaving a cap with no step.
+      const mine = audit.mutants.filter((m) => m.component === c.id && (m.result === "caught" || m.result === "survived"));
+      out.push({ id: `faults:${c.id}`, template: "faults", kind: "fix", component: c.id, fixes: [{ condition: "faults", component: c.id }], vars: { component: c.id, planted: mine.length, caught: mine.filter((m) => m.result === "caught").length, files: fallbackLocation }, evidence: s.faults.evidence, title: `Let planted faults decide ${c.id}'s tests`, why: `The planted-fault check that Level 2 needs decided nothing for ${c.id}: ${s.faults.reason.replace(/\.$/, "")}.` });
     }
   }
   if (anyRepo?.instructions.state === "not_met") {
@@ -219,7 +226,7 @@ export function candidates(ctx: RoadmapContext): Candidate[] {
   }
   if (anyRepo?.toolchain.state === "not_met" && audit.profile) {
     const missing = audit.profile.toolchain.missing;
-    const advice = missing.map((m) => (m.includes("Node") ? "add `.nvmrc` with the Node major version" : m.includes("Python") ? "add `.python-version`" : `add \`packageManager\` to package.json for ${m}`)).join("; ");
+    const advice = missing.map(pinAdvice).join("; ");
     out.push({ id: "toolchain:repo", template: "toolchain", kind: "fix", component: "*", fixes: [{ condition: "toolchain", component: "*" }], vars: { missing: missing.join(" and "), advice }, evidence: [] });
   }
   const unlocked = assessed.filter((c) => ctx.states.get(c.id)?.lockfile.state === "not_met");
@@ -418,7 +425,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       size: filled.size,
       ownerRole: t.ownerRole,
       decision: filled.decision,
-      why: filled.why,
+      why: c.why ?? filled.why,
       doneWhen: filled.doneWhen,
       steps: filled.steps,
       evidence: c.evidence,
@@ -570,7 +577,10 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       const jointRose = [...jointAfter.entries()].filter(([id, l]) => l > (levels.get(id) ?? 0) && ctx.active.has(id) && (itemTargetsAll || itemComps.has(id)));
       item.impact = Math.min(1, Math.round(jointRose.reduce((s, [id]) => s + (shares.get(id) ?? 0), 0) * 1000) / 1000);
       const jointText = unlocksText(levels, jointAfter, unproven, provingPlace(rubric));
-      item.unlocks = `${jointText || "the next level"} together with ${[...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ")}`;
+      const others = [...coRequired].map((d) => byId.get(d)?.title ?? d).join(" and ");
+      // Even done together they raise nothing when a check that decides the next level is still
+      // unknown or blocked; saying "together" with no level behind it reads as a promise.
+      item.unlocks = jointRose.length ? `${jointText || "the next level"} together with ${others}` : `no level change yet: even with ${others}, a check that decides the next level is still unknown or blocked`;
     } else item.unlocks = "no level change yet";
   }
   for (const item of roadmap.items.filter((i) => i.kind !== "fix")) {

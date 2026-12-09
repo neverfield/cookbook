@@ -1,4 +1,4 @@
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, assumptionLines, baselineMove, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, notAssessedLine, nowLevelText, pageNumbers, shortReason, signalsNote, stateWord, stepOf, unownedLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, archetypeLine, assumptionLines, baselineMove, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, changeMove, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, levelDefinition, levelText, list, markedLevel, nextMove, notAssessedLine, nowLevelText, pageNumbers, shortReason, signalsNote, stateWord, stepOf, unownedLine, waiverHint } from "./format.ts";
 import type { Level, ReportJson } from "./types.ts";
 
 // report.html: the same sealed report.json as report.md, as one self-contained page. Inline CSS and
@@ -439,6 +439,8 @@ function details(r: ReportJson): string {
   out.push(`</tbody></table><p class="small">Repo level: ${esc(levelResult({ level: noResults ? null : r.maturity.level, couldBe: null, unproven: r.maturity.unproven, status: r.maturity.status }, (l) => `${l} ${r.scale[l].name}`))}. ${esc(r.maturity.rule)}</p>`);
   const unowned = unownedLine(r);
   if (unowned) out.push(`<p class="small"><strong>Unowned code share:</strong> ${esc(unowned)}.</p>`);
+  const kinds = archetypeLine(r);
+  if (kinds) out.push(`<p class="small">${esc(kinds)}</p>`);
   const reach = faultReachLine(r);
   if (reach) out.push(`<p class="small">${esc(reach)}</p>`);
   if (r.maturity.capReasons.length) out.push(`<p class="small">${esc(r.maturity.unproven ? "What keeps Level 1 unproven on this machine:" : `What holds the repo at Level ${r.maturity.level ?? 0}:`)}</p><ul class="small">${r.maturity.capReasons.map((c) => `<li>${c.component === "*" ? "Repo" : `<code>${esc(c.component)}</code>`}: ${esc(c.label)}, ${esc(stateWord(c.state))} (${esc(c.reason)}).</li>`).join("")}</ul>`);

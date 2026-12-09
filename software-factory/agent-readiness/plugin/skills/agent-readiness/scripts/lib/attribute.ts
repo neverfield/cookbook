@@ -202,7 +202,7 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   // Rows that are already a ground: a read of the audited commit, planted faults, a planted type
   // error, a frozen install compared with the lockfile.
   if (ev.where === "static") return { verdict: "repo", basis: "static", detail: ev.summary, grounds: [{ kind: "static_fact", at: "the audited commit", rule: ev.condition ?? "static" }] };
-  if (ev.canary) return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "type_error", control: "the type-check passed with the line removed" }] };
+  if (ev.canary) return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [ev.canary.kind === "lint" ? { kind: "experiment", changed: "lint_violation", control: "the lint command passed with the line removed" } : { kind: "experiment", changed: "type_error", control: "the type-check passed with the line removed" }] };
   if (ev.condition === "faults") return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "fault", control: "the tests passed on the unchanged code and on a comment-only control before any fault was planted" }] };
   if (ev.condition === "lockfile") return { verdict: "repo", basis: "experiment", detail: ev.summary, grounds: [{ kind: "experiment", changed: "files", control: "the lockfile's digest before the install" }] };
   if (ev.condition === "clean.offline") return offlineVerdict(ev.context?.offlineRuns ?? [], ev.summary, ev.context?.offlineControl ?? "the run with the network on passed");

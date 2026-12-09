@@ -15,13 +15,22 @@ export function workflowRank(file: string): number {
   return 1;
 }
 
+const NON_TEST_JOB_NAME = /(^|[-_.])(release|publish|deploy|bench|benchmarks?|codspeed|perf|docs|nightly|codeql|fuzz|docker|examples?|demos?|samples?)([-_.]|$)/i;
+
+// Within one workflow, how far a command is from the repo's own test step: 0 for an unconditional
+// run step, more for one in a benchmark, docs, release or examples job, one an action runs as its
+// own input (CodSpeed's `with: run:`), or one gated by the step's own `if:` to some matrix cells.
+export function stepRank(c: { job?: string; actionInput?: boolean; conditional?: boolean }): number {
+  return (c.job && NON_TEST_JOB_NAME.test(c.job) ? 4 : 0) + (c.actionInput ? 2 : 0) + (c.conditional ? 1 : 0);
+}
+
 const NON_HERMETIC_SCRIPT = /(?:^|[:._-])(e2e|integration|int|browser|playwright|cypress|wdio|selenium|docker|compose|smoke|system|acceptance|compat|canary|live|real|remote|bench|benchmark|perf|load|visual|storybook)(?:$|[:._-])/i;
 
 export function isNonHermeticScript(script: string): boolean {
   return NON_HERMETIC_SCRIPT.test(script);
 }
 
-const NON_HERMETIC_CMD = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmark|bench|fuzz)(?:$|[\s/:._=-])/i;
+const NON_HERMETIC_CMD = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmarks?|bench|codspeed|fuzz)(?:$|[\s/:._=-])/i;
 
 export function isNonHermeticCommand(cmd: string): boolean {
   return NON_HERMETIC_CMD.test(cmd);
@@ -104,7 +113,9 @@ function stepStart(lines: string[], at: number, keyCol: number): number {
   return start;
 }
 
-function envMap(lines: string[], at: number, col: number): Record<string, string> {
+// Literal values go in `out`; names set to a workflow expression (`${{ ... }}`), whose value differs
+// per matrix cell or event, go in `exprs`.
+function envMap(lines: string[], at: number, col: number, exprs?: Set<string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (let j = at + 1; j < lines.length; j++) {
     const l = lines[j];
@@ -114,25 +125,59 @@ function envMap(lines: string[], at: number, col: number): Record<string, string
     if (!m) continue;
     const value = unquote(m[2].replace(/\s+#.*$/, ""));
     if (value && !/[$`|>]/.test(value.charAt(0)) && !value.includes("$")) out[m[1]] = value;
+    else if (/^\$\{\{.*\}\}$/.test(value)) exprs?.add(m[1]);
   }
   return out;
 }
 
-function stepEnv(lines: string[], at: number, keyCol: number): Record<string, string> {
+function stepEnv(lines: string[], at: number, keyCol: number, exprs?: Set<string>): Record<string, string> {
   const start = stepStart(lines, at, keyCol);
   let job = start;
   while (job > 0 && !/^ {2}[\w-]+:\s*$/.test(lines[job])) job--;
   const env: Record<string, string> = {};
   lines.forEach((l, i) => {
-    if (/^env:\s*$/.test(l)) Object.assign(env, envMap(lines, i, 0));
+    if (/^env:\s*$/.test(l)) Object.assign(env, envMap(lines, i, 0, exprs));
   });
-  for (let j = job + 1; j < start; j++) if (/^ {4}env:\s*$/.test(lines[j])) Object.assign(env, envMap(lines, j, 4));
+  for (let j = job + 1; j < start; j++) if (/^ {4}env:\s*$/.test(lines[j])) Object.assign(env, envMap(lines, j, 4, exprs));
   for (let j = start; j < lines.length; j++) {
     if (j > start && lines[j].trim() && indentOf(lines[j]) <= keyCol - 2) break;
     const m = lines[j].match(ENV);
-    if (m && (indentOf(lines[j]) === keyCol || j === start)) Object.assign(env, envMap(lines, j, keyCol));
+    if (m && (indentOf(lines[j]) === keyCol || j === start)) Object.assign(env, envMap(lines, j, keyCol, exprs));
   }
   return env;
+}
+
+// Whether the step has its own `if:` key: it runs only in some matrix cells or on some events.
+function stepConditional(lines: string[], at: number, keyCol: number): boolean {
+  const start = stepStart(lines, at, keyCol);
+  for (let j = start; j < lines.length; j++) {
+    if (j > start && lines[j].trim() && indentOf(lines[j]) <= keyCol - 2) break;
+    if (/^\s*(?:-\s+)?if:/.test(lines[j]) && (indentOf(lines[j]) === keyCol || (j === start && /^\s*-\s+if:/.test(lines[j])))) return true;
+  }
+  return false;
+}
+
+// Whether a `run:` key is an action's input (under `with:`) rather than a step's own run.
+function underWith(lines: string[], at: number): boolean {
+  const col = indentOf(lines[at]);
+  for (let j = at - 1; j >= 0; j--) {
+    const l = lines[j];
+    if (!l.trim() || l.trim().startsWith("#") || indentOf(l) >= col) continue;
+    return /^\s*(?:-\s+)?with:\s*$/.test(l);
+  }
+  return false;
+}
+
+// Trailing `$NAME` or `${NAME}` arguments the workflow sets only to an expression, such as
+// `pytest $PYTEST_OPTIONS` with `PYTEST_OPTIONS: ${{ matrix.extra }}`: extra flags that differ per
+// matrix cell, which no clean run can resolve. The command without them is the one every cell runs.
+export function dropExpressionArgs(command: string, exprs: ReadonlySet<string>): string {
+  let out = command.trim();
+  for (;;) {
+    const m = out.match(/\s+"?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?"?$/);
+    if (!m || !exprs.has(m[1])) return out;
+    out = out.slice(0, m.index).trimEnd();
+  }
 }
 
 function stepDir(lines: string[], at: number, keyCol: number): string | null {
@@ -282,12 +327,17 @@ export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[
       const m = l.match(RUN);
       if (!m) return;
       const keyCol = m[1].length + (m[2]?.length ?? 0);
-      const dir = stepDir(lines, i, keyCol);
+      const actionInput = !m[2] && underWith(lines, i);
+      // An action input's step is the one that owns its `with:`, two levels out.
+      const stepCol = actionInput ? keyCol - 2 : keyCol;
+      const dir = stepDir(lines, i, stepCol);
       if (dir === null) return;
-      const env = stepEnv(lines, i, keyCol);
-      const nonLinux = jobNonLinux(lines, i, keyCol);
+      const exprs = new Set<string>();
+      const env = stepEnv(lines, i, stepCol, exprs);
+      const nonLinux = jobNonLinux(lines, i, stepCol);
+      const conditional = stepConditional(lines, i, stepCol);
       const stepLine = i + 1;
-      const job = jobName(lines, i, keyCol);
+      const job = jobName(lines, i, stepCol);
       let stepCwd: string | null = dir;
       for (const c of stepCommands(lines, i, keyCol, m[3])) {
         if (stepCwd === null) break;
@@ -306,7 +356,7 @@ export function parseWorkflowCommands(tree: string, files: string[]): CiCommand[
             if (!subshell) stepCwd = next;
             continue;
           }
-          out.push({ file, line: c.line, stepLine, cwd, command: part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}) });
+          out.push({ file, line: c.line, stepLine, cwd, command: exprs.size ? dropExpressionArgs(part, exprs) : part, env, ...(nonLinux ? { nonLinux: true } : {}), ...(job ? { job } : {}), ...(conditional ? { conditional: true } : {}), ...(actionInput ? { actionInput: true } : {}) });
         }
       }
     });
@@ -329,7 +379,7 @@ export function ciForPath(ci: CiCommand[] | undefined, tree: string, path: strin
   return all
     .map((c, index) => ({ c, index, rank: workflowRank(c.file) }))
     .filter(({ c }) => c.cwd === path && !c.nonLinux)
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .sort((a, b) => a.rank - b.rank || stepRank(a.c) - stepRank(b.c) || a.index - b.index)
     .map(({ c }) => c);
 }
 

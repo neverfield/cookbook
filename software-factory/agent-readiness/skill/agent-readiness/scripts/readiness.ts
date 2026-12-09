@@ -3,7 +3,7 @@ import { basename, join, resolve } from "node:path";
 import { inventory, orgSkillBuilders } from "./lib/assets.ts";
 import { applySelectiveRepoWideAttribution } from "./lib/attribute.ts";
 import { evaluateBlastRadius } from "./lib/blast-radius.ts";
-import { addContractCommand, checkComponent, discoverContract } from "./lib/contract.ts";
+import { addContractCommand, applyOverrides, checkComponent, discoverContract } from "./lib/contract.ts";
 import { compareAudits, weakeningFlags } from "./lib/diff.ts";
 import { changeCounts } from "./lib/discover/ownership.ts";
 import { DEFAULT_MAX_FILES, formatScanTelemetry, resolveMaxFiles, scanTreeFiles } from "./lib/discover/scan.ts";
@@ -43,7 +43,7 @@ import { applyUniversalToolchainPins, instructionItems, safetyScan } from "./lib
 import type { NarrationChoices } from "./lib/model.ts";
 import { WORKS_LEAD, slotErrors } from "./lib/model.ts";
 import type { Audit, AuditServiceCheckRecord, CommandKind, CondId, Level, Narration, Result, Roadmap, ScanBound, ScenarioId, ScenarioSpec, Strength, Tier } from "./lib/types.ts";
-import { addDays, exists, fail, git, nowIso, randomHex, readJson, sha256, today, windowStart, writeJson } from "./lib/util.ts";
+import { addDays, errorLine, exists, fail, git, nowIso, randomHex, readJson, sha256, today, windowStart, writeJson } from "./lib/util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./lib/waivers.ts";
 import { CONFIG_FILE, applyCommandConfig, isConfigCommand, loadCommandConfig } from "./lib/config.ts";
 import { assertDraft, commitReader, compareUpstreamRelease, currentDraftId, initAudit, listSubmodulePaths, loadDraft, loadResumeState, paths, recordCompletedComponent, refreshTree, releaseManifest, resolveRepo, saveDraft, saveLocal, scratchTree, writeRecordsIgnore } from "./lib/workspace.ts";
@@ -341,14 +341,14 @@ function cmdScan(a: Args): void {
     log(`Warning: the scan stops at ${bound.scope.fileCap.toLocaleString("en-US")} files, and this commit tracks more. ${unreached.length ? `It didn't list everything in ${unreached.slice(0, 8).join(", ")}${unreached.length > 8 ? ` and ${unreached.length - 8} more` : ""}, so components there may be missing from this audit; each is listed as not assessed.` : "Components in the files past the cap are missing from this audit."}`);
   }
   const assessedIds = new Set(profile.components.filter((c) => c.assessed).map((c) => c.id));
-  const agentCmds = audit.contract.filter((c) => c.source !== "readiness" && !c.source.includes("scripts.") && !c.source.startsWith(".cursor/environment.json") && !isConfigCommand(c));
+  const agentCmds = audit.contract.filter((c) => (c.tier === undefined || c.tier === "override") && c.source !== "readiness" && !c.source.includes("scripts.") && !c.source.startsWith(".cursor/environment.json") && !isConfigCommand(c));
   for (const c of agentCmds.filter((x) => x.component !== "*" && !assessedIds.has(x.component))) log(`Dropped ${c.id} (${c.command}): ${c.component} isn't an assessed component after this scan.`);
   const scopedPolicy = loadScopedPolicy(local.tree, activeScopes.length > 0 ? activeScopes : null, profile, { policy: workingPolicy, config: workingConfig });
   let discovered = discoverContract(profile, local.tree, rubric, audit.safety);
   if (activeScopes.length > 0) {
     discovered = inheritRootContract(discovered, profile, local.tree, rubric, { scopePath: activeScopes[0], scopePaths: activeScopes, declared, policy: scopedPolicy, safety: audit.safety });
   }
-  audit.contract = [...discovered, ...agentCmds.filter((x) => x.component === "*" || assessedIds.has(x.component))];
+  audit.contract = applyOverrides([...discovered, ...agentCmds.filter((x) => x.component === "*" || assessedIds.has(x.component))]);
   const config = loadCommandConfig(local.tree, profile, workingConfig, workingPolicy);
   if (config) {
     for (const line of applyCommandConfig(audit.contract, config, profile)) log(`${line}.`);
@@ -835,6 +835,11 @@ async function cmdOutcomes(a: Args): Promise<void> {
   const o = audit.outcomes;
   log(`Outcomes ${o.window.from} to ${o.window.to}: ${o.agent.opened} agent PRs (${o.agent.merged} merged), ${o.control.opened} other PRs. Filter: ${JSON.stringify(filter)}.`);
   if (source === "file") log("Outcomes from a recorded PR file make this an eval audit: verify-seal won't accept it as a production result.");
+  // The rubric's default filter names cursor/ branches only. When the history shows other agents'
+  // branches or co-author trailers, say how to count them rather than report a near-empty sample.
+  const defaulted = ["branch-prefix", "co-author", "label", "author"].every((k) => opt(a, k) === undefined);
+  const otherAgents = defaulted && o.agent.opened < rubric.outcomes.minRateN ? agentHistory(repo) : null;
+  if (otherAgents) log(`The default filter (${filter.branchPrefixes.join(", ") || "no branch prefixes"}) found ${o.agent.opened} agent PRs, while the history shows ${otherAgents}. To count every agent's PRs, rerun with --branch-prefix cursor/,claude/,codex/,copilot/,devin/ --co-author cursor,claude,codex,copilot,devin.`);
   if (windowTruncated) log(`GitHub's search returns at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
   if (o.filesIncomplete) log(`${o.filesIncomplete} agent ${o.filesIncomplete === 1 ? "PR changes" : "PRs change"} more files than GitHub lists, so ${o.filesIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
 }
@@ -2034,7 +2039,7 @@ async function main(): Promise<void> {
 
 main()
   .catch((e: Error & { exitCode?: number }) => {
-    process.stderr.write(`readiness: ${e.message}\n`);
+    process.stderr.write(`readiness: ${errorLine(e)}\n`);
     process.exitCode = e.exitCode ?? 1;
   })
   .finally(() => logInvocation(process.argv.slice(2), Number(process.exitCode ?? 0), resolvedSubcommand));

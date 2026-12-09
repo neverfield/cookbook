@@ -23,7 +23,7 @@ import type { ComponentResult } from "./seal.ts";
 import { NOT_SUPPORTED, STACKS, SUPPORTED_DOC } from "./support.ts";
 import { citeOf } from "./cite.ts";
 import type { Asset, Audit, CapReason, CommandKind, CondId, Component, ComponentLevel, Evidence, FaultReach, FlakyReport, FlakySignalItem, HistoryLine, Level, LevelStatus, MaskedValue, Narration, OutcomeStats, OutcomesSnapshot, PostLevel2Gap, ProofEnvKind, ReportAction, ReportChanges, ReportJson, RevertsSnapshot, Roadmap, RoadmapItem, SafetyDisposition, SafetyGuidanceItem, ScenarioId, SettleBy, Signal, Targets } from "./types.ts";
-import { fmtShortDate, pct, shellQuote, wordCount } from "./util.ts";
+import { fmtShortDate, pct, pinAdvice, shellQuote, wordCount } from "./util.ts";
 import { WAIVER_FILE } from "./waivers.ts";
 import { CONFIG_FILE } from "./config.ts";
 
@@ -254,7 +254,11 @@ function decidingCommandCaps(input: ModelInput): string[] {
   const guessed = deciding.filter((k) => k.confidence === "guessed");
   if (guessed.length) out.push(`${guessed.length === 1 ? `\`${guessed[0].command}\` was` : `${guessed.length} deciding commands were`} guessed, not declared by the repo`);
   const overridden = deciding.filter((k) => k.tier === "override");
-  if (overridden.length) out.push(`${overridden.length === 1 ? `\`${overridden[0].command}\` replaces` : `${overridden.length} deciding commands replace`} the scan's command (${[...new Set(overridden.map((k) => k.source))].join(", ")})`);
+  const replacing = overridden.filter((k) => k.replaces?.length);
+  const added = overridden.filter((k) => !k.replaces?.length);
+  const sources = (ks: typeof overridden) => [...new Set(ks.map((k) => k.source))].join(", ");
+  if (replacing.length) out.push(`${replacing.length === 1 ? `\`${replacing[0].command}\` replaces` : `${replacing.length} deciding commands replace`} the scan's command (${sources(replacing)})`);
+  if (added.length) out.push(`${added.length === 1 ? `\`${added[0].command}\` was` : `${added.length} deciding commands were`} added to what the scan found (${sources(added)})`);
   if (audit.environment.imageOverride) out.push(`the image was overridden with ${audit.environment.imageOverride}`);
   const ids = new Set(deciding.map((k) => k.id));
   const reran = audit.evidence.filter((e) => e.supersededBy && e.result === "fail" && e.contractId && ids.has(e.contractId));
@@ -497,6 +501,10 @@ function headlineFor(input: ModelInput, ready: string[], setByShare: number): st
   const order = chosen && rubric.level2.includes(chosen) ? [chosen, ...rubric.level2.filter((c) => c !== chosen)] : rubric.level2;
   const failing = order.filter((c) => why[c] && stateOf(c).includes("not_met")).map((c) => why[c]!);
   const unchecked = rubric.level2.filter((c) => UNCHECKED[c] && !stateOf(c).includes("not_met") && stateOf(c).some((s) => s === "blocked" || s === "unknown")).map((c) => UNCHECKED[c]!);
+  // Nothing failed: a check that decides the next level didn't produce a result, which a step can
+  // settle; saying the checks can't catch wrong changes would claim a failure no run showed.
+  const undecided = failing.length ? null : notMachineCause(input);
+  if (undecided) return fit(`Level ${rollup.level + 1} couldn't be proved for ${names}: ${undecided}.${readyLine}`, `Level ${rollup.level + 1} couldn't be proved for ${names}: ${undecided}.`, `Level ${rollup.level + 1} couldn't be proved for ${names}.`);
   const but = failing.length ? list(failing) : `${their} checks can't yet catch wrong changes`;
   const off = failing.length && unchecked.length ? `; ${list(unchecked)} couldn't run on this machine` : "";
   return fit(`Agents can build and test ${names}, but ${but}${off}${share}.${readyLine}`, `Agents can build and test ${names}, but ${but}${off}${share}.`, `Agents can build and test ${names}, but ${but}${share}.`, `Agents can build and test ${names}, but ${but}.`);
@@ -1591,7 +1599,9 @@ function componentsOf(input: ModelInput): ReportJson["components"] {
         const scenarios = [...(input.scenarioLevels.get(c.id) ?? new Map<ScenarioId, LevelResult>()).entries()].map(([sid, s]) => ({ id: sid, label: input.rubric.scenarios.find((x) => x.id === sid)!.label, level: none ? null : s.level, couldBe: none ? null : s.couldBe, unproven: unproven && s.level === 0 && s.couldBe === 1 }));
         const faultEv = [...input.audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === c.id);
         const reach = faultEv ? faultReachOf(faultEv) : null;
-        return { ...row(c), placement: "component" as const, active: input.active.has(c.id), level: undet ? null : level, couldBe, unproven, status, provenIn: level === null || undet ? null : provenIn(input, [c.id], status, level), settleBy: settleBy(input, status, caps), capReasons: caps, scenarios, ...(reach ? { faultReach: reach } : {}) };
+        const kind = input.audit.archetypes?.[c.id];
+        const archetype = kind ? { kind: kind.archetype, source: kind.source ?? "structural", exempt: kind.exempt, signals: kind.signals ?? [] } : null;
+        return { ...row(c), placement: "component" as const, active: input.active.has(c.id), level: undet ? null : level, couldBe, unproven, status, provenIn: level === null || undet ? null : provenIn(input, [c.id], status, level), settleBy: settleBy(input, status, caps), capReasons: caps, scenarios, ...(reach ? { faultReach: reach } : {}), ...(archetype ? { archetype } : {}) };
       }),
     excluded: [
       ...comps.filter((c) => !c.assessed).map((c) => ({ ...row(c), placement: "component" as const, level: null, reason: c.notAssessedReason ?? "not assessed" })),
@@ -1686,7 +1696,7 @@ function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
   if (anyState?.toolchain.state === "not_met" || missingTools.length > 0) {
     const what = missingTools.length ? list(missingTools) : "the runtime version (.nvmrc or engines.node)";
     const advice = missingTools.length
-      ? missingTools.map((m) => (m.includes("Node") ? "add `.nvmrc` or `engines.node` in `package.json`" : m.includes("Python") ? "add `.python-version`" : `set \`packageManager\` for ${m}`)).join("; ")
+      ? missingTools.map(pinAdvice).join("; ")
       : "add `.nvmrc` or `engines.node` (or the equivalent toolchain version file)";
     gaps.push({
       id: "eng:toolchain",

@@ -28,7 +28,7 @@ import { staticSignals } from "./signals.ts";
 import { instructionItems, safetyScan } from "./static.ts";
 import { notSupportedReason, stack, supported } from "./support.ts";
 import type { Audit, CommandKind, Component, ContractCommand, InstructionItem, Language, PackageManager, Profile, SafetyFinding, ScanBound, SecretClass } from "./types.ts";
-import { exists, fail, git, ownSkillPath, readText, sanitizeTopic, today } from "./util.ts";
+import { exists, fail, git, ownSkillPath, pinLocation, readText, sanitizeTopic, today } from "./util.ts";
 import { WAIVER_FILE, applyWaivers, loadWaivers } from "./waivers.ts";
 import { canonicalRepoSlug, listSubmodulePaths } from "./workspace.ts";
 import type { ResumeState } from "./workspace.ts";
@@ -1582,7 +1582,7 @@ export async function runScopedCheck(opts: ScopedCheckOptions): Promise<ScopedCh
         severity: "fail",
         id: "toolchain.unpinned",
         component: "*",
-        location: `${scopePath}/package.json / .nvmrc`,
+        location: `${scopePath}/${pinLocation(profile.toolchain.missing)}`,
         summary: `Toolchain version is not pinned for ${scopeLabel}: missing ${profile.toolchain.missing.join(" and ")}`,
         fix: `Pin ${profile.toolchain.missing.join(" and ")} in \`${scopeLabel}\` or the repo root.`,
         payoff: "Prevents runtime version drift for the scoped feature.",

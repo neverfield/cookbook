@@ -265,7 +265,9 @@ export const go: LanguageDef = {
     rootApp: { names: ["go.mod"], stack: "go", toolchain: "Go", suffix: "go", rank: 30 },
     runners: /\bgo\s+test\b|\bgotestsum\b/,
     lockfiles: ["go.sum", "go.work.sum"],
-    projectName: (_tree, manifest, text) => (manifest === "go.mod" ? text.match(/^module\s+(\S+)/m)?.[1]?.split("/").pop() : undefined),
+    // The module path's last element, skipping a major-version suffix: github.com/x/goreleaser/v2 is
+    // goreleaser, not v2.
+    projectName: (_tree, manifest, text) => (manifest === "go.mod" ? text.match(/^module\s+(\S+)/m)?.[1]?.split("/").filter((p, i, all) => !(i === all.length - 1 && i > 0 && /^v\d+$/.test(p))).pop() : undefined),
     // `go test ./...` stops at a nested go.mod: that folder is another module, built and tested apart.
     // One with no Go source, such as assets/ holding only a logo, only keeps its folder out of the module.
     ownUnit: (tree, _parent, dir) => hasGoSource(join(tree, dir)),

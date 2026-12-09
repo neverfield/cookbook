@@ -26,3 +26,16 @@ export function isTestFile(path: string): boolean {
   if (NODE_IGNORED.test(path)) return false;
   return isNodeTestFile(path) || isPythonTestFile(path) || GENERIC_TEST_FILE.test(path);
 }
+
+// Folders that hold code the product doesn't ship: runnable examples, demos and samples and the
+// docs with their code snippets at the top of a component, and test data at any depth (Go's
+// testdata/ convention). Planted faults, sensitive-path ownership and toolchain manifests read only
+// what the product is built from, so none of them reads these. A package path such as Java's
+// src/main/java/com/example/ is product code, so the first kind counts only at the top.
+const NON_PRODUCT_TOP = /^(?:examples?|demos?|samples?|docs?|docs_src|documentation)\//i;
+const TEST_DATA_DIR = /(?:^|\/)(?:testdata|test[-_]data)\//i;
+
+// `rel` is relative to the component (or the repo), so a component rooted in examples/ still counts.
+export function isNonProductPath(rel: string): boolean {
+  return NON_PRODUCT_TOP.test(rel) || TEST_DATA_DIR.test(rel);
+}

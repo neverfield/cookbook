@@ -165,21 +165,17 @@ export function cfgActive(pred: string, features: Set<string> | null): boolean |
     i += m ? m[0].length : 0;
     return m?.[0] ?? "";
   };
-  const str = () => {
-    ws();
-    const m = pred.slice(i).match(/^"([^"]*)"/);
-    i += m ? m[0].length : 0;
-    return m?.[1] ?? null;
-  };
   const list = (): (boolean | null)[] => {
     const out: (boolean | null)[] = [];
     ws();
     if (pred[i] !== "(") return out;
     i++;
     for (ws(); i < pred.length && pred[i] !== ")"; ws()) {
+      const at = i;
       out.push(expr());
       ws();
       if (pred[i] === ",") i++;
+      else if (i === at) i++;
     }
     i++;
     return out;
@@ -195,11 +191,12 @@ export function cfgActive(pred: string, features: Set<string> | null): boolean |
     }
     if (pred[i] === "=") {
       i++;
-      const value = str();
-      if (value === null) return null;
-      if (name === "feature") return features ? features.has(value) : null;
-      if (name === "target_os") return value === "linux";
-      if (name === "target_family") return value === "unix";
+      const value = cfgValue(pred, i);
+      i = value.end;
+      if (value.text === null) return null;
+      if (name === "feature") return features ? features.has(value.text) : null;
+      if (name === "target_os") return value.text === "linux";
+      if (name === "target_family") return value.text === "unix";
       return null;
     }
     if (name === "unix" || name === "debug_assertions") return true;
@@ -208,6 +205,18 @@ export function cfgActive(pred: string, features: Set<string> | null): boolean |
   };
   const result = expr();
   return result;
+}
+
+// The value after `name =` in a cfg predicate, starting at `at`: a string literal's text, or null for
+// anything else, such as a macro's `$size` inside `macro_rules!`. Either way it ends past the token,
+// so the predicate parsers always move forward.
+function cfgValue(pred: string, at: number): { text: string | null; end: number } {
+  let i = at;
+  while (/\s/.test(pred[i] ?? "")) i++;
+  const str = pred.slice(i).match(/^"([^"]*)"/);
+  if (str) return { text: str[1], end: i + str[0].length };
+  const other = pred.slice(i).match(/^[^\s,()]*/)![0];
+  return { text: null, end: i + other.length };
 }
 
 // A crate's default features, with the features they turn on, from its Cargo.toml.
@@ -311,20 +320,17 @@ function cfgIsTest(pred: string): boolean {
     i += m ? m[0].length : 0;
     return m?.[0] ?? "";
   };
-  const skipStr = () => {
-    ws();
-    const m = pred.slice(i).match(/^"([^"]*)"/);
-    i += m ? m[0].length : 0;
-  };
   const list = (): boolean[] => {
     const out: boolean[] = [];
     ws();
     if (pred[i] !== "(") return out;
     i++;
     for (ws(); i < pred.length && pred[i] !== ")"; ws()) {
+      const at = i;
       out.push(expr());
       ws();
       if (pred[i] === ",") i++;
+      else if (i === at) i++;
     }
     if (pred[i] === ")") i++;
     return out;
@@ -342,8 +348,7 @@ function cfgIsTest(pred: string): boolean {
       return false;
     }
     if (pred[i] === "=") {
-      i++;
-      skipStr();
+      i = cfgValue(pred, i + 1).end;
       return false;
     }
     return name === "test";

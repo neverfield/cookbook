@@ -165,6 +165,8 @@ export interface ContractCommand {
   // language's convention. confidence: declared by the repo, derived from what it declares, or guessed.
   tier?: CommandTier;
   confidence?: "declared" | "derived" | "guessed";
+  // For an override: the commands the scan found for the same component and kind that it replaced.
+  replaces?: string[];
   // Literal variables the repo's CI workflow sets for the step that runs this command's script.
   env?: Record<string, string>;
   // When a convention fallback ran while CI specifies a different task-runner entry point, names it
@@ -182,7 +184,7 @@ export type CommandTier = "override" | "ci" | "environment" | "task_runner" | "m
 // evidence: the rows a ground rests on, by id, once they are recorded; the seal checks each exists.
 export type Ground =
   | { kind: "static_fact"; at: string; rule: string; evidence?: string[] }
-  | { kind: "experiment"; changed: "network" | "tool" | "fault" | "type_error" | "files" | "commit"; control: string; runs?: GroundRun[]; evidence?: string[] }
+  | { kind: "experiment"; changed: "network" | "tool" | "fault" | "type_error" | "lint_violation" | "files" | "commit"; control: string; runs?: GroundRun[]; evidence?: string[] }
   | { kind: "faithful_run"; place: "container" | "disposable_vm" | "host"; toolchain: string; command: CommandTier | "unknown"; signature: string; evidence?: string[] };
 
 // One run of an experiment, in order: whether the network was cut, how it ended, and the cause
@@ -986,6 +988,9 @@ export interface ComponentLevel {
   scenarios: { id: ScenarioId; label: string; level: Level | null; couldBe: Level | null; unproven: boolean }[];
   // How many source files the fault check reached out of the component's source files, when recorded.
   faultReach?: FaultReach | null;
+  // What the scan took the component for, from what (policy or the repo's structure), and the signals
+  // it read: a library is exempt from the service checks, a service or app is held to them.
+  archetype?: { kind: AuditArchetypeRecord["archetype"]; source: "policy" | "structural"; exempt: AuditArchetypeRecord["exempt"]; signals: string[] } | null;
 }
 
 export interface ReportAction {

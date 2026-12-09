@@ -61,6 +61,32 @@ export function isInheritedSecretEnv(name: string): boolean {
   return ACCOUNT_CREDENTIAL.test(name) || SECRET_ENV_NAME.test(name) || INHERITED_SECRET_ENV.test(name);
 }
 
+// Git config the host's shell injects on the command line (Cursor Cloud Agent VMs set
+// GIT_CONFIG_COUNT=1 with a KEY_0/VALUE_0 pair). It is one unit: the secret filter would take
+// GIT_CONFIG_KEY_0 and leave a count with no key, and every git command, the audit's identity check
+// among them, then fails with "missing config key". Its values can carry auth headers, and the audit
+// sets its own git config, so none of it reaches the repo's commands.
+export const HOST_GIT_CONFIG_ENV = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/;
+
+// Where installed toolchains live, which a throwaway HOME would otherwise hide: rustup's cargo and
+// rustc proxies find no toolchain without RUSTUP_HOME ("rustup could not choose a version of cargo
+// to run"). These name installed tools only; caches, such as cargo's registry under CARGO_HOME, stay
+// in the throwaway home, so an install still starts clean.
+export const TOOLCHAIN_HOMES = ["RUSTUP_HOME", "GOROOT", "JAVA_HOME", "DOTNET_ROOT", "PYENV_ROOT", "RBENV_ROOT", "VOLTA_HOME", "ASDF_DIR", "ASDF_DATA_DIR", "MISE_DATA_DIR", "SDKMAN_DIR"];
+
+// The toolchain homes to carry into a throwaway home: those this shell sets, and rustup's default
+// (~/.rustup) when it is installed there and RUSTUP_HOME isn't set.
+export function toolchainHomes(env: Record<string, string | undefined> = process.env, exists: (p: string) => boolean = existsSync): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of TOOLCHAIN_HOMES) {
+    const v = env[key];
+    if (v) out[key] = v;
+  }
+  const home = env["HOME"];
+  if (!out["RUSTUP_HOME"] && home && exists(join(home, ".rustup", "toolchains"))) out["RUSTUP_HOME"] = join(home, ".rustup");
+  return out;
+}
+
 // Names that scrubbedEnv({ inheritEnv: true }) strips unless whitelisted in --registry-env.
 export function strippedInheritedEnv(env: Record<string, string | undefined> = process.env, registryEnv: string[] = []): string[] {
   const named = new Set(registryEnv);
@@ -91,16 +117,16 @@ export function scrubbedEnv(opts: EnvOptions = {}): Record<string, string> {
     // The audit's own settings, the seal key among them, never reach the repo's code.
     // Secret-named variables are stripped unless explicitly whitelisted in --registry-env.
     for (const [k, v] of Object.entries(process.env)) {
-      if (v !== undefined && !k.startsWith("SA_") && (named.has(k) || !isInheritedSecretEnv(k))) all[k] = v;
+      if (v !== undefined && !k.startsWith("SA_") && !HOST_GIT_CONFIG_ENV.test(k) && (named.has(k) || !isInheritedSecretEnv(k))) all[k] = v;
     }
     const bin = join(home, "bin");
     ensureDir(bin);
     if (!opts.allowSudo) sudoShim(bin);
     // A throwaway home, so ~/.ssh, ~/.aws, ~/.npmrc and gh's login aren't where the repo looks.
     ensureDir(join(home, "tmp"));
-    return { ...all, ...homeEnv(home), PATH: `${bin}:${opts.pathEnv ?? all.PATH ?? "/usr/bin:/bin"}`, ...(opts.extra ?? {}) };
+    return { ...toolchainHomes(), ...all, ...homeEnv(home), PATH: `${bin}:${opts.pathEnv ?? all.PATH ?? "/usr/bin:/bin"}`, ...(opts.extra ?? {}) };
   }
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = { ...toolchainHomes() };
   for (const key of PASS_THROUGH) {
     const v = process.env[key];
     if (v !== undefined) env[key] = v;

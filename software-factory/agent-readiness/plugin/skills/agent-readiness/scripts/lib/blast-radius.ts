@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isNonProductPath } from "./languages/test-paths.ts";
 import type { Profile, SafetyFinding } from "./types.ts";
 import { exists, listFiles, ownSkillPath, readJson, readText } from "./util.ts";
 
@@ -51,7 +52,7 @@ export interface CodeownersReport {
 export interface WorkflowPermissionAudit {
   file: string;
   topLevelPermissions: string | Record<string, string> | null;
-  jobs: { name: string; permissions: string | Record<string, string> | null; isDeploy: boolean; hasEnvironmentGate: boolean }[];
+  jobs: { name: string; permissions: string | Record<string, string> | null; isDeploy: boolean; uploadsSarif?: boolean; hasEnvironmentGate: boolean }[];
   hasExplicitMinimalPermissions: boolean;
   usesOidc: boolean;
   staticSecrets: string[];
@@ -293,7 +294,8 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
   const coFile = CODEOWNERS_LOCATIONS.find((rel) => exists(join(tree, rel))) ?? null;
   const targets: { category: SensitivePathCategory; path: string }[] = [];
   for (const cat of SENSITIVE_CATEGORIES) {
-    const hits = files.filter(cat.match).sort();
+    // An examples/auth/ demo or a docs snippet is no production path to own.
+    const hits = files.filter((f) => cat.match(f) && !isNonProductPath(f)).sort();
     if (hits.length > 0) {
       targets.push({ category: cat.category, path: cat.representative(hits) });
     }
@@ -339,7 +341,16 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
 // 3. CI job minimal permissions & OIDC usage
 // ---------------------------------------------------------------------------
 
-const DEPLOY_JOB_RE = /\b(deploy|publish|release|terraform\s+apply|kubectl\s+apply|helm\s+upgrade|vercel\s+--prod|fly\s+deploy|aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|npm\s+publish)\b/i;
+// A job ships something when its name says so or a step does: a deploy or publish command, a cloud
+// login, or a release action. The bare words in a comment ("both projects publish static binaries"),
+// a download URL (".../releases/download/...") or an input name (`cosign-release:`) don't.
+const DEPLOY_STEP_RE = /\b(terraform\s+apply|kubectl\s+apply|helm\s+(?:upgrade|install)|vercel\s+[^\n]*--prod|fly(?:ctl)?\s+deploy|(?:npm|pnpm|yarn|cargo|poetry|uv|gem|dotnet\s+nuget)\s+(?:[\w-]+\s+)*publish|twine\s+upload|gh\s+release\s+(?:create|upload)|docker\s+(?:image\s+)?push|aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|actions\/deploy-pages|pypa\/gh-action-pypi-publish|softprops\/action-gh-release)\b|^\s*-?\s*run:\s*[^\n]*\b(?:deploy|publish|release)\b/im;
+const DEPLOY_JOB_NAME = /^(?:deploy|publish|release)\b/i;
+// The code-scanning upload that `security-events: write` exists for (CodeQL, Scorecard, zizmor,
+// Grype, gitleaks and other SARIF producers): the minimal scope for the job, not a broad one.
+const SARIF_UPLOAD_RE = /codeql-action\/(?:upload-sarif|analyze)\b|\bsarif_file\s*:|\bpublish_results\s*:\s*true\b|--format[ =]sarif\b|\.sarif\b/i;
+
+const withoutComments = (body: string) => body.split("\n").map((l) => (/^\s*#/.test(l) ? "" : l.replace(/\s+#.*$/, ""))).join("\n");
 const OIDC_ACTION_RE = /\b(aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|workload_identity_provider|role-to-assume|--provenance|id-token\s*:\s*write)\b/i;
 const STATIC_CLOUD_SECRET_RE = /\$\{\{\s*secrets\.(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|GOOGLE_CREDENTIALS|AZURE_CREDENTIALS|DEPLOY_KEY|PROD_[A-Z0-9_]+)\s*\}\}/g;
 const BROAD_WRITE_SCOPES = new Set(["contents", "packages", "deployments", "actions", "security-events", "administration"]);
@@ -399,7 +410,8 @@ export function auditGithubWorkflowPermissions(file: string, text: string): Work
     jobs.push({
       name: currentJob.name,
       permissions: currentJob.permissions,
-      isDeploy: DEPLOY_JOB_RE.test(joined) || /^(?:deploy|publish|release)\b/i.test(currentJob.name),
+      isDeploy: DEPLOY_JOB_NAME.test(currentJob.name) || DEPLOY_STEP_RE.test(withoutComments(joined)),
+      uploadsSarif: SARIF_UPLOAD_RE.test(withoutComments(joined)),
       hasEnvironmentGate: currentJob.hasEnvironmentGate,
     });
     currentJob = null;
@@ -472,7 +484,7 @@ export function auditGithubWorkflowPermissions(file: string, text: string): Work
       issues.push(`${file} job "${job.name}" grants permissions: write-all`);
     }
     if (!job.isDeploy) {
-      const broad = broadWriteScopesIn(job.permissions ?? topLevelPermissions);
+      const broad = broadWriteScopesIn(job.permissions ?? topLevelPermissions).filter((scope) => !(scope === "security-events" && job.uploadsSarif));
       if (broad.length > 0) {
         issues.push(`${file} non-deploy job "${job.name}" grants write permissions (${broad.join(", ")})`);
       }

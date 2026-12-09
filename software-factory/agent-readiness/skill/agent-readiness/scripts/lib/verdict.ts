@@ -68,7 +68,15 @@ function placeFailure(rubric: Rubric, ev: Evidence, check: string): Judgement {
 // check: the check the row is scored for, when that isn't the row's own.
 export function judge(ev: Evidence, rubric: Rubric, check = ev.checkId): Judgement {
   const blocked = blockedBy(ev);
-  if (blocked) return { verdict: "blocked", reason: ev.where === "container" ? `${blocked}, a limit of the audit's environment rather than a repo defect` : `${blocked}, an environment limit rather than a repo defect; Level 1 needs a clean container` };
+  if (blocked) {
+    if (ev.where === "container") return { verdict: "blocked", reason: `${blocked}, a limit of the audit's environment rather than a repo defect` };
+    // Where to go instead is worth saying only for a check Level 1 rests on, run somewhere that
+    // can't prove it: a disposable VM the rubric counts already is such a place, and a planted-fault
+    // or service check isn't settled by moving.
+    const proves = ev.where === "disposable_vm" && provingPlace(rubric).includes("disposable VM");
+    const move = needsContainer(rubric, check) && !proves ? `; Level 1 needs ${provingPlace(rubric)}` : "";
+    return { verdict: "blocked", reason: `${blocked}, an environment limit rather than a repo defect${move}` };
+  }
   if (ev.result === "blocked") return { verdict: "blocked", reason: ev.summary };
   if (ev.result === "not_run") {
     if (ev.exempt) return { verdict: "pass", reason: ev.summary };

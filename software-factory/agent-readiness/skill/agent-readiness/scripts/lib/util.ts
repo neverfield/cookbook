@@ -399,6 +399,33 @@ export function fail(message: string, code = 1): never {
   throw err;
 }
 
+// The line printed for an error. fail() and a failed git or gh call raise a message for the reader;
+// a RangeError, TypeError and the like is a bug in the scripts, so it names the error and the first
+// frame inside them, which a bare "Invalid array length" never tells a reader or a bug report.
+export function errorLine(e: Error & { exitCode?: number }): string {
+  if (e.exitCode !== undefined || e.name === "Error" || !e.name) return e.message;
+  const frame = (e.stack ?? "").split("\n").map((l) => l.match(/\/(scripts\/(?:lib\/)?[^\s:()]+\.ts):(\d+)/)).find(Boolean);
+  const where = frame ? ` at ${frame[1]}:${frame[2]}` : "";
+  return `internal error (${e.name}: ${e.message}${where}). This is a bug in the readiness scripts; please report it with this line.`;
+}
+
+// How to add one missing toolchain pin, from its description: each names its own file, as in
+// "the Rust toolchain (rust-toolchain.toml)" or "the pnpm version (packageManager in package.json)",
+// so a Rust or Go repo is never told to edit a package.json it doesn't have.
+export function pinAdvice(missing: string): string {
+  if (/\bNode\b/.test(missing)) return "add `.nvmrc` with the Node major version, or `engines.node` in `package.json`";
+  const where = missing.match(/\(([^)]+)\)/)?.[1];
+  if (!where) return `pin ${missing}`;
+  const field = where.match(/^(\S+) in (\S+)$/);
+  return field ? `set \`${field[1]}\` in \`${field[2]}\` for ${missing.replace(/\s*\([^)]*\)/, "")}` : `add \`${where}\` for ${missing.replace(/\s*\([^)]*\)/, "")}`;
+}
+
+// Where the missing pins go, for a finding's location: the files they name.
+export function pinLocation(missing: string[]): string {
+  const files = missing.map((m) => (/\bNode\b/.test(m) ? ".nvmrc" : (m.match(/\(([^)]+)\)/)?.[1] ?? "").replace(/^\S+ in /, ""))).filter(Boolean);
+  return [...new Set(files)].join(" / ") || "toolchain pin";
+}
+
 export function uniq<T>(items: T[]): T[] {
   return [...new Set(items)];
 }

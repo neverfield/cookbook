@@ -1,7 +1,7 @@
-import { isAbsolute, join, normalize } from "node:path";
+import { isAbsolute, join, normalize, relative } from "node:path";
 import { LANGUAGES, ecosystemOf, languageOf } from "./languages/index.ts";
 import type { ContractContext, SharedRootHooks, ToolchainCopy, ToolSetup } from "./languages/language.ts";
-import { POETRY_ENV, VENV, poetryVersion, testGroups } from "./languages/python.ts";
+import { POETRY_ENV, VENV, poetryVersion, testGroups, venvBinOf } from "./languages/python.ts";
 import { bundleGemfileOfCommand, rubyLockfileFor } from "./languages/ruby.ts";
 import type { Rubric } from "./rubric.ts";
 import type { CommandKind, Component, ContractCommand, PackageManager, Profile, SafetyFinding } from "./types.ts";
@@ -449,12 +449,17 @@ export function isTrivialCommand(raw: string, scripts: Record<string, string> = 
 // split at && and ; with a leading `cd <dir>` dropped.
 function commandsOn(line: string): string[] {
   const spans = [...line.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
-  const run = line.match(/^\s*-?\s*run:\s*(.+)$/)?.[1]?.trim();
+  // A YAML key that holds a command: a workflow's `run:`, a pre-commit hook's `entry:`, a task
+  // runner's `cmd:` or `command:`.
+  const run = line.match(/^\s*-?\s*(?:run|entry|cmd|command|script):\s*(.+)$/)?.[1]?.trim().replace(/^(['"])(.*)\1$/, "$2");
   // A manifest's script entry, such as `"test": "node --test test/",` in package.json.
   const entry = line.match(/^\s*"[\w:.-]+"\s*:\s*("(?:[^"\\]|\\.)*")\s*,?\s*$/)?.[1];
   const script = entry ? (JSON.parse(entry) as string).trim() : null;
   const whole = [...spans, ...(run ? [run] : []), ...(script ? [script] : []), line.trim().replace(/^[-*]\s+/, "").replace(/^\$\s+/, "")];
-  return [...whole, ...whole.flatMap((c) => c.split(/\s*(?:&&|;)\s*/)).filter((c) => !/^cd\s/.test(c))].map((c) => c.trim()).filter(Boolean);
+  const all = [...whole, ...whole.flatMap((c) => c.split(/\s*(?:&&|;)\s*/)).filter((c) => !/^cd\s/.test(c))].map((c) => c.trim()).filter(Boolean);
+  // The same command without trailing `$VAR` arguments, which pass extra flags set elsewhere (a CI
+  // matrix, a script's "$@"): leaving them out runs the command every cell runs.
+  return [...all, ...all.map((c) => c.replace(/(?:\s+"?\$(?:\{[\w@]+\}|[\w@]+)"?)+$/, "")).filter((c, i) => c && c !== all[i])];
 }
 
 // Every command, from the CLI or a committed config.json: one that passes whatever the repo does
@@ -523,7 +528,8 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
   if (citedFile && escapes(citedFile)) fail(`--source ${input.source} points outside the repository.`);
   const dir = (d: string) => d.replace(/^\.\//, "").replace(/\/+$/, "") || ".";
   const script = scriptOf(input.command);
-  const same = cmds.find((c) => c.component === input.component && dir(c.cwd) === dir(input.cwd) && (c.command.trim() === input.command.trim() || (script !== null && scriptOf(c.command) === script)));
+  const bare = (cmd: string) => cmd.trim().replace(/^PATH="\$PWD\/[^"]*:\$PATH"\s+/, "");
+  const same = cmds.find((c) => c.component === input.component && dir(c.cwd) === dir(input.cwd) && (bare(c.command) === bare(input.command) || (script !== null && scriptOf(c.command) === script)));
   if (same) fail(`${same.id} already runs ${script ? `the ${script} script` : "this command"} for ${input.component === "*" ? "the repo" : input.component} (\`${same.command}\`), so it would run twice. Leave it out of the contract.`);
   const comp = profile?.components.find((c) => c.id === input.component) ?? profile?.components.find((c) => dir(c.path) === dir(input.cwd));
   refuseTrivial(input.command, comp?.scripts ?? {});
@@ -532,9 +538,42 @@ export function addContractCommand(cmds: ContractCommand[], rawInput: { kind: Co
   let id = base;
   let i = 2;
   while (cmds.some((c) => c.id === id)) id = `${base}-${i++}`;
-  const cmd = checkOnlyCommand({ id, timeoutSec: input.timeoutSec ?? 600, ...input, tier: "override", confidence: input.source === "agent" ? "guessed" : "declared" }, comp?.scripts ?? {}, comp?.packageManager ?? profile?.packageManager ?? null);
+  const cmd = withVenvPath(checkOnlyCommand({ id, timeoutSec: input.timeoutSec ?? 600, ...input, tier: "override", confidence: input.source === "agent" ? "guessed" : "declared" }, comp?.scripts ?? {}, comp?.packageManager ?? profile?.packageManager ?? null), comp, profile);
   cmds.push(cmd);
+  const kept = applyOverrides(cmds);
+  cmds.splice(0, cmds.length, ...kept);
   return cmd;
+}
+
+// A Python component's tools (ruff, mypy, pytest) live in the virtualenv the audit's install makes,
+// which nothing activates: a command the repo documents bare, such as `mypy pkg` or
+// `bash scripts/lint.sh`, would find none of them. It runs with that virtualenv first on PATH, as
+// CI's activated environment does; one that names its interpreter or runner already is left alone.
+function withVenvPath(cmd: ContractCommand, comp: Component | undefined, profile: Profile | null): ContractCommand {
+  const bin = comp ? venvBinOf(comp, profile?.packageManager ?? null) : null;
+  if (!bin || /^PATH=/.test(cmd.command) || /(?:^|[\s/])(?:\.venv|\.readiness-venv)\/bin\//.test(cmd.command) || /^(?:uv|uvx|poetry|pdm|pipenv|hatch)\s/.test(cmd.command)) return cmd;
+  const rel = relative(normalize(cmd.cwd), bin) || ".";
+  return { ...cmd, command: `PATH="$PWD/${rel}:$PATH" ${cmd.command}`, reason: `${cmd.reason}; runs with ${comp!.id}'s virtualenv (${bin}) first on PATH` };
+}
+
+// A command added with `contract add` or the reviewed command config is the most authoritative
+// source for its component and kind (references/levels.md), so it replaces what the scan found for
+// the same pair rather than running beside it: otherwise the scan's command still decides the tests,
+// the flake guard, the service checks and the planted faults. Each override records the commands it
+// replaced, so the report says "replaces" only when it did. A fallback for a replaced command goes
+// with it. Doctor commands are version probes and are never replaced.
+export function applyOverrides(cmds: ContractCommand[]): ContractCommand[] {
+  const key = (c: ContractCommand) => `${c.component}\u0000${c.kind}`;
+  const overrides = new Map<string, ContractCommand[]>();
+  for (const c of cmds) if (c.tier === "override" && c.kind !== "doctor") overrides.set(key(c), [...(overrides.get(key(c)) ?? []), c]);
+  const dropped = new Set<string>();
+  for (const c of cmds) {
+    const by = overrides.get(key(c));
+    if (!by || c.tier === "override") continue;
+    dropped.add(c.id);
+    for (const o of by) if (!(o.replaces ?? []).includes(c.command)) o.replaces = [...(o.replaces ?? []), c.command];
+  }
+  return cmds.filter((c) => !dropped.has(c.id) && !(c.fallbackFor && dropped.has(c.fallbackFor)));
 }
 
 // The package managers of the assessed components, each with the folder that pins its version.

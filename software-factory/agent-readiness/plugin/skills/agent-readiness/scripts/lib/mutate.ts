@@ -6,7 +6,7 @@ import type { FileStratum } from "./languages/fault-sites.ts";
 import { languageOf } from "./languages/index.ts";
 import { DEFAULT_TYPE_CANARY_DIRS, LINT_CANARIES, TYPE_CANARIES, lintCanaryLineFor, selectDistinctDirSites, typeCanaryLineFor, withCanary } from "./languages/probes.ts";
 import type { CanarySite } from "./languages/probes.ts";
-import { isTestFile } from "./languages/test-paths.ts";
+import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
 import type { Component, FaultEstimate, Language, Mutant } from "./types.ts";
 import { lastChanged, listFiles, readText, sha256 } from "./util.ts";
 
@@ -85,16 +85,18 @@ export function sourceFiles(tree: string, comp: Component): string[] {
   const ext = sourceExtFor(comp.language);
   if (!hooks || !ext) return [];
   return inComponent(listFiles(tree), comp.path)
-    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f))
+    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f))
     .sort();
 }
+
+const nonProduct = (comp: Component, f: string) => isNonProductPath(comp.path === "." ? f : f.slice(comp.path.length + 1));
 
 // The source files the component's tests cover, by its language file: for JavaScript and Python,
 // the files they import, directly, through path aliases, or through barrel files that re-export them.
 export function targetFiles(tree: string, comp: Component): string[] {
   const hooks = hooksFor(comp.language);
   if (!hooks) return [];
-  return [...new Set(hooks.covered(tree, comp, testFiles(tree, comp), inComponent(listFiles(tree), comp.path)))].filter((f) => hooks.isSource(f) && !hooks.isTest(f)).sort();
+  return [...new Set(hooks.covered(tree, comp, testFiles(tree, comp), inComponent(listFiles(tree), comp.path)))].filter((f) => hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f)).sort();
 }
 
 // For each file, the test files that reach it, so a fault's run can be narrowed to them; null for

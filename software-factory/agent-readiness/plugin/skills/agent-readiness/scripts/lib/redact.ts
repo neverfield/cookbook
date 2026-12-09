@@ -115,8 +115,13 @@ export function describesItself(value: string): boolean {
   return words.some((w) => SELF_DESC_WORD.test(w.toLowerCase()));
 }
 
+// A value a template or the shell fills in when it runs, so not a literal at all: a Go, Jinja or
+// Handlebars expression (`{{.Env.MACOS_SIGN_PASSWORD}}`), a command substitution, or a path built
+// from a variable (`$KEY_DIR/private-key.pem`).
+export const RUNTIME_VALUE = /\{\{[^}]*\}\}|^\$\(|^\$\{?[A-Za-z_]\w*\}?(?:[/.:-]|$)/;
+
 export function placeholderValue(name: string, value: string): boolean {
-  return PLACEHOLDER.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || namesItself(name, value);
+  return PLACEHOLDER.test(value) || RUNTIME_VALUE.test(value) || REDACTED.test(value) || STYLE_DESCRIPTOR.test(value) || namesItself(name, value);
 }
 
 export function isSecretEnvAssignmentName(name: string): boolean {

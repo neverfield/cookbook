@@ -329,6 +329,18 @@ export function truncateSummary(text: string, max: number): string {
   return `${clean.slice(0, end).replace(/[\s,;:-]+$/, "")}…`;
 }
 
+// What each component was taken for and why, so a reader can see why the service checks did or
+// didn't apply: "fastapi: library (structural; Python package [build-system] ...)".
+export function archetypeLine(r: ReportJson): string | null {
+  const typed = r.components.included.filter((c) => c.archetype);
+  if (!typed.length) return null;
+  return `Archetypes: ${typed.map((c) => {
+    const a = c.archetype!;
+    const why = a.signals.slice(0, 3).join("; ") + (a.signals.length > 3 ? `; and ${a.signals.length - 3} more` : "");
+    return `${c.id}: ${a.kind}${a.exempt ? ", exempt from the service checks" : ""} (${a.source === "policy" ? "set in .agent-readiness/policy.json" : "from the repo's structure"}${why ? `: ${why}` : ""})`;
+  }).join("; ")}. Set components.<id>.archetype in .agent-readiness/policy.json to correct one.`;
+}
+
 // Summary of source-file fault reach across components, when recorded on report.json.
 export function faultReachLine(r: ReportJson): string | null {
   const reached = r.components.included.filter((c) => c.faultReach && c.faultReach.total > 0);

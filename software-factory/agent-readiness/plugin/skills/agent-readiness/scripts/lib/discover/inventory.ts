@@ -1,5 +1,6 @@
 import { basename, dirname } from "node:path";
 import { manifestRules } from "../languages/index.ts";
+import { isTestFile } from "../languages/test-paths.ts";
 
 // Every folder that holds a manifest, by every language's manifest rule, including folders the
 // scan doesn't treat as projects (marked with the folder name that skips them). Placement then has
@@ -95,7 +96,9 @@ export interface StructuralArtifacts {
   entryPoints: string[];
 }
 
-const MIGRATION_PATH = /(^|\/)(?:migrations?|db\/migrate|prisma\/migrations|alembic\/versions|flyway|liquibase|drizzle)\//i;
+// Migration folders, and SQL or CQL files under a schema/ folder (schema/postgresql/v12/.../*.sql).
+// A test file in one (scheduler/migration/identity_test.go) tests code; it migrates nothing.
+const MIGRATION_PATH = /(^|\/)(?:migrations?|db\/migrate|prisma\/migrations|alembic\/versions|flyway|liquibase|drizzle)\/|(^|\/)schemas?\/.+\.(?:sql|cql)$/i;
 const COMPOSE_FILE = /(^|\/)(?:\.agent-readiness\/compose\.test\.ya?ml|(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml)$/i;
 const DOCKERFILE = /(^|\/)Dockerfile(?:\.[\w.-]+)?$/;
 const API_SPEC_FILE = /(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json)$|\.proto$|\.(?:graphql|gql)$|\.schema\.json$/i;
@@ -121,7 +124,7 @@ export function componentFiles(files: string[], dir: string, otherComponentDirs:
 export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = []): StructuralArtifacts {
   const owned = componentFiles(files, dir, otherComponentDirs, submodules);
   return {
-    migrations: owned.filter((f) => MIGRATION_PATH.test(f)),
+    migrations: owned.filter((f) => MIGRATION_PATH.test(f) && !isTestFile(f) && !/_test\.\w+$|(?:^|\/)[^/]+Test\.\w+$|\.(?:test|spec)\.\w+$/.test(f)),
     composeFiles: owned.filter((f) => COMPOSE_FILE.test(f)),
     dockerfiles: owned.filter((f) => DOCKERFILE.test(f)),
     apiSpecs: owned.filter((f) => API_SPEC_FILE.test(f)),

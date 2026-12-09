@@ -16,6 +16,12 @@ const PORTS: Record<string, string> = {
   "11211": "Memcached",
 };
 
+// Linux hands out ports from 32768 up (IANA's range starts at 49152) to sockets that ask for any free
+// one; a known service's port is never there.
+export function isEphemeralPort(port: string): boolean {
+  return !PORTS[port] && Number(port) >= 32768;
+}
+
 // The words that show the output itself named the service on a port, not just the port.
 const NAMED: Record<string, RegExp> = {
   "5432": /postgres/i,
@@ -597,6 +603,15 @@ export function goFailingBlocks(output: string): string {
   return out.join("\n");
 }
 
+// The internet host a failing test's own lines name, read the way diagnose() reads them: from the
+// failing tests' blocks (Go -v), or the failing part of the output, never from a passing test's logs,
+// whose URL literals are test data.
+export function failingTestHost(rawOutput: string): string | null {
+  const clean = withoutMavenWarnings(rawOutput.replace(/\x1b\[[0-9;]*m/g, ""));
+  const goBlocks = goFailingBlocks(clean);
+  return externalHost(goBlocks.trim() ? goBlocks : failingPart(clean));
+}
+
 export function externalHost(output: string): string | null {
   for (const line of output.split("\n")) {
     if (HELP_LINE.test(line)) continue;
@@ -668,7 +683,10 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const python = pythonMismatch(output);
   if (python) return { cause: "missing_tool", detail: python };
   if (PLAYWRIGHT.test(output)) return { cause: "missing_tool", detail: "Playwright's browsers are not installed" };
-  const refused = output.match(/ECONNREFUSED (?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d+)|connect(?:ion)? refused[^\n]*?:(\d{2,5})|(?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d{2,5})[^\n]*?connect(?:ion)? refused/i);
+  // A port in the ephemeral range that no known service uses is one the test bound itself, as Go's
+  // httptest servers and closed listeners do, and changes from run to run: no service the machine
+  // lacks.
+  const refused = [...output.matchAll(/ECONNREFUSED (?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d+)|connect(?:ion)? refused[^\n]*?:(\d{2,5})|(?:127\.0\.0\.1|::1|localhost|\[::1\]):(\d{2,5})[^\n]*?connect(?:ion)? refused/gi)].find((m) => !isEphemeralPort(m[1] ?? m[2] ?? m[3]));
   if (refused) {
     const port = refused[1] ?? refused[2] ?? refused[3];
     const service = PORTS[port] ?? `a service on port ${port}`;

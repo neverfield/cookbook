@@ -302,6 +302,8 @@ function offlinePart(audit: Audit, rubric: Rubric, evs: Evidence[], cmd: Audit["
   if (from) return { state: "unknown", reason: `${UNDETERMINED}the test run fetched a dependency or plugin from ${from} with the network cut, which is a gap in the install rather than tests that need the network; an install that fetches everything the tests use would settle it`, evidence: ids(first, ev) };
   const conf = latest(audit.evidence.filter((e) => e.condition === "clean.offline" && e.component === cmd.component && e.command === cmd.command && e.cwd === cmd.cwd));
   const cv = conf ? verdictOf(conf, rubric) : null;
+  const confFrom = conf && conf.result !== "pass" ? conf.diagnosis?.fetchFrom : undefined;
+  if (confFrom) return { state: "unknown", reason: `${UNDETERMINED}the second run with the network cut tried to fetch a dependency, plugin or toolchain from ${confFrom}, which is a gap in what the install left in place rather than tests that need the network; an install that fetches everything the tests use would settle it`, evidence: ids(first, ev, conf) };
   if (conf && cv === "repo_fault") {
     const fromConf = conf.attribution?.grounds?.find((g): g is Extract<Ground, { kind: "experiment" }> => g.kind === "experiment" && g.changed === "network" && Boolean(g.runs?.length));
     const runs = fromConf?.runs ?? [

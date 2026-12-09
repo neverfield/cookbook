@@ -3,7 +3,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import type { CiCommand } from "../plan/ci.ts";
 import type { Component, ContractCommand, Profile } from "../types.ts";
 import { exists, lastNumber, readText, shellQuote, workspaceDirs } from "../util.ts";
-import { ciForPath, ciMakeTest, isRunnableCiCommand, makefileTargetCommands, splitLeadingEnv, workflowRank } from "./ci-helpers.ts";
+import { ciForPath, ciMakeTest, isRunnableCiCommand, makefileTargetCommands, splitLeadingEnv, stepRank, workflowRank } from "./ci-helpers.ts";
 import { quotedLines, sitesForLine } from "./fault-sites.ts";
 import { importedFiles, plantable, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef } from "./language.ts";
@@ -976,14 +976,17 @@ function ciPythonInstall(ci: CiCommand[] | undefined, tree: string, paths: strin
     const steps = ciForPath(ci, tree, path).filter((c) => workflowRank(c.file) < 3);
     const testJobs = new Set<string>();
     for (const c of steps) {
-      if (!c.job) continue;
-      if (matchCiPython(c, "python3") !== null) {
+      if (!c.job || stepRank(c) >= 2) continue;
+      if (matchCiPython(c, "python3") !== null || matchCiPythonScript(c, tree, path) !== null) {
         testJobs.add(`${c.file}\u0000${c.job}`);
       } else if (ciMakeTest([c], tree, path, PY_MAKE_RUNNER) !== null) {
         testJobs.add(`${c.file}\u0000${c.job}`);
       }
     }
     for (const c of steps) {
+      // A step behind its own `if:` installs for some matrix cells only, such as the lowest supported
+      // version of a dependency; running it on every install would change what the lockfile pins.
+      if (c.conditional) continue;
       if (testJobs.size > 0 && c.job) {
         if (!testJobs.has(`${c.file}\u0000${c.job}`)) continue;
       } else if (c.job && NON_TEST_JOB.test(c.job)) {
@@ -1700,11 +1703,32 @@ function matchCiPython(c: CiCommand, pythonBin: string): string | null {
 
 const NON_HERMETIC_PY = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmark|bench)(?:$|[\s/:._=-])/i;
 
+// A CI step that runs one of the repo's own shell scripts which runs the tests, such as
+// `uv run --no-sync bash scripts/test-cov.sh`: the script as CI calls it, without the runner prefix.
+function matchCiPythonScript(c: CiCommand, tree: string, path: string): string | null {
+  if (workflowRank(c.file) >= 3 || !isRunnableCiCommand(c.command)) return null;
+  const { prefix, body } = splitLeadingEnv(c.command);
+  const unwrapped = body.replace(UV_RUN_PREFIX, "").replace(POETRY_RUN_PREFIX, "").trim();
+  const m = unwrapped.match(/^(?:(?:bash|sh)\s+)?((?:\.\/)?[\w./-]+\.sh)$/);
+  if (!m || (!/^(?:bash|sh)\s/.test(unwrapped) && !m[1].startsWith("./"))) return null;
+  const file = join(tree, c.cwd ?? path, m[1]);
+  if (!exists(file) || !PY_MAKE_RUNNER.test(readText(file))) return null;
+  return prefix ? `${prefix} ${unwrapped}` : unwrapped;
+}
+
+const rankPythonHit = (a: { c: CiCommand; index: number; cmd: string }, b: { c: CiCommand; index: number; cmd: string }) =>
+  workflowRank(a.c.file) - workflowRank(b.c.file) || stepRank(a.c) - stepRank(b.c) || Number(NON_HERMETIC_PY.test(a.cmd)) - Number(NON_HERMETIC_PY.test(b.cmd)) || a.index - b.index;
+
 function ciPythonTest(steps: CiCommand[], tree: string, path: string, pythonBin: string, venvBinDir: string): { command: string; source: string; env: Record<string, string> } | null {
   const hits = steps
-    .map((c, index) => ({ c, index, cmd: matchCiPython(c, pythonBin) }))
+    .map((c, index) => {
+      const direct = matchCiPython(c, pythonBin);
+      if (direct) return { c, index, cmd: direct };
+      const script = matchCiPythonScript(c, tree, path);
+      return { c, index, cmd: script ? `PATH="$PWD/${venvBinDir}:$PATH" ${script}` : null };
+    })
     .filter((x): x is { c: CiCommand; index: number; cmd: string } => x.cmd !== null)
-    .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(NON_HERMETIC_PY.test(a.cmd)) - Number(NON_HERMETIC_PY.test(b.cmd)) || a.index - b.index);
+    .sort(rankPythonHit);
   if (hits[0]) return { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}`, env: hits[0].c.env };
   const make = ciMakeTest(steps, tree, path, /\b(pytest|unittest|manage\.py\s+test|tox|nox|python3?\s+-m\s+[\w.]+\.tests?)\b/);
   if (make) {
@@ -1736,6 +1760,17 @@ function pythonModuleTest(dir: string): string | null {
   }
   const unique = [...new Set(candidates)];
   return unique.length === 1 ? unique[0] : null;
+}
+
+// The bin folder of the virtualenv the audit's install makes for a Python component, from the
+// repository root: .venv for uv and Poetry (a uv workspace has one, at its root), the audit's own
+// virtualenv for pip. Null for other components.
+export function venvBinOf(c: Component, profilePm: Profile["packageManager"]): string | null {
+  if (c.language !== "py") return null;
+  const pm = c.packageManager ?? profilePm;
+  const member = c.stack === "uv-workspace" && c.path !== "." && !c.packageManager;
+  const base = member ? "." : c.path;
+  return normalize(join(base, pm === "uv" || pm === "poetry" ? ".venv" : VENV, "bin"));
 }
 
 // uv sync and Poetry install into .venv; a uv workspace has one, at its root.
@@ -1951,7 +1986,7 @@ export const python: LanguageDef = {
       const hits = steps
         .map((c, index) => ({ c, index, cmd: matchCiPython(c, "python3") }))
         .filter((x): x is { c: CiCommand; index: number; cmd: string } => x.cmd !== null)
-        .sort((a, b) => workflowRank(a.c.file) - workflowRank(b.c.file) || Number(NON_HERMETIC_PY.test(a.cmd)) - Number(NON_HERMETIC_PY.test(b.cmd)) || a.index - b.index);
+        .sort(rankPythonHit);
       if (hits[0]) return { command: hits[0].cmd, source: `${hits[0].c.file}:${hits[0].c.line}` };
       return null;
     },

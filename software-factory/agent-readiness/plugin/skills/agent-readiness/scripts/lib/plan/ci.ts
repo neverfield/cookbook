@@ -18,6 +18,10 @@ export interface CiCommand {
   nonLinux?: boolean;
   // The enclosing GitHub Actions job key when present.
   job?: string;
+  // The step has its own `if:`, so it runs only in some matrix cells or events, not on every run.
+  conditional?: boolean;
+  // A `run:` input to an action (under `with:`), which the action runs its own way, not a run step.
+  actionInput?: boolean;
 }
 
 // CI configuration files recognized by the scan, including GitHub Actions, GitLab CI,

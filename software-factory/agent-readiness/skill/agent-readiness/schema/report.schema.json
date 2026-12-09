@@ -83,6 +83,7 @@
               "capReasons": { "type": "array", "items": { "$ref": "#/$defs/capReason" } },
               "settleBy": { "anyOf": [{ "$ref": "#/$defs/settleBy" }, { "type": "null" }] },
               "faultReach": { "anyOf": [{ "$ref": "#/$defs/faultReach" }, { "type": "null" }] },
+              "archetype": { "anyOf": [{ "type": "object", "required": ["kind", "source", "exempt", "signals"], "properties": { "kind": { "enum": ["library", "cli", "service", "app", "undetermined"] }, "source": { "enum": ["policy", "structural"] }, "exempt": { "anyOf": [{ "const": "library_component" }, { "type": "null" }] }, "signals": { "type": "array", "items": { "type": "string" } } } }, { "type": "null" }] },
               "scenarios": {
                 "type": "array",
                 "items": { "type": "object", "required": ["id", "label", "level", "couldBe", "unproven"], "properties": { "id": { "$ref": "#/$defs/activity" }, "level": { "anyOf": [{ "$ref": "#/$defs/level" }, { "type": "null" }] } } }

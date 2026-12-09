@@ -15,6 +15,7 @@ import { assignShares, changeCounts, shareUnder } from "./discover/ownership.ts"
 import type { ChangeCounts } from "./discover/ownership.ts";
 import { isCiFile } from "./plan/ci.ts";
 import { ownTestFiles } from "./plan/test-files.ts";
+import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
 
 export { pyproject, readPackageJson, uvWorkspaceMembers, yarnBerry };
 
@@ -714,7 +715,9 @@ function toolchain(tree: string, files: string[], pm: PackageManager | null, com
   const found: string[] = [];
   let missing: string[] = [];
   const isNode = exists(join(tree, "package.json"));
-  const isPy = files.some((f) => f.endsWith(".py"));
+  // Python's pin matters when a Python component is built and tested, not because a .py file sits in
+  // testdata/, an example or a helper script of a repo in another language.
+  const isPy = components.length ? components.some((c) => c.language === "py") : files.some((f) => f.endsWith(".py") && !isNonProductPath(f) && !isTestFile(f));
   const nodeLang = (c: Component) => c.language === "ts" || c.language === "js";
   if (isNode) nodePins(tree, ".", pm, "", found, missing);
   for (const c of components.filter((x) => x.packageManager && x.path !== ".")) {
@@ -922,7 +925,11 @@ const NODE_APP_DEPS = new Set([
 const NODE_DEV_APP_DEPS = new Set(["vite", "react-dom", "vue", "svelte", "next", "nuxt", "astro", "@sveltejs/kit", "storybook", "@storybook/react"]);
 const NODE_CLI_DEPS = new Set(["commander", "yargs", "oclif", "@oclif/core", "cac", "citty", "meow", "clipanion", "ink", "inquirer", "@clack/prompts"]);
 
-const PY_SERVICE_DEPS = /\b(fastapi|flask|starlette|tornado|aiohttp|sanic|litestar|falcon|celery|dramatiq|grpcio|uvicorn|gunicorn|hypercorn)\b/i;
+const PY_SERVICE_DEPS = /\b(fastapi|flask|starlette|tornado|aiohttp|sanic|litestar|falcon|grpcio)\b/i;
+// What runs a Python service or worker, rather than the framework it is written in.
+const PY_SERVER_RUNNERS = /\b(uvicorn|gunicorn|hypercorn|daphne|waitress|celery|dramatiq)\b/i;
+// Trove classifiers a package published for other developers declares.
+const PY_LIBRARY_CLASSIFIER = /Topic :: Software Development :: Libraries|Intended Audience :: Developers/;
 const PY_APP_DEPS = /\b(django|streamlit|gradio|dash|panel)\b/i;
 const GO_SERVICE_DEPS = /\b(github\.com\/gin-gonic\/gin|github\.com\/labstack\/echo|github\.com\/gofiber\/fiber|github\.com\/go-chi\/chi|github\.com\/gorilla\/mux|google\.golang\.org\/grpc)\b/;
 const GO_CLI_DEPS = /\b(github\.com\/spf13\/cobra|github\.com\/urfave\/cli)\b/;
@@ -1005,11 +1012,15 @@ function extractPyprojectRuntimeDeps(text: string): string {
   return out.join("\n");
 }
 
+// The modules go.mod requires directly. An `// indirect` requirement is a dependency of a dependency,
+// which says nothing about what the module itself does: a CLI that pulls in a registry client gets
+// its HTTP router too.
 function extractGoModRequires(text: string): string {
   const out: string[] = [];
   const lines = text.split("\n");
   let inBlock = false;
   for (const raw of lines) {
+    if (/\/\/\s*indirect\b/.test(raw)) continue;
     const clean = raw.replace(/\/\/.*$/, "").trim();
     if (!clean) continue;
     if (inBlock) {
@@ -1141,13 +1152,25 @@ function manifestBlobFor(tree: string, comp: Component, files: string[]): { runt
   return { runtimeText: runtimeChunks.join("\n"), allText: allChunks.join("\n"), pkg: null };
 }
 
+// Whether a store's client is named, as a package and not as the owner segment of a module path:
+// `github.com/minio/sha256-simd` is a hashing library its owner publishes, not the MinIO client, so a
+// match followed by "/" counts only when what follows is a major-version suffix (`go-redis/v9`).
+function namesPackage(re: RegExp, text: string): boolean {
+  const g = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+  for (const m of text.matchAll(g)) {
+    const after = text.slice(m.index! + m[0].length);
+    if (!after.startsWith("/") || /^\/v\d+(?![\w.-])/.test(after)) return true;
+  }
+  return false;
+}
+
 export function detectBackingStores(tree: string, comp: Component, files: string[], policy: LoadedPolicy | null = null): string[] {
   const found = new Set<string>();
   const resolved = componentPolicy(policy, comp.id);
   for (const s of resolved.backingStores) found.add(s);
   const { runtimeText } = manifestBlobFor(tree, comp, files);
   for (const p of BACKING_STORE_PATTERNS) {
-    if (p.re.test(runtimeText)) found.add(p.store);
+    if (namesPackage(p.re, runtimeText)) found.add(p.store);
   }
   const artifacts = structuralArtifacts(files, comp.path);
   for (const cf of artifacts.composeFiles) {
@@ -1221,9 +1244,10 @@ export function classifyComponentArchetype(
   if (artifacts.migrations.length > 0) serviceSignals.push(`database migrations (${artifacts.migrations[0]})`);
   if (artifacts.composeFiles.length > 0) serviceSignals.push(`compose file (${artifacts.composeFiles[0]})`);
   if (artifacts.apiSpecs.length > 0) serviceSignals.push(`API spec (${artifacts.apiSpecs[0]})`);
-  if (artifacts.dockerfiles.some((df) => /^\s*(?:EXPOSE|CMD|ENTRYPOINT)\b/m.test(readText(join(tree, df))))) {
-    serviceSignals.push(`runnable Dockerfile (${artifacts.dockerfiles[0]})`);
-  }
+  // A Dockerfile that exposes a port or checks its own health runs something to serve; an ENTRYPOINT
+  // or CMD alone doesn't say so, since a CLI's image has one too (`CMD ["--help"]`).
+  const servingDockerfile = artifacts.dockerfiles.find((df) => /^\s*(?:EXPOSE|HEALTHCHECK)\b/m.test(readText(join(tree, df))));
+  if (servingDockerfile) serviceSignals.push(`Dockerfile that exposes a port (${servingDockerfile})`);
   if (contract.some((c) => c.component === comp.id && c.kind === "start")) {
     serviceSignals.push("contract start command");
   }
@@ -1262,7 +1286,12 @@ export function classifyComponentArchetype(
       ambiguousDevSignals.push(`\`${devScript}\` script with devDependency ${devFramework} and no library packaging or runtime server dependency`);
     }
   } else if (comp.language === "py") {
-    const svcHit = runtimeText.match(PY_SERVICE_DEPS)?.[1];
+    const runner = runtimeText.match(PY_SERVER_RUNNERS)?.[1];
+    const framework = runtimeText.match(PY_SERVICE_DEPS)?.[1];
+    // A package published for other developers that builds on a web framework, as a framework or an
+    // extension does, is a library: it names the framework, but nothing in it runs a server.
+    const publishedLibrary = /^\[build-system\]/m.test(allText) && PY_LIBRARY_CLASSIFIER.test(allText);
+    const svcHit = runner ?? (framework && !(publishedLibrary && serviceSignals.length === 0) ? framework : undefined);
     if (svcHit) serviceSignals.push(`Python server dependency (${svcHit})`);
     const appHit = runtimeText.match(PY_APP_DEPS)?.[1];
     if (appHit) appSignals.push(`Python app framework (${appHit})`);
@@ -1270,7 +1299,9 @@ export function classifyComponentArchetype(
     if (/^\[project\.scripts\]|^\[tool\.poetry\.scripts\]|console_scripts/m.test(allText)) {
       cliSignals.push("Python console_scripts entry point");
     }
-    if (/^\[build-system\]/m.test(allText) && !svcHit && !appHit && !cliSignals.length) {
+    if (framework && !svcHit && !appHit) {
+      librarySignals.push(`Python package [build-system] published as a library (classifiers), built on ${framework} with no server runner, start command or deployment artifact`);
+    } else if (/^\[build-system\]/m.test(allText) && !svcHit && !appHit && !cliSignals.length) {
       librarySignals.push("Python package [build-system]");
     }
   } else if (comp.language === "go") {

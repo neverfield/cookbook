@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { removeTree } from "./teardown.ts";
 import { fail, nowIso, shellQuote } from "./util.ts";
 import type { Executor } from "./replay.ts";
 import type { Rubric } from "./rubric.ts";
@@ -606,7 +607,7 @@ export function checkHostMetadataEgress(timeoutMs = 500): MetadataEgressCheck {
 export function snapshotHomeCaches(homeDir: string, snapshotDir: string): boolean {
   if (!existsSync(homeDir)) return false;
   try {
-    rmSync(snapshotDir, { recursive: true, force: true });
+    removeTree(snapshotDir);
     mkdirSync(snapshotDir, { recursive: true });
     cpSync(homeDir, snapshotDir, { recursive: true, verbatimSymlinks: true });
     return true;
@@ -617,8 +618,10 @@ export function snapshotHomeCaches(homeDir: string, snapshotDir: string): boolea
 
 export function restoreHomeCaches(homeDir: string, snapshotDir: string): boolean {
   if (!existsSync(snapshotDir)) return false;
+  // Go keeps its module cache, and the toolchain GOTOOLCHAIN downloaded during the install, read-only,
+  // which a plain recursive remove stops on halfway; the next step would then find neither.
   try {
-    for (const entry of readdirSync(homeDir)) rmSync(join(homeDir, entry), { recursive: true, force: true });
+    for (const entry of readdirSync(homeDir)) removeTree(join(homeDir, entry));
     cpSync(snapshotDir, homeDir, { recursive: true, verbatimSymlinks: true });
     return true;
   } catch {
