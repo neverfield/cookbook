@@ -9,7 +9,7 @@ import { componentPolicy, loadPolicy, loadScopedPolicy } from "./policy.ts";
 import type { ResolvedComponentPolicy } from "./policy.ts";
 import { classifyComponentArchetype } from "./profile.ts";
 import type { ArchetypeClassification } from "./profile.ts";
-import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs, componentMigrationFiles, detectMigrationCommand } from "./service-checks.ts";
+import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs, componentMigrationFiles, detectMigrationCommand, hasDatabaseSignals } from "./service-checks.ts";
 import type { ServiceCheckReport } from "./service-checks.ts";
 import { serviceDefinition } from "./skill.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
@@ -3401,8 +3401,8 @@ export async function runServiceChecks(
       audit.serviceChecks[compId] = [...merged.values()];
       for (const r of records) {
         const isRuntime =
-          r.checkId === "service.emulated_deps" ||
-          r.checkId === "service.offline_stubs" ||
+          (r.checkId === "service.emulated_deps" && !r.details?.staticNoDeps) ||
+          (r.checkId === "service.offline_stubs" && !r.details?.staticNoDeps) ||
           r.checkId === "service.boot_smoke" ||
           (r.checkId === "service.migrations_and_contracts" && Boolean(r.details?.ranMigration));
         const exemptReason =
@@ -3517,7 +3517,7 @@ export async function runServiceChecks(
           component: compId,
           outcome: "pass",
           summary: `${compId} declares no backing stores requiring local emulation`,
-          details: {},
+          details: { staticNoDeps: true },
         });
       } else {
         records.push({
@@ -3679,8 +3679,13 @@ export async function runServiceChecks(
 
     // 4. service.migrations_and_contracts (migrations inside Executor + drift check with restore)
     const migrationCommand = detectMigrationCommand(tree, comp.path, comp.scripts);
-    const hasMigrations = componentMigrationFiles(treeFiles, comp.path).length > 0 || Boolean(migrationCommand);
-    if (installGate) {
+    const otherComponentPaths = profile.components.filter((c) => c.id !== compId).map((c) => c.path);
+    const hasMigrations =
+      componentMigrationFiles(treeFiles, comp.path, {
+        allowRootFallback: hasDatabaseSignals(classification, migrationCommand),
+        otherComponentPaths,
+      }).length > 0 || Boolean(migrationCommand);
+    if (installGate && hasMigrations) {
       records.push({
         checkId: "service.migrations_and_contracts",
         component: compId,
@@ -3689,7 +3694,7 @@ export async function runServiceChecks(
         summary: notRunSummary(installGate),
         details: {},
       });
-    } else if (installFailedGate) {
+    } else if (installFailedGate && hasMigrations) {
       records.push({
         checkId: "service.migrations_and_contracts",
         component: compId,
@@ -3704,6 +3709,7 @@ export async function runServiceChecks(
         tree,
         files: treeFiles,
         migrationCommand,
+        otherComponentPaths,
         resetEmptyDb: () => {
           if (cluster) {
             const reset = cluster.resetState();

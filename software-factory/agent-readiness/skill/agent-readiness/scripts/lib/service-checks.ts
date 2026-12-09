@@ -392,7 +392,7 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
         component: input.classification.component,
         outcome: "pass",
         summary: `${input.classification.component} declares no external APIs requiring offline stubs`,
-        details: { ...detected, networkOff: true },
+        details: { ...detected, networkOff: true, staticNoDeps: true },
       };
     }
     return {
@@ -1224,11 +1224,27 @@ const MIGRATION_TOKEN = /(?:^|[:_-])migrat(?:e|ions?)(?:$|[:_-])/i;
 const MIGRATION_NAMESPACE_OR_VERB = /^(?:db|prisma|drizzle|knex|typeorm|sequelize|mikro-orm):|^(?:migrate|migrations)(?:$|[:_-])|(?:^|[:_-])(?:run|exec|apply|up|deploy|latest)(?:$|[:_-])/i;
 const NON_APPLY_MIGRATION_SCRIPT = /(?:^|[:_-])(?:create|new|make|gen|generate|dev|down|rollback|revert|undo|reset|drop|status|diff|check|lint|test|seed|format|init|squash|dry|combine|concat|merge|bundle|export|dump|print|list|verify)(?:$|[:_-])/i;
 const ROOT_MIGRATION_FILE = /^(?:supabase\/migrations|migrations|prisma\/migrations|db\/migrations)\/.+\.(?:sql|[cm]?[jt]s|py|rb)$/i;
+const DB_SIGNAL = /\b(?:prisma|drizzle|typeorm|sequelize|knex|alembic|sqlalchemy|django|activerecord|supabase|postgres|postgresql|mysql|sqlite|mariadb|mongo|mongodb|sqlx|diesel|gorm)\b/i;
 
-export function componentMigrationFiles(files: string[], compPath: string): string[] {
+export interface RootMigrationContext {
+  allowRootFallback?: boolean;
+  otherComponentPaths?: readonly string[];
+}
+
+export function hasDatabaseSignals(classification: ArchetypeClassification, migrationCommand?: string | null): boolean {
+  return (
+    classification.backingStores.length > 0 ||
+    Boolean(migrationCommand) ||
+    classification.signals.some((s) => DB_SIGNAL.test(s))
+  );
+}
+
+export function componentMigrationFiles(files: string[], compPath: string, opts: RootMigrationContext = {}): string[] {
   const own = structuralArtifacts(files, compPath).migrations;
   if (own.length > 0 || compPath === ".") return own;
-  return files.filter((f) => ROOT_MIGRATION_FILE.test(f));
+  if (!opts.allowRootFallback) return [];
+  const others = (opts.otherComponentPaths ?? []).filter((p) => p !== compPath);
+  return files.filter((f) => ROOT_MIGRATION_FILE.test(f) && !others.some((p) => p === "." || f.startsWith(`${p}/`)));
 }
 
 export function detectMigrationCommand(tree: string, compPath: string, scripts: Record<string, string> = {}): string | null {
@@ -1252,6 +1268,7 @@ export interface MigrationsAndContractsInput {
   tree: string;
   files: string[];
   migrationCommand?: string | null;
+  otherComponentPaths?: readonly string[];
   resetEmptyDb?: () => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   runMigration?: (cmd: string) => Promise<RunOutcome>;
   checkDrift?: () => Promise<{ clean: boolean; changedFiles: string[] }> | { clean: boolean; changedFiles: string[] };
@@ -1262,7 +1279,11 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
   if (gate) return gate;
 
   const compPath = input.classification.path ?? ".";
-  const migrations = componentMigrationFiles(input.files, compPath);
+  const allowRootFallback = hasDatabaseSignals(input.classification, input.migrationCommand);
+  const migrations = componentMigrationFiles(input.files, compPath, {
+    allowRootFallback,
+    otherComponentPaths: input.otherComponentPaths,
+  });
   const specs = discoverApiSpecs(input.files, compPath);
   const hasMigrations = migrations.length > 0 || Boolean(input.migrationCommand);
 

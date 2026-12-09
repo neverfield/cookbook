@@ -530,7 +530,14 @@ export function rustCovered(tree: string, path: string, tests: string[], files: 
   const sources = ownedFiles(tree, files, "Cargo.toml", owned).filter(isRustSource);
   const compiled = compiledModules(tree, sources);
   const integrationTested = new Set(
-    tests.filter((t) => /(^|\/)tests\/.+\.rs$/.test(t)).map((t) => crateOf(tree, t)).filter((d): d is string => d !== null && owned(d)),
+    tests
+      .map((t) => {
+        const crate = crateOf(tree, t);
+        if (crate === null || !owned(crate)) return null;
+        const rel = crate === "." ? t : t.slice(crate.length + 1);
+        return /^tests\/.+\.rs$/.test(rel) ? crate : null;
+      })
+      .filter((d): d is string => d !== null),
   );
   const unitTested = new Set(tests.map((t) => crateOf(tree, t)).filter((d): d is string => d !== null && owned(d)));
   const inline = withInlineTests(tree, sources, isRustSource, INLINE_TESTS);

@@ -240,7 +240,10 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   const wholesale = ev.kind === "install" || ev.kind === "build";
   const explicitLockfileDrift =
     ev.kind === "install" &&
-    /npm ci` can only install packages when your package\.json and package-lock\.json|ERR_PNPM_OUTDATED_LOCKFILE|The lockfile would have been modified by this install|Your lockfile needs to be updated|lockfile had changes, but lockfile is frozen|pyproject\.toml changed significantly since poetry\.lock|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json/i.test(`${ev.outputTail ?? ""}\n${d.detail}`);
+    (ev.where !== "container"
+      ? /npm ci` can only install packages when your package\.json and package-lock\.json|ERR_PNPM_OUTDATED_LOCKFILE|The lockfile would have been modified by this install|Your lockfile needs to be updated|lockfile had changes, but lockfile is frozen|pyproject\.toml changed significantly since poetry\.lock|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json/i
+      : /npm ci` can only install packages when your package\.json and package-lock\.json|pyproject\.toml changed significantly since poetry\.lock|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json/i
+    ).test(`${ev.outputTail ?? ""}\n${d.detail}`);
   // F3: the repo declares the command.
   if (ctx?.tier === "convention" && ctx.ciTaskRunner) return undetermined(`${d.detail}, from a convention fallback while CI runs \`${ctx.ciTaskRunner}\`; run CI's entry point to settle whether the repo's tests pass`);
   if (ctx?.confidence === "guessed") return undetermined(`${d.detail}, from a command the audit guessed (${ctx.tier ?? "convention"}) rather than one the repo declares`);
@@ -251,7 +254,7 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   const deterministicBuildSignature =
     ev.kind === "build" &&
     Boolean(signature) &&
-    (/\berror TS\d{4}\b/.test(buildOut) || (d.cause === "compile" && /\.(?:[cm]?[jt]sx?|vue|svelte)(?:[(:]\d|\b)/.test(buildOut)));
+    (/\berror TS\d{4}\b/.test(buildOut) || (d.cause === "compile" && /(?:^|\n)(?!.*node_modules\/)[^\n]*\.(?:[cm]?[jt]sx?|vue|svelte)[(:]\d/.test(buildOut)));
   if (ctx && auditsImage && !ctx.pinned && wholesale && !explicitLockfileDrift && !deterministicBuildSignature) {
     return undetermined(ev.where === "container" ? `the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in` : `the ${ev.kind} failed (${d.detail}) on this machine, and the repo pins no toolchain version; pin the toolchain version`);
   }

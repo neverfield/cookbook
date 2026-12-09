@@ -20,9 +20,11 @@ const ENV_READS = [
   /os\.Getenv\(\s*"([A-Z][A-Z0-9_]+)"/g,
   /Environment\.GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]+)"/g,
   /\b(?:std::)?env::(?:var|var_os)\(\s*"([A-Z][A-Z0-9_]+)"/g,
-  /\b(?:option_env|env)!\(\s*"([A-Z][A-Z0-9_]+)"/g,
   /ProcessInfo\.processInfo\.environment\[\s*"([A-Z][A-Z0-9_]+)"\s*\]/g,
 ];
+const RUST_COMPILE_ENV_READ = /\b(?:option_env|env)!\(\s*"([A-Z][A-Z0-9_]+)"/g;
+// Set by Cargo itself during `cargo build` / `cargo test`, never user runtime config.
+const CARGO_COMPILE_ENV = /^(?:CARGO_|OUT_DIR$|TARGET$|PROFILE$|OPT_LEVEL$|HOST$|NUM_JOBS$|RUSTC(?:_|$))/;
 // Set by every shell, test runner, or CI runner, so reading them says nothing about the repo's own config.
 const AMBIENT = new Set(["NODE_ENV", "CI", "HOME", "PATH", "PWD", "USER", "SHELL", "LANG", "TZ", "TMPDIR", "TERM", "DEBUG", "GITHUB_STEP_SUMMARY"]);
 const ENV_SAMPLE = /(^|\/)(\.env\.(example|sample|template|dist|defaults)|\.env-example|example\.env|env\.example|sample\.env)$/;
@@ -54,6 +56,11 @@ function envSignal(tree: string, files: string[]): Signal {
   for (const f of files.filter((x) => SOURCE.test(x) && !SKIP.test(x) && !isTestFile(x) && !isNonProductPath(x))) {
     const text = readText(join(tree, f));
     for (const re of ENV_READS) for (const m of text.matchAll(re)) if (!AMBIENT.has(m[1])) reads.add(m[1]);
+    if (f.endsWith(".rs")) {
+      for (const m of text.matchAll(RUST_COMPILE_ENV_READ)) {
+        if (!AMBIENT.has(m[1]) && !CARGO_COMPILE_ENV.test(m[1])) reads.add(m[1]);
+      }
+    }
   }
   const samples = files.filter((f) => ENV_SAMPLE.test(f) && !SKIP.test(f));
   const names = [...reads].sort();

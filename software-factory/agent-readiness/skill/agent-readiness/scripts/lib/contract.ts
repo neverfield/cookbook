@@ -122,6 +122,7 @@ function checkOnlySegment(segment: string, changes: string[]): string {
   if (tool === "dprint" && sub === "fmt") rename("check");
   if (tool === "sqlfluff" && sub === "fix") rename("lint");
   if (tool === "cargo" && sub === "fmt" && !has("--check")) insert("--check", at + 1);
+  if (tool === "cargo" && /^\+\S+$/.test(sub) && words[at + 2] === "fmt" && !has("--check")) insert("--check", at + 2);
   if (tool === "rustfmt" && !has("--check")) insert("--check", at);
   return out.join(" ");
 }
