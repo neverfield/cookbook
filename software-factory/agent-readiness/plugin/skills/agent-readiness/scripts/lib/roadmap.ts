@@ -365,14 +365,41 @@ function fromTemplate(t: RubricTemplate, vars: Record<string, string | number>) 
   };
 }
 
+function languageTestRunnerExample(lang: string | undefined): string | null {
+  if (lang === "js" || lang === "ts") return "For example `node --test`, Vitest, or Jest, added as the `test` script.";
+  if (lang === "py") return "For example `pytest` or `unittest`, wired into the repo's test command.";
+  if (lang === "go") return "For example `go test ./...`.";
+  if (lang === "rust") return "For example `cargo test`.";
+  if (lang === "ruby") return "For example RSpec or Minitest.";
+  if (lang === "php") return "For example PHPUnit or Pest.";
+  if (lang === "java" || lang === "kotlin") return "For example JUnit via Gradle or Maven.";
+  if (lang === "csharp") return "For example xUnit or NUnit via `dotnet test`.";
+  return null;
+}
+
 // The rubric's templates say a step failed "in a clean container"; when the evidence behind it ran
-// in a fresh copy on the host, the text says where it really ran.
+// in a fresh copy on the host, the text says where it really ran. Also tailor language-generic
+// test-runner examples to the component's actual language so JS/TS repos aren't told to use pytest.
 function placeWording(filled: ReturnType<typeof fromTemplate>, c: Candidate, audit: Audit): ReturnType<typeof fromTemplate> {
+  let result = filled;
+  if (c.template === "clean.test:missing") {
+    const lang = audit.profile?.components.find((x) => x.id === c.component)?.language;
+    const example = languageTestRunnerExample(lang);
+    if (example) {
+      result = {
+        ...result,
+        steps: result.steps.map((s) => ({
+          ...s,
+          detail: s.detail.replace(/For example `node --test`, Vitest or pytest, added as the `test` script\./g, example),
+        })),
+      };
+    }
+  }
   const evs = audit.evidence.filter((e) => c.evidence.includes(e.id));
-  if (!evs.length || evs.some((e) => e.where === "container") || !evs.some((e) => e.where === "fresh_copy" || e.where === "host" || e.where === "disposable_vm")) return filled;
+  if (!evs.length || evs.some((e) => e.where === "container") || !evs.some((e) => e.where === "fresh_copy" || e.where === "host" || e.where === "disposable_vm")) return result;
   const place = evs.some((e) => e.where === "disposable_vm") ? "on a disposable VM" : "on this machine";
   const fix = (s: string) => s.replace(/\bin a clean container\b/g, `in a fresh copy ${place}`).replace(/\bIn a clean container\b/g, `In a fresh copy ${place}`);
-  return { ...filled, title: fix(filled.title), why: fix(filled.why), doneWhen: fix(filled.doneWhen), steps: filled.steps.map((s) => ({ title: fix(s.title), detail: fix(s.detail) })) };
+  return { ...result, title: fix(result.title), why: fix(result.why), doneWhen: fix(result.doneWhen), steps: result.steps.map((s) => ({ title: fix(s.title), detail: fix(s.detail) })) };
 }
 
 export interface RoadmapResult {

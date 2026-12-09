@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { LANGUAGES, ecosystemOf, languageOf as languageFile, languageOfStack, lockfileNames, manifestRules, rootAppRules, sourceRules } from "./languages/index.ts";
 import type { LanguageDef } from "./languages/language.ts";
@@ -32,6 +33,34 @@ export function unsupportedNodePackageManager(tree: string): string | null {
   return raw;
 }
 
+function ciPackageManagerHint(tree: string, candidates: readonly ("bun" | "pnpm" | "yarn" | "npm")[]): ("bun" | "pnpm" | "yarn" | "npm") | null {
+  const wfDir = join(tree, ".github", "workflows");
+  if (!exists(wfDir)) return null;
+  let entries: string[];
+  try {
+    entries = readdirSync(wfDir).filter((f) => /\.ya?ml$/i.test(f));
+  } catch {
+    return null;
+  }
+  if (entries.length === 0) return null;
+  const text = entries.map((f) => readText(join(wfDir, f))).join("\n");
+  const scores = new Map<"bun" | "pnpm" | "yarn" | "npm", number>();
+  const bump = (pm: "bun" | "pnpm" | "yarn" | "npm", weight: number) => {
+    if (candidates.includes(pm)) scores.set(pm, (scores.get(pm) ?? 0) + weight);
+  };
+  for (const m of text.matchAll(/\bcache:\s*['"]?(npm|pnpm|yarn|bun)['"]?/gi)) bump(m[1].toLowerCase() as "bun" | "pnpm" | "yarn" | "npm", 3);
+  if (/\boven-sh\/setup-bun\b/i.test(text)) bump("bun", 3);
+  if (/\bpnpm\/action-setup\b/i.test(text)) bump("pnpm", 3);
+  if (/\bnpm\s+(?:ci|install|run|test)\b/.test(text)) bump("npm", 2);
+  if (/\bpnpm\s+(?:install|i|run|test)\b/.test(text)) bump("pnpm", 2);
+  if (/\byarn\s+(?:install|run|test|--frozen-lockfile)\b/.test(text)) bump("yarn", 2);
+  if (/\bbun\s+(?:install|i|run|test)\b/.test(text)) bump("bun", 2);
+  const ranked = [...scores.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length === 0) return null;
+  if (ranked.length === 1 || ranked[0][1] > ranked[1][1]) return ranked[0][0];
+  return null;
+}
+
 export function detectPackageManager(tree: string): PackageManager | null {
   if (exists(join(tree, "package.json"))) {
     const pm = (readPackageJson(tree)?.packageManager ?? "").trim();
@@ -41,10 +70,16 @@ export function detectPackageManager(tree: string): PackageManager | null {
     if (/^npm@/i.test(pm)) return "npm";
     if (unsupportedNodePackageManager(tree)) return null;
   }
-  if (exists(join(tree, "bun.lock")) || exists(join(tree, "bun.lockb"))) return "bun";
-  if (exists(join(tree, "pnpm-lock.yaml"))) return "pnpm";
-  if (exists(join(tree, "yarn.lock"))) return "yarn";
-  if (exists(join(tree, "package-lock.json"))) return "npm";
+  const jsLockCandidates: ("bun" | "pnpm" | "yarn" | "npm")[] = [];
+  if (exists(join(tree, "bun.lock")) || exists(join(tree, "bun.lockb"))) jsLockCandidates.push("bun");
+  if (exists(join(tree, "pnpm-lock.yaml"))) jsLockCandidates.push("pnpm");
+  if (exists(join(tree, "yarn.lock"))) jsLockCandidates.push("yarn");
+  if (exists(join(tree, "package-lock.json"))) jsLockCandidates.push("npm");
+  if (jsLockCandidates.length > 1) {
+    const hinted = ciPackageManagerHint(tree, jsLockCandidates);
+    if (hinted) return hinted;
+  }
+  if (jsLockCandidates.length > 0) return jsLockCandidates[0];
   if (exists(join(tree, "package.json"))) return "npm";
   if (exists(join(tree, "uv.lock")) || UV_WORKSPACE.test(pyproject(tree))) return "uv";
   if (exists(join(tree, "poetry.lock")) || /^\[tool\.poetry\]/m.test(pyproject(tree))) return "poetry";
@@ -855,7 +890,9 @@ const RUNNER_DEPS = /^(vitest|jest|mocha|jasmine|ava|tap|uvu|karma|@playwright\/
 // among its dependencies, a script named for tests, or a CI step that runs in its folder. "No tests"
 // stands only when none of these is there.
 function testSignals(tree: string, c: Component, ci: string[]): string[] {
-  const out = Object.keys(c.scripts ?? {}).filter((n) => /^(test|spec)/i.test(n)).map((n) => `a "${n}" script`);
+  const out = Object.entries(c.scripts ?? {})
+    .filter(([n, body]) => /^(test|spec)/i.test(n) && !/no test specified/i.test(body ?? ""))
+    .map(([n]) => `a "${n}" script`);
   const isJs = c.language === "js" || c.language === "ts";
   const pkg = isJs ? readPackageJson(join(tree, c.path)) : null;
   const deps = Object.keys({ ...(pkg?.dependencies ?? {}), ...(pkg?.devDependencies ?? {}) }).filter((d) => RUNNER_DEPS.test(d));

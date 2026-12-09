@@ -3,6 +3,7 @@ import { levelResult, stateWord } from "./format.ts";
 import { baselineWindowDaysOf, level3Run, previousAtLevel3 } from "./levels.ts";
 import type { ModelInput } from "./model.ts";
 import { windowLabel } from "./outcomes.ts";
+import { repoCommandAppliesToLanguage } from "./score.ts";
 import { INSTRUCTION_RULES, SAFETY_RULES } from "./static.ts";
 import type { Audit, CondId, CondState, Evidence, Explanation, InstructionItem, ReportJson, ReportWaivers, SafetyFinding } from "./types.ts";
 import { verdictWord } from "./verdict.ts";
@@ -47,7 +48,9 @@ function placeOf(audit: Audit, e: Evidence): string {
 
 function places(audit: Audit, evs: Evidence[]): string {
   const all = [...new Set(evs.map((e) => placeOf(audit, e)))];
-  return all.length ? list(all) : "not run";
+  const ran = all.filter((p) => p !== "not run");
+  if (ran.length === 0) return "not run";
+  return all.length > ran.length ? `${list(ran)} (some steps not run)` : list(ran);
 }
 
 // Components in their own folders often run the same command line, such as `corepack pnpm run
@@ -107,7 +110,8 @@ function componentLevel(input: ModelInput, report: ReportJson): Explanation[] {
   const out: Explanation[] = [];
   const rules = `${report.details.levelRules.level1}. ${report.details.levelRules.level2}. A component's level is the highest whose conditions are all met; Level 3 and 4 also need agent PR outcomes against targets.`;
   for (const c of report.components.included) {
-    const contract = audit.contract.filter((k) => k.component === c.id || k.component === "*");
+    const comp = input.components.find((x) => x.id === c.id);
+    const contract = audit.contract.filter((k) => k.component === c.id || (k.component === "*" && repoCommandAppliesToLanguage(k.command, comp?.language)));
     const evs = contract.map((k) => [...audit.evidence].reverse().find((e) => e.contractId === k.id)).filter((e): e is Evidence => Boolean(e));
     const ran = contract.length ? list(contract.map((k) => { const e = evs.find((x) => x.contractId === k.id); return `${commandAt(k.command, k.cwd)} (${e ? verdictWord(e, rubric) : "not run"})`; }), 6) : "no command: the scan found none to run";
     const result = levelResult(c);

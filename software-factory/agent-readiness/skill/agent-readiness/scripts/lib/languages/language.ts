@@ -170,7 +170,7 @@ export interface ReplayHooks {
   // The test runner's own count, so a run that reports failures and exits 0 still fails, and the
   // report says how many passed. Omitted: the runners diagnose.ts knows.
   testCounts?(output: string): { passed: number; failed: number; total: number } | null;
-  setup?(tree: string, dir: string): ToolSetup[];
+  setup?(tree: string, dir: string, contract?: ContractCommand[]): ToolSetup[];
   // The `spec` of the setup tool a diagnosis names as missing, such as `dotnet-sdk@10.0.100` for
   // ".NET SDK 10.0.100", so a blocked result says the audit couldn't add it. Omitted: the tool's name.
   specFor?(tool: string): string | null;

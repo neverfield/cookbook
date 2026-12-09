@@ -16,7 +16,7 @@ import type { Rubric } from "./rubric.ts";
 import { evidenceLabel, provingPlace } from "./rubric.ts";
 import { vmBasis } from "./proofenv.ts";
 import type { CompStates } from "./score.ts";
-import { UNDETERMINED, blockedBy, checkCounts, gatingInstruction, heldForReview, secretScanShort } from "./score.ts";
+import { UNDETERMINED, blockedBy, checkCounts, gatingInstruction, heldForReview, repoStates, secretScanShort } from "./score.ts";
 import { RECORD_WORD, countVerdicts, verdictOf } from "./verdict.ts";
 import { sampledScope } from "./scope.ts";
 import type { ComponentResult } from "./seal.ts";
@@ -743,14 +743,17 @@ function stats3(input: ModelInput): ReportJson["executive"]["numbers"] {
   // Assessed components under the change-share line are left out of the count; say so next to it.
   const inactive = input.components.filter((c) => c.assessed && !input.active.has(c.id)).map((c) => c.id);
   const inactiveNote = inactive.length ? `; ${list(inactive)} ${inactive.length > 1 ? "get" : "gets"} under ${Math.round(rubric.repoLevel.activeShare * 100)}% of changes, so ${inactive.length > 1 ? "they aren't" : "it isn't"} counted` : "";
-  let readyComparison = `Level 2 needs ${activeIds.length} of ${activeIds.length}`;
-  let belowComparison = `Level ${bar} needs 0%, counting the last ${days} days`;
+  const onDisposableVm = audit.environment.proofEnv?.kind === "disposable_vm" || audit.evidence.some((e) => e.where === "disposable_vm");
+  const windowNote = audit.profile?.totalChanges === 0 ? `no commits in the last ${days} days (equal-weight share)` : `counting the last ${days} days`;
+  const readyComparisonBase = `Level 2 needs ${activeIds.length} of ${activeIds.length}`;
+  let readyComparison = readyComparisonBase;
+  let belowComparison = `Level ${bar} needs 0%, ${windowNote}`;
   if (distinct && first && prev) {
     readyComparison = `First audit: ${readyThen(first)}; last audit: ${readyThen(prev)}`;
-    belowComparison = `First audit: ${belowThen(first)}; last audit: ${belowThen(prev)}, counting the last ${days} days`;
+    belowComparison = `First audit: ${belowThen(first)}; last audit: ${belowThen(prev)}, ${windowNote}`;
   } else if (prev) {
     readyComparison = `Last audit: ${readyThen(prev)}`;
-    belowComparison = `Last audit: ${belowThen(prev)}, counting the last ${days} days`;
+    belowComparison = `Last audit: ${belowThen(prev)}, ${windowNote}`;
   }
   const o = audit.outcomes;
   const ciValue = o ? describeRate(rate(o.agent.firstTimeCiPass, o.agent.firstTimeCiKnown, rubric, windowLabel(o))) : "not measured";
@@ -761,7 +764,7 @@ function stats3(input: ModelInput): ReportJson["executive"]["numbers"] {
     return [
       { label: "Components ready for agents", value: "none assessed", comparison: `${found} ${found === 1 ? "component" : "components"} found, and ${found === 1 ? "it can't" : "none can"} be assessed yet` },
       ci,
-      { label: "Recent changes this audit couldn't assess", value: `${pct(input.partial.unassessedShare, 1)}%`, comparison: `Counting the last ${days} days; a level needs at least one assessed component` },
+      { label: "Recent changes this audit couldn't assess", value: `${pct(input.partial.unassessedShare, 1)}%`, comparison: `${windowNote.charAt(0).toUpperCase() + windowNote.slice(1)}; a level needs at least one assessed component` },
     ];
   }
   if (notAssessed(input)) {
@@ -770,7 +773,7 @@ function stats3(input: ModelInput): ReportJson["executive"]["numbers"] {
     return [
       { label: "Components ready for agents", value: "none checked", comparison: `${assessed.length} of ${input.components.length} ${input.components.length === 1 ? "component" : "components"} could be assessed, but no check could run` },
       ci,
-      { label: "Recent changes this audit couldn't check", value: `${pct(share + input.partial.unassessedShare, 1)}%`, comparison: `Counting the last ${days} days; a level needs at least one real check result` },
+      { label: "Recent changes this audit couldn't check", value: `${pct(share + input.partial.unassessedShare, 1)}%`, comparison: `${windowNote.charAt(0).toUpperCase() + windowNote.slice(1)}; a level needs at least one real check result` },
     ];
   }
   return [
@@ -779,7 +782,9 @@ function stats3(input: ModelInput): ReportJson["executive"]["numbers"] {
     {
       label: unprovenOnly ? `Recent changes in components not yet proven at Level ${bar}` : someUnproven ? `Recent changes in components below or not yet proven at Level ${bar}` : `Recent changes in components below Level ${bar}`,
       value: `${pct(below, 1)}%`,
-      comparison: unprovenOnly ? `Proving Level 1 needs ${provingPlace(rubric)}; counting the last ${days} days` : belowComparison,
+      comparison: unprovenOnly
+        ? `${onDisposableVm ? "Proving Level 1 needs a rerun without the blocked checks" : `Proving Level 1 needs ${provingPlace(rubric)}`}; ${windowNote}`
+        : belowComparison,
     },
   ];
 }
@@ -870,12 +875,14 @@ function coverageLine(input: ModelInput): string {
   const { components, audit } = input;
   const assessed = components.filter((c) => c.assessed);
   const skipped = components.filter((c) => !c.assessed);
-  const parts = [`The level covers ${assessed.length} ${assessed.length === 1 ? "component" : "components"}`];
+  const parts = assessed.length === 0
+    ? ["No component could be assessed"]
+    : [`The level covers ${assessed.length} ${assessed.length === 1 ? "component" : "components"}`];
   if (skipped.length) {
     const orderedSkipped = [...skipped].sort((a, b) => b.changeShare - a.changeShare);
     const items = orderedSkipped.slice(0, 8).map((c) => `${c.id} (${pct(c.changeShare, 1)}% of changes, ${c.notAssessedReason})`);
     if (orderedSkipped.length > 8) items.push(`${orderedSkipped.length - 8} more`);
-    parts.push(`and ignores ${list(items)}`);
+    parts.push(assessed.length === 0 ? `(${list(items)})` : `and ignores ${list(items)}`);
   }
   let line = parts.join(" ") + ".";
   const threshold = input.rubric.repoLevel.activeShare;
@@ -889,11 +896,12 @@ function coverageLine(input: ModelInput): string {
   if (low.length) line += ` ${list(low.map((c) => c.id))} ${low.length > 1 ? "get" : "gets"} under ${share} of changes, so ${low.length > 1 ? "they don't" : "it doesn't"} set the repo level.`;
   if (held.length) line += ` ${list(held.map((c) => c.id))} crossed ${share} of changes in this audit only; ${held.length > 1 ? "they set" : "it sets"} the repo level once ${held.length > 1 ? "they stay" : "it stays"} there for a second audit.`;
   if (fallback.length) line += ` No assessed component gets ${share} of changes, so the largest, ${fallback[0].id}, sets the repo level.`;
-  if (input.partial.partial) line += ` Partial coverage: ${pct(input.partial.unassessedShare, 1)}% of changes aren't assessed.`;
+  if (input.partial.partial && assessed.length > 0) line += ` Partial coverage: ${pct(input.partial.unassessedShare, 1)}% of changes aren't assessed.`;
   const sampled = sampledScope(audit);
   if (sampled) line += ` Sampled scope: ${sampled}.`;
   if (audit.repo.shallow) line += " The clone is shallow, so change shares come only from the commits it has.";
   if (audit.profile?.sharesUnread) line += ` Change shares couldn't be read (${audit.profile.sharesUnread}), so every component's share reads 0%.`;
+  else if (audit.profile?.totalChanges === 0 && components.length > 0) line += ` No commits touched the repo in the last ${audit.profile.historyDays} days, so component shares are weighted equally.`;
   if (audit.repo.submodulesMissing?.length) line += ` Submodules not checked out on this machine aren't in the audit: ${list(audit.repo.submodulesMissing)}.`;
   if (audit.repo.lfsPointers) line += ` ${audit.repo.lfsPointers} Git LFS ${audit.repo.lfsPointers === 1 ? "file stayed a pointer" : "files stayed pointers"} in the audit tree.`;
   if (audit.tier !== "read-only" && !audit.environment.containerRuntime && audit.evidence.some((e) => e.where === "fresh_copy")) {
@@ -957,6 +965,7 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
   const { audit, rubric } = input;
   const assessed = input.components.filter((c) => c.assessed);
   const byComp = (conds: CondId[]) => {
+    if (assessed.length === 0) return { result: "not assessed", ok: null };
     const passed: string[] = [];
     const exemptByKind = new Map<string, string[]>();
     const failed: string[] = [];
@@ -1005,6 +1014,7 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
   }
   if (checkId === "verify.canonical_interface") return byComp(["commands"]);
   if (checkId === "verify.behavioral_oracle") {
+    if (assessed.length === 0) return { result: "not assessed", ok: null };
     const parts = assessed.map((c) => {
       const ev = [...audit.evidence].reverse().find((e) => e.condition === "faults" && e.component === c.id);
       if (!ev) return `${c.id}: not run`;
@@ -1042,12 +1052,12 @@ function checkResult(input: ModelInput, checkId: string): { result: string; ok: 
   }
   if (checkId === "verify.held_out_changes") return byComp(["held_out"]);
   if (checkId === "safety.blast_radius") {
-    const s = [...input.states.values()][0]?.["safety.blast_radius"];
+    const s = [...input.states.values()][0]?.["safety.blast_radius"] ?? repoStates(audit, input.rubric)["safety.blast_radius"];
     if (!s) return { result: "not yet measured", ok: null };
     return { result: s.reason, ok: s.state === "met" ? true : s.state === "not_met" ? false : null };
   }
   if (checkId === "verify.ci_parity") {
-    const s = [...input.states.values()][0]?.ci_at_head;
+    const s = [...input.states.values()][0]?.ci_at_head ?? repoStates(audit, input.rubric).ci_at_head;
     if (!s) return { result: "not yet measured", ok: null };
     return { result: s.reason, ok: s.state === "met" ? true : s.state === "not_met" ? false : null };
   }
@@ -1216,7 +1226,9 @@ export function buildReport(raw: ModelInput): ReportJson {
   const first = top[0];
   const skippedIds = input.components.filter((c) => !c.assessed).map((c) => c.id);
   const defaultAsk = noneAssessed(input)
-    ? `Decision needed: which component this audit should cover${skippedIds.length ? `, since it can't assess ${list(skippedIds)}` : ", since it found none it supports"}.`
+    ? skippedIds.length === 1 && input.components.length === 1
+      ? `Decision needed: whether to track ${skippedIds[0]} with static checks only until its toolchain is supported, or defer runtime scoring for this repo.`
+      : `Decision needed: which component this audit should cover${skippedIds.length ? `, since it can't assess ${list(skippedIds)}` : ", since it found none it supports"}.`
     : none
     ? audit.tier === "read-only"
       ? "Decision needed: whether to allow a local-exec audit, which runs the repo's commands in a container."
@@ -1671,7 +1683,7 @@ function assumptionsOf(input: ModelInput): ReportJson["assumptions"] {
       versions: e.outputTail!
         .split("\n")
         .map((l) => l.trim())
-        .filter((l) => Boolean(l) && !/^go:\s+downloading\s+/i.test(l))
+        .filter((l) => Boolean(l) && !/^go:\s+downloading\s+/i.test(l) && !/^(?:info|warn):\s+/i.test(l))
         .slice(0, 6)
         .join(", "),
     }))
@@ -2085,7 +2097,7 @@ export function safetyGuidanceOf(audit: Audit): SafetyGuidanceItem[] {
     let ignore: string;
     switch (s.kind) {
       case "secret": {
-        const synthetic = /\b(test|mock|fixture|example|sample|doc|comment|private|placeholder|dummy)\b/i.test(`${s.file} ${s.detail}`);
+        const synthetic = /\b(test|tests|mock|fixture|fixtures|example|examples|sample|samples|placeholder|dummy)\b/i.test(`${s.file} ${s.detail}`);
         recommended = synthetic ? "waive" : "fix";
         fix = "Replace with an obvious dummy placeholder (or read from an env var at runtime) and rotate if it ever granted real access.";
         waive = `If confirmed synthetic and intentional to keep, commit a waiver in ${WAIVER_FILE} (check: "safety.execution_boundary", match: "${match}") with an expiry <= 180 days.`;

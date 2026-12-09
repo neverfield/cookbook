@@ -87,7 +87,7 @@ export function commandLanguage(command: string): CommandLanguage | null {
   return null;
 }
 
-function repoCommandAppliesToLanguage(command: string, compLang: string | undefined): boolean {
+export function repoCommandAppliesToLanguage(command: string, compLang: string | undefined): boolean {
   if (!compLang) return true;
   const cmdLang = commandLanguage(command);
   if (!cmdLang) return true;
@@ -390,7 +390,21 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   const cmdKinds = ["build", "lint", "typecheck", "test"] as const;
   const discovered = cmdKinds.flatMap((k) => commandsFor(contract, componentId, k, compLang));
   if (!discovered.some((c) => c.kind === "test")) {
-    states.commands = noTestCommand(audit, rubric, componentId);
+    const base = noTestCommand(audit, rubric, componentId);
+    const otherParts = discovered.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, false), "verify.canonical_interface", `${c.kind} hasn't run`, componentId));
+    const otherEv = [...new Set(otherParts.flatMap((p) => p.evidence))];
+    const otherFailed = otherParts.filter((p) => p.state === "not_met");
+    if (otherFailed.length > 0) {
+      const f = otherFailed[0];
+      states.commands = {
+        ...f,
+        reason: [base.reason, ...otherFailed.map((p) => p.reason)].filter(Boolean).join("; "),
+        evidence: [...new Set([...base.evidence, ...otherEv])],
+        grounds: [...(base.grounds ?? []), ...otherFailed.flatMap((p) => p.grounds ?? [])] as Grounds,
+      };
+    } else {
+      states.commands = { ...base, evidence: [...new Set([...base.evidence, ...otherEv])] };
+    }
   } else {
     const parts = discovered.map((c) => fromEvidence(rubric, commandEvidence(evs, c.id, false), "verify.canonical_interface", `${c.kind} hasn't run`, componentId));
     // Canaries are asked of a type-check or lint command only once it passed; a failing or blocked one decides alone.
@@ -550,18 +564,24 @@ function lockfileState(audit: Audit, rubric: Rubric, componentId: string): CondD
 // Says what was checked and what wasn't run, so a list of skipped commands never reads as verified.
 function instructionsMetReason(items: Audit["instructions"]): string {
   if (items.length === 0) return "no agent instructions to check";
-  const skipped = items.filter((i) => i.result === "not_run" && i.category === "skipped").length;
+  const skippedItems = items.filter((i) => i.result === "not_run" && i.category === "skipped");
+  const skippedNoAssessed = skippedItems.filter((i) => i.rule === "no-assessed-component").length;
+  const skippedOther = skippedItems.length - skippedNoAssessed;
   const notRunItems = items.filter((i) => i.result === "not_run" && i.category !== "skipped");
   const notRunInstall = notRunItems.filter((i) => i.rule === "replay-install").length;
   const notRunBudget = notRunItems.filter((i) => i.rule === "replay-budget").length;
-  const notRunOther = notRunItems.length - notRunInstall - notRunBudget;
+  const notRunNoAssessed = notRunItems.filter((i) => i.rule === "no-assessed-component").length + skippedNoAssessed;
+  const notRunInconclusive = notRunItems.filter((i) => i.category === "replay" && i.rule !== "replay-install" && i.rule !== "replay-budget" && i.rule !== "no-assessed-component").length;
+  const notRunAccessOrRisky = notRunItems.length - notRunInstall - notRunBudget - (notRunNoAssessed - skippedNoAssessed) - notRunInconclusive;
   const checked = items.filter((i) => i.result === "pass").length;
-  if (notRunItems.length + skipped === 0 && checked === items.length) return `${items.length} instruction items check out`;
+  if (notRunItems.length + skippedItems.length === 0 && checked === items.length) return `${items.length} instruction items check out`;
   const why = [
     notRunInstall ? `${notRunInstall} ${notRunInstall === 1 ? "wasn't" : "weren't"} run because the install didn't finish` : "",
     notRunBudget ? `${notRunBudget} ${notRunBudget === 1 ? "wasn't" : "weren't"} run because the time budget ran out` : "",
-    notRunOther ? `${notRunOther} ${notRunOther === 1 ? "wasn't run because it needs access, runs long or is risky" : "weren't run because they need access, run long or are risky"}` : "",
-    skipped ? `${skipped} ${skipped === 1 ? "was" : "were"} skipped as vendored-skill, placeholder, interactive or package-adding commands` : "",
+    notRunNoAssessed ? `${notRunNoAssessed} ${notRunNoAssessed === 1 ? "wasn't" : "weren't"} run because no component could be assessed` : "",
+    notRunInconclusive ? `${notRunInconclusive} ${notRunInconclusive === 1 ? "ran" : "ran"} with an inconclusive or non-passing result` : "",
+    notRunAccessOrRisky ? `${notRunAccessOrRisky} ${notRunAccessOrRisky === 1 ? "wasn't run because it needs access, runs long or is risky" : "weren't run because they need access, run long or are risky"}` : "",
+    skippedOther ? `${skippedOther} ${skippedOther === 1 ? "was" : "were"} skipped as vendored-skill, placeholder, interactive or package-adding commands` : "",
   ].filter(Boolean).join("; ");
   return why ? `${checked} of ${items.length} instruction items check out; ${why}` : `${checked} of ${items.length} instruction items check out`;
 }
@@ -685,6 +705,7 @@ export function repoStates(
   const listed = items.filter((i) => i.result === "fail" && !gatingInstruction(rubric, i, audit.profile));
   const pending = gating.filter((i) => i.result === "not_run" && i.category === "replay");
   const installSkipped = items.filter((i) => i.result === "not_run" && i.rule === "replay-install");
+  const replayedCmdPassed = items.some((i) => i.kind === "command" && i.result === "pass" && i.rule !== "install-static");
   const insEvidence = items.map((i) => i.evidenceId).filter((x): x is string => Boolean(x));
   const noun = failed.some((i) => i.kind === "path") ? (failed.length === 1 ? "item is" : "items are") : failed.length === 1 ? "command is" : "commands are";
   const listedWhere = pathsGate(rubric) ? "the README or contributor guide" : "the README, contributor guide or a path";
@@ -695,10 +716,10 @@ export function repoStates(
         ? { state: "blocked", reason: `${pending.length} instruction commands couldn't be replayed: ${pending[0].blocked}`, evidence: insEvidence }
         : pending.length > 0
           ? { state: "unknown", reason: unprovenInstruction(pending) ?? `${pending.length} instruction commands haven't been run`, evidence: insEvidence }
-          : items.length > 0 && !items.some((i) => i.result === "pass") && installSkipped.length > 0
+          : installSkipped.length > 0 && !replayedCmdPassed
             ? installSkipped.every((i) => i.blocked)
               ? { state: "blocked", reason: `${installSkipped.length} instruction ${installSkipped.length === 1 ? "command" : "commands"} couldn't be replayed: ${installSkipped[0].blocked}`, evidence: insEvidence }
-              : { state: "unknown", reason: `0 of ${items.length} instruction items checked; ${installSkipped.length} ${installSkipped.length === 1 ? "wasn't" : "weren't"} run because the install failed`, evidence: insEvidence }
+              : { state: "unknown", reason: `0 of ${installSkipped.length} runnable instruction ${installSkipped.length === 1 ? "command" : "commands"} replayed because the install failed`, evidence: insEvidence }
             : { state: "met", reason: instructionsMetReason(items) + (listed.length ? `; ${listed.length} wrong ${listed.length === 1 ? "item" : "items"} in ${listedWhere} ${listed.length === 1 ? "is" : "are"} listed and ${listed.length === 1 ? "doesn't" : "don't"} gate` : ""), evidence: insEvidence };
   const blocking = audit.safety.filter((s) => s.blocking);
   const held = heldForReview(audit);

@@ -97,7 +97,7 @@ export function pageNumbers(r: ReportJson): ReportJson["executive"]["numbers"] {
   const here = markedLevel(r);
   const scored34 = levels3And4Scored(r);
   return r.executive.numbers.map((n, i) => {
-    if (n.value === "not measured") return { ...n, comparison: "Not measured yet: give the audit read access to pull requests, then rerun it to measure this" };
+    if (n.value === "not measured") return { ...n, comparison: "Give the audit read access to pull requests, then rerun it to measure this" };
     const first = n.comparison.match(/first audit: ([^;.,]+)/i)?.[1];
     const last = n.comparison.match(/last audit: ([^;.,]+)/i)?.[1];
     const hist = first && last ? `first audit: ${first}; last audit: ${last}` : last ? `last audit: ${last}` : null;

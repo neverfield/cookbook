@@ -10,7 +10,7 @@ import { listFiles, ownSkillPath, readText, wordCount } from "./util.ts";
 // later rollout step for a component already at Level 2.
 
 const SKIP = /(^|\/)(node_modules|dist|build|vendor|fixtures?|testdata|bin|obj|target|\.git)\//;
-const SOURCE = /\.(m?[jt]sx?|cjs|py|cs|go|rb)$/;
+const SOURCE = /\.(m?[jt]sx?|cjs|py|cs|go|rb|rs|swift)$/;
 const ENV_READS = [
   /process\.env\.([A-Z][A-Z0-9_]+)/g,
   /process\.env\[["']([A-Z][A-Z0-9_]+)["']\]/g,
@@ -19,9 +19,12 @@ const ENV_READS = [
   /os\.getenv\(\s*["']([A-Z][A-Z0-9_]+)["']/g,
   /os\.Getenv\(\s*"([A-Z][A-Z0-9_]+)"/g,
   /Environment\.GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]+)"/g,
+  /\b(?:std::)?env::(?:var|var_os)\(\s*"([A-Z][A-Z0-9_]+)"/g,
+  /\b(?:option_env|env)!\(\s*"([A-Z][A-Z0-9_]+)"/g,
+  /ProcessInfo\.processInfo\.environment\[\s*"([A-Z][A-Z0-9_]+)"\s*\]/g,
 ];
-// Set by every shell or test runner, so reading them says nothing about the repo's own config.
-const AMBIENT = new Set(["NODE_ENV", "CI", "HOME", "PATH", "PWD", "USER", "SHELL", "LANG", "TZ", "TMPDIR", "TERM", "DEBUG"]);
+// Set by every shell, test runner, or CI runner, so reading them says nothing about the repo's own config.
+const AMBIENT = new Set(["NODE_ENV", "CI", "HOME", "PATH", "PWD", "USER", "SHELL", "LANG", "TZ", "TMPDIR", "TERM", "DEBUG", "GITHUB_STEP_SUMMARY"]);
 const ENV_SAMPLE = /(^|\/)(\.env\.(example|sample|template|dist|defaults)|\.env-example|example\.env|env\.example|sample\.env)$/;
 // Test runners that take a file or a name pattern, so an agent can run only the tests it touched.
 const TARGETED: { re: RegExp; how: string }[] = [
@@ -58,7 +61,7 @@ function envSignal(tree: string, files: string[]): Signal {
   if (names.length === 0) return { id: "env_sample", label: "Sample env file", found: samples.length ? true : null, detail: samples.length ? `${samples.join(", ")}; the code reads no environment variables of its own` : "the code reads no environment variables of its own" };
   const vars = (n: number) => `${n} environment ${n === 1 ? "variable" : "variables"}`;
   if (samples.length === 0) return { id: "env_sample", label: "Sample env file", found: false, detail: `none, though the code reads ${vars(names.length)} (${shown})` };
-  const defined = new Set(samples.flatMap((f) => [...readText(join(tree, f)).matchAll(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)].map((m) => m[1])));
+  const defined = new Set(samples.flatMap((f) => [...readText(join(tree, f)).matchAll(/^\s*(?:#\s*)?(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/gm)].map((m) => m[1])));
   const missing = names.filter((n) => !defined.has(n));
   const missingShown = `${missing.slice(0, 5).join(", ")}${missing.length > 5 ? ` and ${missing.length - 5} more` : ""}`;
   return {
@@ -93,7 +96,15 @@ function isolationSignal(tree: string, files: string[], profile: Profile): Signa
   const env = profile.environmentJson;
   if (env?.install) check(`${env.path} install`, env.install);
   if (env?.start) check(`${env.path} start`, env.start);
-  for (const f of files.filter((x) => (/(^|\/)Makefile$/.test(x) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(x)) && !isExcludedSignalPath(x, profile))) check(f, readText(join(tree, f)));
+  const stripNonExecLines = (text: string) =>
+    text
+      .split("\n")
+      .filter((l) => {
+        const trimmed = l.trim();
+        return !trimmed.startsWith("#") && !/^(?:echo|printf)\b/.test(trimmed);
+      })
+      .join("\n");
+  for (const f of files.filter((x) => (/(^|\/)Makefile$/.test(x) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(x)) && !isExcludedSignalPath(x, profile))) check(f, stripNonExecLines(readText(join(tree, f))));
   for (const f of files.filter((x) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(x) && !isExcludedSignalPath(x, profile))) {
     for (const port of readText(join(tree, f)).matchAll(new RegExp(COMPOSE_PORT.source, "gm"))) {
       hits.push(`${f} publishes fixed host port ${port[1]}`);
@@ -113,8 +124,11 @@ export function targetedSignal(profile: Profile, contract: ContractCommand[]): S
   if (comps.length === 0) return { id: "targeted_tests", label: "A way to run one test file", found: null, detail: "no component was assessed" };
   const parts = comps.map((c) => {
     const test = contract.find((k) => k.component === c.id && k.kind === "test") ?? contract.find((k) => k.component === "*" && k.kind === "test");
-    const script = c.scripts.test ?? test?.command ?? "";
-    const hit = TARGETED.find((t) => t.re.test(script) || t.re.test(test?.command ?? ""));
+    const cmdText = test?.command ?? "";
+    const scriptMatch = cmdText.match(/^(?:corepack\s+)?(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?([A-Za-z0-9:._-]+)(?:\s|$)/);
+    const resolvedScript = scriptMatch && scriptMatch[1] in (c.scripts ?? {}) ? c.scripts[scriptMatch[1]] : undefined;
+    const script = resolvedScript ?? c.scripts.test ?? cmdText;
+    const hit = TARGETED.find((t) => t.re.test(script) || t.re.test(cmdText));
     return { id: c.id, ok: Boolean(test && hit), text: !test ? `${c.id}: no test command` : hit ? `${c.id}: ${hit.how}` : `${c.id}: its test command shows no way to run one file` };
   });
   return { id: "targeted_tests", label: "A way to run one test file", found: parts.every((p) => p.ok), detail: parts.map((p) => p.text).join("; ") };
@@ -286,6 +300,17 @@ export function scoreDriveApp(
   const label = "A scripted way to drive the app";
   const archetypes = classifyProfileArchetypes(tree, profile, files, contract, policy);
   const comps = profile.components.filter((c) => c.assessed);
+  if (comps.length === 0) {
+    return {
+      signal: { id: "drive_app", label, found: null, detail: "no component was assessed" },
+      score: null,
+      applicableApps: [],
+      drivenApps: [],
+      undriven: [],
+      exemptLibraries: [],
+      drivers: [],
+    };
+  }
   const found = drivers(tree, files, profile);
   const owner = (path: string) => comps.filter((c) => c.path !== "." && within(c, path)).sort((a, b) => b.path.length - a.path.length)[0];
   const isDriven = (c: (typeof comps)[number]) => found.some((d) => within(c, d.path) || !owner(d.path));

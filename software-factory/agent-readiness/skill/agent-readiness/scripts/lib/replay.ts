@@ -1,6 +1,7 @@
 import { cpSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { statusFor } from "./assets.ts";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, SidecarCluster, detectTestcontainers, discoverEmulationPlan, evaluateSandboxSkips, isTestcontainersOutputFailure, parseSkippedTests, resolveTestcontainersPolicy, stopTrackedLoopbackProcesses, wrapLoopbackIsolatedCommand } from "./emulation.ts";
 import type { DetailedTestCounts, EmulationPlan, SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
@@ -8,7 +9,7 @@ import { componentPolicy, loadPolicy, loadScopedPolicy } from "./policy.ts";
 import type { ResolvedComponentPolicy } from "./policy.ts";
 import { classifyComponentArchetype } from "./profile.ts";
 import type { ArchetypeClassification } from "./profile.ts";
-import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs, detectMigrationCommand } from "./service-checks.ts";
+import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs, componentMigrationFiles, detectMigrationCommand } from "./service-checks.ts";
 import type { ServiceCheckReport } from "./service-checks.ts";
 import { serviceDefinition } from "./skill.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
@@ -2398,11 +2399,11 @@ function leadingTool(command: string): string {
 // The executor for one replayed instruction: the component whose folder the command runs in, else
 // the component of the language its tool (or its Make target's recipe) belongs to, preferring one
 // whose folder holds the working directory, else the root component, else the repo's executor.
-export function instructionExecutor(exs: Pick<Executors, "forComponent" | "repo">, profile: Profile, tree: string, cwd: string, command: string): Executor {
+export function instructionComponent(profile: Profile, tree: string, cwd: string, command: string): Component | null {
   const assessed = profile.components.filter((c) => c.assessed).sort((a, b) => b.path.length - a.path.length || b.changeShare - a.changeShare);
   const holds = (c: Component) => c.path === "." || cwd === c.path || cwd.startsWith(`${c.path}/`);
   const inside = assessed.find((c) => c.path !== "." && holds(c));
-  if (inside) return exs.forComponent(inside.id);
+  if (inside) return inside;
   let tool = leadingTool(command);
   if (tool === "make") {
     const target = command.trim().split(/\s+/).slice(1).find((w) => !w.startsWith("-")) ?? "";
@@ -2410,9 +2411,13 @@ export function instructionExecutor(exs: Pick<Executors, "forComponent" | "repo"
   }
   const codes = codesOfTool(tool);
   const byTool = assessed.filter((c) => codes.includes(c.language)).sort((a, b) => Number(holds(b)) - Number(holds(a)) || b.changeShare - a.changeShare)[0];
-  if (byTool) return exs.forComponent(byTool.id);
-  const root = assessed.find((c) => c.path === ".");
-  return root ? exs.forComponent(root.id) : exs.repo;
+  if (byTool) return byTool;
+  return assessed.find((c) => c.path === ".") ?? null;
+}
+
+export function instructionExecutor(exs: Pick<Executors, "forComponent" | "repo">, profile: Profile, tree: string, cwd: string, command: string): Executor {
+  const comp = instructionComponent(profile, tree, cwd, command);
+  return comp ? exs.forComponent(comp.id) : exs.repo;
 }
 
 // Past the whole budget, the setup the budget doesn't count: pulls, added tools and toolchain copies.
@@ -2455,7 +2460,7 @@ function startContainer(audit: Audit, runtime: NonNullable<ReturnType<typeof det
   // A tool missing from the repo's own image is the repo's to add, so only the audit's images get
   // one. Poetry needs the venv module above.
   if (imageSource !== "repo") {
-    for (const t of toolSetup(audit.profile!, copyDir, new Set(comps.map((c) => c.id)))) {
+    for (const t of toolSetup(audit.profile!, copyDir, new Set(comps.map((c) => c.id)), audit.contract)) {
       if (session.asImageUser(t.present ?? `command -v ${t.tool}`, 60000).ok) continue;
       const added = session.asImageUser(t.install, TOOL_SETUP_MS, { registry: true });
       (audit.environment.tools ??= []).push({ spec: t.spec, added: added.ok });
@@ -2853,6 +2858,18 @@ export async function replay(audit: Audit, repo: string, tree: string, rubric: R
   if (audit.tier === "read-only") fail("The read-only tier doesn't run repo code. Re-init with --tier local-exec.");
   if (!audit.profile) fail("Run `readiness scan` before `readiness replay`.");
   if (!audit.profile.components.some((c) => c.assessed)) {
+    for (const item of audit.instructions) {
+      if (item.result === "not_run" && (item.category === "replay" || item.reason === "waiting for replay")) {
+        item.category = "skipped";
+        item.rule = "no-assessed-component";
+        item.reason = "not replayed: no component in this repo could be assessed";
+      }
+    }
+    for (const asset of audit.assets ?? []) {
+      const updated = statusFor(asset, audit.instructions);
+      asset.status = updated.status;
+      asset.ok = updated.ok;
+    }
     opts.log("Nothing to replay: no component could be assessed. The report says why and gives no level.");
     return;
   }
@@ -3383,7 +3400,15 @@ export async function runServiceChecks(
       for (const r of records) merged.set(r.checkId, toServiceCheckRecord(r));
       audit.serviceChecks[compId] = [...merged.values()];
       for (const r of records) {
-        const isRuntime = r.checkId === "service.emulated_deps" || r.checkId === "service.offline_stubs" || r.checkId === "service.boot_smoke" || r.checkId === "service.migrations_and_contracts";
+        const isRuntime =
+          r.checkId === "service.emulated_deps" ||
+          r.checkId === "service.offline_stubs" ||
+          r.checkId === "service.boot_smoke" ||
+          (r.checkId === "service.migrations_and_contracts" && Boolean(r.details?.ranMigration));
+        const exemptReason =
+          r.outcome === "exempt"
+            ? (r.exempt ?? (r.details?.archetype === "cli" ? "cli_component" : r.details?.archetype === "library" ? "library_component" : r.checkId === "api.external_fidelity" ? "no_external_apis" : r.checkId === "api.breaking_diff" ? "no_api_specs" : "not_applicable"))
+            : undefined;
         addEvidence(audit, {
           checkId: r.checkId,
           condition: r.checkId,
@@ -3391,7 +3416,7 @@ export async function runServiceChecks(
           strength: isRuntime ? cex.strength : "static",
           where: isRuntime ? cex.where : "static",
           result: r.outcome === "pass" ? "pass" : r.outcome === "not_met" ? "fail" : "not_run",
-          ...(r.outcome === "exempt" ? { exempt: r.exempt ?? (r.details?.archetype === "cli" ? "cli_component" : "library_component") } : {}),
+          ...(exemptReason ? { exempt: exemptReason } : {}),
           summary: r.summary,
           ...(r.blockedReason ? { blocked: r.blockedReason } : {}),
           ...(isRuntime && cex.image ? { image: cex.image } : {}),
@@ -3400,6 +3425,7 @@ export async function runServiceChecks(
       }
     };
 
+    const notRunSummary = (why: string) => (/^not run\b/i.test(why) ? why : `not run: ${why}`);
     // The install was blocked or failed, or clean tests were already blocked on this machine, so
     // nothing these checks run on is in place. A more specific limit (no nested container runtime,
     // a sidecar that didn't start) still names itself; otherwise a check that would have needed the
@@ -3412,8 +3438,8 @@ export async function runServiceChecks(
       if (!installGate && !installFailedGate) return;
       for (const r of records) {
         if (!SERVICE_CHECK_IDS.has(r.checkId) || (r.outcome !== "not_met" && r.outcome !== "undetermined")) continue;
-        if (installGate) Object.assign(r, { outcome: "blocked", blockedReason: "install_blocked", summary: `not run: ${installGate}` });
-        else Object.assign(r, { outcome: "undetermined", summary: `not run: ${installFailedGate}` });
+        if (installGate) Object.assign(r, { outcome: "blocked", blockedReason: "install_blocked", summary: notRunSummary(installGate) });
+        else Object.assign(r, { outcome: "undetermined", summary: notRunSummary(installFailedGate!) });
       }
     };
 
@@ -3485,13 +3511,23 @@ export async function runServiceChecks(
         details: { source: plan.source },
       });
     } else if (!testRes) {
-      records.push({
-        checkId: "service.emulated_deps",
-        component: compId,
-        outcome: "not_met",
-        summary: `no test command found for ${compId} to verify emulated dependencies`,
-        details: {},
-      });
+      if (classification.backingStores.length === 0 && !cluster && loopbackServices.length === 0) {
+        records.push({
+          checkId: "service.emulated_deps",
+          component: compId,
+          outcome: "pass",
+          summary: `${compId} declares no backing stores requiring local emulation`,
+          details: {},
+        });
+      } else {
+        records.push({
+          checkId: "service.emulated_deps",
+          component: compId,
+          outcome: "not_met",
+          summary: `no test command found for ${compId} to verify emulated dependencies`,
+          details: {},
+        });
+      }
     } else if (testRes.outcome?.timedOut) {
       records.push({
         checkId: "service.emulated_deps",
@@ -3532,7 +3568,10 @@ export async function runServiceChecks(
         networkOff,
         hasEmulatedDeps,
         testcontainersPolicy: tcPolicy,
-        composeFiles: structuralArtifacts(treeFiles, comp.path).composeFiles,
+        composeFiles: (() => {
+          const own = structuralArtifacts(treeFiles, comp.path).composeFiles;
+          return own.length > 0 || comp.path === "." ? own : treeFiles.filter((f) => /^(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/i.test(f));
+        })(),
         runOnce: runTestOnce,
         resetDeps: () => {
           if (cluster) {
@@ -3612,7 +3651,7 @@ export async function runServiceChecks(
         component: compId,
         outcome: "blocked",
         blockedReason: "install_blocked",
-        summary: `not run: ${installGate}`,
+        summary: notRunSummary(installGate),
         details: {},
       });
     } else if (installFailedGate) {
@@ -3620,7 +3659,7 @@ export async function runServiceChecks(
         checkId: "service.boot_smoke",
         component: compId,
         outcome: "undetermined",
-        summary: `not run: ${installFailedGate}`,
+        summary: notRunSummary(installFailedGate),
         details: {},
       });
     } else {
@@ -3640,14 +3679,22 @@ export async function runServiceChecks(
 
     // 4. service.migrations_and_contracts (migrations inside Executor + drift check with restore)
     const migrationCommand = detectMigrationCommand(tree, comp.path, comp.scripts);
-    const hasMigrations = structuralArtifacts(treeFiles, comp.path).migrations.length > 0 || Boolean(migrationCommand);
-    if (installGate && hasMigrations) {
+    const hasMigrations = componentMigrationFiles(treeFiles, comp.path).length > 0 || Boolean(migrationCommand);
+    if (installGate) {
       records.push({
         checkId: "service.migrations_and_contracts",
         component: compId,
         outcome: "blocked",
         blockedReason: "install_blocked",
-        summary: `not run: ${installGate}`,
+        summary: notRunSummary(installGate),
+        details: {},
+      });
+    } else if (installFailedGate) {
+      records.push({
+        checkId: "service.migrations_and_contracts",
+        component: compId,
+        outcome: "undetermined",
+        summary: notRunSummary(installFailedGate),
         details: {},
       });
     } else {
@@ -3666,7 +3713,7 @@ export async function runServiceChecks(
         },
         runMigration: async (cmd) => {
           if (cex.unavailable) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${cex.unavailable}` };
-          if (installGate) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: not run: ${installGate}` };
+          if (installGate) return { exitCode: null, timedOut: false, durationMs: 0, output: `readiness: ${notRunSummary(installGate)}` };
           const limit = capped(budget, compId, 120);
           const out = await runExec(cmd, comp.path, limit.sec);
           charge(budget, compId, out.durationMs);
@@ -3682,8 +3729,14 @@ export async function runServiceChecks(
     }
 
     if (rubric.level3.rule === "scored-0.3") {
-      records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles }));
-      records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
+      const hasStaticApi = (checkId: "api.external_fidelity" | "api.breaking_diff") =>
+        audit.evidence.some((e) => !e.supersededBy && e.checkId === checkId && e.component === compId && e.where === "static");
+      if (!hasStaticApi("api.external_fidelity")) {
+        records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles }));
+      }
+      if (!hasStaticApi("api.breaking_diff")) {
+        records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
+      }
     }
 
     gateByInstall();
@@ -3955,10 +4008,26 @@ async function replayIn(
     }
     if (opts.instructions && !(opts.resume && opts.resumeState?.instructionsDone)) {
       const blocked = installs.find((r) => r.blocked)?.blocked;
+      const failedOrBlockedInstalls = new Map<string, { blocked?: string }>();
+      const rootInstallFailed = installs.find((r) => r.cmd.component === "*" && r.status !== "pass");
+      for (const r of installs) {
+        if (r.cmd.component !== "*" && r.status !== "pass") failedOrBlockedInstalls.set(r.cmd.component, { blocked: r.blocked });
+      }
+      const passedComponents = new Set(results.filter((r) => r.cmd.kind !== "doctor" && r.cmd.component !== "*" && r.status === "pass").map((r) => r.cmd.component));
+      const notInstalledFor = (cwd: string, command: string): { blocked?: string } | null => {
+        if (installed) return null;
+        const comp = instructionComponent(profile, copyDir, cwd, command);
+        if (comp) {
+          if (passedOwnInstalls.has(comp.id)) return null;
+          if (failedOrBlockedInstalls.has(comp.id)) return failedOrBlockedInstalls.get(comp.id)!;
+          if (passedComponents.has(comp.id)) return null;
+        }
+        return rootInstallFailed ? { blocked: rootInstallFailed.blocked } : { blocked };
+      };
       const allInstructions = audit.instructions;
       if (opts.component) audit.instructions = componentInstructions(allInstructions, profile, opts.component);
       try {
-        await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, installed ? null : { blocked }, { made: guideFolders(tree, profile), own: ownPackageNames(tree, profile) });
+        await replayInstructions(audit, (cwd, command) => instructionExecutor(exs, profile, copyDir, cwd, command), copyDir, budget, registryValues, notInstalledFor, { made: guideFolders(tree, profile), own: ownPackageNames(tree, profile) });
       } finally {
         if (opts.component) audit.instructions = allInstructions;
       }

@@ -98,7 +98,7 @@ function policyOf(d: Diagnosis, kind: CommandKind | undefined, auditsImage: bool
 }
 
 // The package manager's own root error about the repo's manifest or lockfile.
-const INSTALL_SIGNATURE = /npm ci` can only install packages when your package\.json and package-lock\.json|\bERESOLVE\b|\bETARGET\b|No matching version found for|ERR_PNPM_OUTDATED_LOCKFILE|ERR_PNPM_NO_MATCHING_VERSION|ERR_PNPM_LOCKFILE_CONFIG_MISMATCH|The lockfile would have been modified by this install|Your lockfile needs to be updated|lockfile needs to be updated, but yarn was run with `--frozen-lockfile`|ResolutionImpossible|No matching distribution found for|pyproject\.toml changed significantly since poetry\.lock|failed to select a version for the requirement|updates to go\.mod needed|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json|Could not find gem '[^']+' in|NU1605|NU1101|NU1004/;
+const INSTALL_SIGNATURE = /npm ci` can only install packages when your package\.json and package-lock\.json|\bERESOLVE\b|\bETARGET\b|No matching version found for|ERR_PNPM_OUTDATED_LOCKFILE|ERR_PNPM_NO_MATCHING_VERSION|ERR_PNPM_LOCKFILE_CONFIG_MISMATCH|The lockfile would have been modified by this install|Your lockfile needs to be updated|lockfile needs to be updated, but yarn was run with `--frozen-lockfile`|lockfile had changes, but lockfile is frozen|ResolutionImpossible|No matching distribution found for|pyproject\.toml changed significantly since poetry\.lock|failed to select a version for the requirement|updates to go\.mod needed|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json|Could not find gem '[^']+' in|NU1605|NU1101|NU1004/;
 // A linter's diagnostic: ESLint's "line:col  error", Biome's "file:line:col lint/...|format|parse",
 // or oxlint's box-drawn source span. Paths allow Next.js/SvelteKit route segments like (main) and [id].
 const LINT_PATH = String.raw`[\w./@+()[\]-]+`;
@@ -240,15 +240,21 @@ export function attribute(ev: AttributionInput, imageSource?: ImageSource): Attr
   const wholesale = ev.kind === "install" || ev.kind === "build";
   const explicitLockfileDrift =
     ev.kind === "install" &&
-    ev.where !== "container" &&
-    /npm ci` can only install packages when your package\.json and package-lock\.json|ERR_PNPM_OUTDATED_LOCKFILE|The lockfile would have been modified by this install|Your lockfile needs to be updated|pyproject\.toml changed significantly since poetry\.lock|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json/i.test(`${ev.outputTail ?? ""}\n${d.detail}`);
-  if (ctx && auditsImage && !ctx.pinned && wholesale && !explicitLockfileDrift) return undetermined(ev.where === "container" ? `the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in` : `the ${ev.kind} failed (${d.detail}) on this machine, and the repo pins no toolchain version; pin the toolchain version`);
+    /npm ci` can only install packages when your package\.json and package-lock\.json|ERR_PNPM_OUTDATED_LOCKFILE|The lockfile would have been modified by this install|Your lockfile needs to be updated|lockfile had changes, but lockfile is frozen|pyproject\.toml changed significantly since poetry\.lock|missing go\.sum entry|The lock file is not up to date with the latest changes in composer\.json/i.test(`${ev.outputTail ?? ""}\n${d.detail}`);
   // F3: the repo declares the command.
   if (ctx?.tier === "convention" && ctx.ciTaskRunner) return undetermined(`${d.detail}, from a convention fallback while CI runs \`${ctx.ciTaskRunner}\`; run CI's entry point to settle whether the repo's tests pass`);
   if (ctx?.confidence === "guessed") return undetermined(`${d.detail}, from a command the audit guessed (${ctx.tier ?? "convention"}) rather than one the repo declares`);
   const strict = ctx?.tier === "convention";
   // F4: the failure is the repo's own.
   const signature = signatureOf(ev, d, strict);
+  const buildOut = `${ev.outputTail ?? ""}\n${d.detail}`;
+  const deterministicBuildSignature =
+    ev.kind === "build" &&
+    Boolean(signature) &&
+    (/\berror TS\d{4}\b/.test(buildOut) || (d.cause === "compile" && /\.(?:[cm]?[jt]sx?|vue|svelte)(?:[(:]\d|\b)/.test(buildOut)));
+  if (ctx && auditsImage && !ctx.pinned && wholesale && !explicitLockfileDrift && !deterministicBuildSignature) {
+    return undetermined(ev.where === "container" ? `the ${ev.kind} failed (${d.detail}) in an image the audit picked, and the repo pins no toolchain version; pin it, or declare the image it builds in` : `the ${ev.kind} failed (${d.detail}) on this machine, and the repo pins no toolchain version; pin the toolchain version`);
+  }
   if (!signature) {
     const said = /^>\s|^no output$/.test(d.detail) ? "it stopped without printing a failure of its own" : d.detail;
     return undetermined(ev.kind === "install" && !d.fromTool ? `the install failed ${inPlacePhrase}, and its output doesn't say why (${said})` : `${said}; the output names no failure of the repo's own, such as a failing test or a compiler error in its files`);

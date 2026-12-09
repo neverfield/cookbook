@@ -315,7 +315,15 @@ function cmdScan(a: Args): void {
   const rawInstructions = instructionItems(local.tree, profile, maxFiles);
   audit.instructions = activeScopes.length > 0 || submodules.length > 0 ? scopeInstructions(rawInstructions, profile, activeScopes.length > 0 ? activeScopes : null, submodules) : rawInstructions;
   for (const item of audit.instructions.filter((i) => i.staticResult === "fail")) {
-    const ev = addEvidence(audit, { checkId: "context.instructions_verified", condition: "instructions", strength: "static", where: "static", result: "fail", summary: `${item.source}:${item.line} \`${item.text}\`: ${item.staticReason}` });
+    const ev = addEvidence(audit, {
+      checkId: "context.instructions_verified",
+      condition: "instructions",
+      command: `${item.source}:${item.line} ${item.text}`,
+      strength: "static",
+      where: "static",
+      result: "fail",
+      summary: `${item.source}:${item.line} \`${item.text}\`: ${item.staticReason}`,
+    });
     item.evidenceId = ev.id;
   }
   const workingWaivers = join(repo, WAIVER_FILE);
@@ -444,6 +452,10 @@ function cmdScan(a: Args): void {
       for (const existing of audit.serviceChecks[c.id] ?? []) merged.set(existing.checkId, existing);
       for (const rec of apiRecords) {
         merged.set(rec.checkId, toRecord(rec));
+        const exemptReason =
+          rec.outcome === "exempt"
+            ? (rec.exempt ?? (rec.details?.archetype === "cli" ? "cli_component" : rec.details?.archetype === "library" ? "library_component" : rec.checkId === "api.external_fidelity" ? "no_external_apis" : rec.checkId === "api.breaking_diff" ? "no_api_specs" : "not_applicable"))
+            : undefined;
         addEvidence(audit, {
           checkId: rec.checkId,
           condition: rec.checkId,
@@ -451,7 +463,7 @@ function cmdScan(a: Args): void {
           strength: "static",
           where: "static",
           result: rec.outcome === "pass" ? "pass" : rec.outcome === "not_met" ? "fail" : "not_run",
-          ...(rec.outcome === "exempt" ? { exempt: rec.exempt ?? (rec.details?.archetype === "cli" ? "cli_component" : "library_component") } : {}),
+          ...(exemptReason ? { exempt: exemptReason } : {}),
           summary: rec.summary,
           ...(rec.blockedReason ? { blocked: rec.blockedReason } : {}),
         });
@@ -491,6 +503,10 @@ function cmdContract(a: Args): void {
     refreshTargetedTestsSignal(audit);
     saveDraft(p, audit);
     log(`Added ${cmd.id}: ${cmd.command}`);
+    return;
+  }
+  if (audit.contract.length === 0) {
+    log("No commands in contract.");
     return;
   }
   for (const c of audit.contract) log(`${c.id.padEnd(24)} ${c.kind.padEnd(9)} ${c.cwd.padEnd(18)} ${c.command}   (${c.source})`);

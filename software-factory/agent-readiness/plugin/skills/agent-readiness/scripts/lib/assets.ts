@@ -56,8 +56,13 @@ function baseStatus(asset: Pick<Asset, "kind" | "path" | "frontmatterOk" | "elev
   if (asset.kind === "skill" && asset.frontmatterOk === false) return { status: "Frontmatter is missing a name or description", ok: false };
   if (asset.elevated) return { status: `Present; flagged for review: ${asset.elevated}`, ok: true };
   const replayed = mine.filter((i) => i.result === "pass" && i.category === "replay").length;
-  const unchecked = mine.filter((i) => i.result === "not_run").length;
-  if (replayed === 0 && unchecked > 0) return { status: `Present; ${unchecked} ${unchecked === 1 ? "command needs" : "commands need"} access the replay doesn't give, so ${unchecked === 1 ? "it wasn't" : "they weren't"} run`, ok: true };
+  const unchecked = mine.filter((i) => i.result === "not_run");
+  if (replayed === 0 && unchecked.length > 0) {
+    if (unchecked.every((i) => i.rule === "no-assessed-component")) {
+      return { status: `Present; ${unchecked.length} ${unchecked.length === 1 ? "command wasn't" : "commands weren't"} replayed because no component could be assessed`, ok: true };
+    }
+    return { status: `Present; ${unchecked.length} ${unchecked.length === 1 ? "command needs" : "commands need"} access the replay doesn't give, so ${unchecked.length === 1 ? "it wasn't" : "they weren't"} run`, ok: true };
+  }
   return { status: replayed > 0 ? "Replays" : "Present", ok: true };
 }
 

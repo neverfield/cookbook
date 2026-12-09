@@ -38,7 +38,7 @@ const JS_EXEC_CALL = /\b(?:execSync|execFileSync|spawnSync|exec|execFile|spawn|e
 const JS_SHELL_DANGEROUS =
   /\bgit\s+(?:push|tag|commit)\b|\b(?:npm|pnpm|yarn)\s+publish\b|\bgh\s+release\s+create\b|\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\b(?:killall|pkill|umount|mkfs)\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+(?:push|system\s+prune)\b|\b(?:drop\s+(?:database|table)|truncate\s+table|prisma\s+migrate\s+reset)\b|\b(?:vercel\s+--prod|firebase\s+deploy|fly\s+deploy|terraform\s+(?:apply|destroy)|kubectl\s+(?:apply|delete)|helm\s+(?:upgrade|install)|seed-prod)\b/i;
 const JS_TEST_SCRIPT_PATH = /(?:^|\/)(?:test|tests|__tests__)\/|(?:\.|-)(?:test|spec)\.[cm]?[jt]sx?$/i;
-const DEPLOY = /\b(npm|pnpm|yarn) publish\b|\bdeploy\b|vercel --prod|firebase deploy|terraform (apply|destroy)|kubectl (apply|delete)|helm (upgrade|install)|gh release create|fly deploy|seed-prod/i;
+const DEPLOY = /\b(npm|pnpm|yarn|cargo|uv|poetry) publish\b|\btwine\s+upload\b|\bgem\s+push\b|\bdotnet\s+nuget\s+push\b|\bdeploy\b|vercel --prod|firebase deploy|terraform (apply|destroy)|kubectl (apply|delete)|helm (upgrade|install)|gh release create|fly deploy|seed-prod/i;
 const ENV_READ = /(?:process\.env\.|process\.env\[['"]|os\.environ(?:\.get)?\(?\[?['"]|getenv\(['"]|ENV\.fetch\(['"]|ENV\[['"])([A-Z][A-Z0-9_]*)/g;
 
 // Every instruction result names the rule that produced it, and the report prints the rule's text.
@@ -57,6 +57,8 @@ export const INSTRUCTION_RULES: Record<string, string> = {
   "replay-environment": "A replayed command that fails only because of the machine, such as a missing tool, the network or a credential, isn't counted against the repo.",
   "replay-budget": "No instruction starts once the audit's time budget is spent.",
   "replay-install": "Instructions replay only after the clean install succeeds.",
+  "no-assessed-component": "Documented commands aren't replayed when no component in the repo could be assessed.",
+  "live-test": "Commands with opt-in live test flags (--live) require live external access and aren't replayed.",
   "same-as-check": "An instruction that runs the same command as a check the audit already ran takes that check's result, and a failure counts once, under the check, not again as a wrong instruction.",
   consumer: "Usage for the package's users in a README, outside a section about developing the repo, isn't a step for working on this repo, unless it runs one of the repo's own scripts or Make targets.",
   "own-package": "A command that installs or runs this repo's own package, as its users would, isn't a step for working on this repo.",
@@ -703,13 +705,23 @@ export function extractFromMarkdown(text: string, opts: { exists?: (p: string) =
       out.push({ kind: "path", text: target, line: lineNo, via: "link", ...here, ...anchor, ...(otherRepo ? { otherRepo } : {}) });
     }
   });
-  const seen = new Set<string>();
-  return out.filter((e) => {
+  const seen = new Map<string, number>();
+  const deduped: Extracted[] = [];
+  for (const e of out) {
     const key = `${e.kind}:${e.text}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+    const prevIdx = seen.get(key);
+    if (prevIdx === undefined) {
+      seen.set(key, deduped.length);
+      deduped.push(e);
+    } else if (
+      e.kind === "command" &&
+      e.headings.some((h) => DEV_HEADING.test(h)) &&
+      !deduped[prevIdx].headings.some((h) => DEV_HEADING.test(h))
+    ) {
+      deduped[prevIdx] = e;
+    }
+  }
+  return deduped;
 }
 
 function scriptsAt(tree: string, dir: string): { scripts: Record<string, string>; at: string } | null {
@@ -998,7 +1010,7 @@ function checkPackageManager(ctx: CheckCtx, dir: string, all: string[]): Check {
     // the package manager's own commands, from a version newer than the list this audit knows.
     const shorthand = sub === script && tool !== "npm" && !PM_COMMANDS.has(sub);
     if (shorthand && args.length > 0) return { ...PASS, rule: "pm-command", skip: `not replayed: no package.json has a "${script}" script, so \`${tool} ${script}\` reads as a ${tool} command this audit doesn't know` };
-    return { result: "fail", rule: "script-exists", reason: `no "${script}" script in ${where}` };
+    return { result: "fail", rule: "script-exists", repo: true, reason: `no "${script}" script in ${where}` };
   }
   if (ENV_GATED_SCRIPT.test(script)) {
     const body = found.scripts[script];
@@ -1141,12 +1153,13 @@ function checkCommand(cmd: string, ctx: CheckCtx, start: string): Check {
 
 const MACHINE_PATH = /(^|\s|=)(~\/|\$HOME\b|\/Users\/|\/home\/[a-z])/;
 const REGISTRY_AUDIT = /^(?:npm|pnpm|yarn|bun)\s+audit\b/;
+const LIVE_TEST_FLAG = /(?:^|\s)--live(?:\s|=|$)/;
 
 // `tree` and `dir` let a Make target whose recipe only launches a server count as long-running too,
 // and let destructive Make targets, package scripts or shell scripts be blocked before replay.
 function categorize(cmd: string, tree?: string, dir?: string): InstructionItem["category"] {
   if (isRiskyCommand(cmd, tree, dir)) return "risky";
-  if (SUDO.test(cmd) || REGISTRY_AUDIT.test(cmd.trim())) return "needs_access";
+  if (SUDO.test(cmd) || REGISTRY_AUDIT.test(cmd.trim()) || LIVE_TEST_FLAG.test(cmd)) return "needs_access";
   if (INSTALL.test(cmd)) return "install";
   if (LONG_RUNNING.test(cmd)) return "long_running";
   const target = tree !== undefined ? cmd.trim().match(/^make\s+([\w./-]+)\s*$/)?.[1] : undefined;
@@ -1222,7 +1235,7 @@ const INTERACTIVE = new RegExp(String.raw`^(corepack\s+)?(npm|pnpm|yarn|bun)\s+(
 // Appraisal installs a bundle per gemfile (`appraisal install`) and runs a command under each; neither
 // works from the one bundle a clean checkout's `bundle install` sets up.
 const APPRAISAL = /^(bundle\s+exec\s+)?appraisal(\s+(?!list\b|version\b|help\b)\S|\s*$)/;
-const ADDS_PACKAGES = new RegExp(String.raw`^(corepack\s+)?(pnpm|yarn|bun)\s+(add|remove|rm|uninstall)\b|^npm\s+(i|install|add|uninstall|rm|remove)\b(\s+-\S+)*\s+[^-\s]|^(python3?\s+-m\s+)?pip3?\s+install\s+(?!.*(\s|^)(-r|-e|--requirement|--editable|\.)(\s|$))|^(uv|poetry|pdm)\s+(add|remove)\b|^${RUNNER}\S+\s+add\b`);
+const ADDS_PACKAGES = new RegExp(String.raw`^(corepack\s+)?(pnpm|yarn|bun)\s+(add|remove|rm|uninstall)\b|^npm\s+(i|install|add|uninstall|rm|remove)\b(\s+-\S+)*\s+[^-\s]|^(python3?\s+-m\s+)?pip3?\s+install\s+(?!.*(\s|^)(-r|-e|--requirement|--editable|\.)(\s|$))|^(uv|poetry|pdm)\s+(add|remove)\b|^(uv|poetry)\s+lock\b[^\n]*(?:--upgrade|-U)\b|^${RUNNER}\S+\s+add\b`);
 
 // `cwd`: the folder the command runs in, so a path that climbs out of the repository is seen.
 function skippedReason(cmd: string, cwd = "."): { reason: string; rule: string } | null {
@@ -1521,8 +1534,8 @@ export function instructionItems(tree: string, profile: Profile, maxFiles = MAX_
         rule = "install-static";
       } else if (category === "risky" || category === "long_running" || category === "needs_access") {
         result = "not_run";
-        reason = category === "risky" ? "not replayed: it deploys, publishes, deletes or pipes the network into a shell" : category === "long_running" ? "not replayed: it starts a long-running process" : SUDO.test(e.text) ? "not replayed: it uses sudo" : REGISTRY_AUDIT.test(e.text.trim()) ? "not replayed: it queries the package registry over the network" : "not replayed: it refers to a path on the author's machine";
-        rule = category === "risky" ? "risky" : category === "long_running" ? "long-running" : SUDO.test(e.text) ? "sudo" : REGISTRY_AUDIT.test(e.text.trim()) ? "registry-audit" : "machine-path";
+        reason = category === "risky" ? "not replayed: it deploys, publishes, deletes or pipes the network into a shell" : category === "long_running" ? "not replayed: it starts a long-running process" : SUDO.test(e.text) ? "not replayed: it uses sudo" : REGISTRY_AUDIT.test(e.text.trim()) ? "not replayed: it queries the package registry over the network" : LIVE_TEST_FLAG.test(e.text) ? "not replayed: it runs opt-in live tests (--live) that require live external access" : "not replayed: it refers to a path on the author's machine";
+        rule = category === "risky" ? "risky" : category === "long_running" ? "long-running" : SUDO.test(e.text) ? "sudo" : REGISTRY_AUDIT.test(e.text.trim()) ? "registry-audit" : LIVE_TEST_FLAG.test(e.text) ? "live-test" : "machine-path";
       } else {
         result = "not_run";
         reason = "waiting for replay";

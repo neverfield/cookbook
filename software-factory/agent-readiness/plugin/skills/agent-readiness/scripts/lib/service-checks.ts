@@ -386,6 +386,15 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
   }
 
   if (input.hasTestCommand === false) {
+    if (!callsExternal) {
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "pass",
+        summary: `${input.classification.component} declares no external APIs requiring offline stubs`,
+        details: { ...detected, networkOff: true },
+      };
+    }
     return {
       checkId: "service.offline_stubs",
       component: input.classification.component,
@@ -1213,7 +1222,14 @@ export function validateApiSpecText(path: string, kind: SpecKind, text: string):
 const CANONICAL_MIGRATION_SCRIPT = /^(?:db:migrate|migrate(?::deploy|:up|:latest|:run|:apply)?|prisma:migrate|drizzle:migrate)$/i;
 const MIGRATION_TOKEN = /(?:^|[:_-])migrat(?:e|ions?)(?:$|[:_-])/i;
 const MIGRATION_NAMESPACE_OR_VERB = /^(?:db|prisma|drizzle|knex|typeorm|sequelize|mikro-orm):|^(?:migrate|migrations)(?:$|[:_-])|(?:^|[:_-])(?:run|exec|apply|up|deploy|latest)(?:$|[:_-])/i;
-const NON_APPLY_MIGRATION_SCRIPT = /(?:^|[:_-])(?:create|new|make|gen|generate|dev|down|rollback|revert|undo|reset|drop|status|diff|check|lint|test|seed|format|init|squash|dry)(?:$|[:_-])/i;
+const NON_APPLY_MIGRATION_SCRIPT = /(?:^|[:_-])(?:create|new|make|gen|generate|dev|down|rollback|revert|undo|reset|drop|status|diff|check|lint|test|seed|format|init|squash|dry|combine|concat|merge|bundle|export|dump|print|list|verify)(?:$|[:_-])/i;
+const ROOT_MIGRATION_FILE = /^(?:supabase\/migrations|migrations|prisma\/migrations|db\/migrations)\/.+\.(?:sql|[cm]?[jt]s|py|rb)$/i;
+
+export function componentMigrationFiles(files: string[], compPath: string): string[] {
+  const own = structuralArtifacts(files, compPath).migrations;
+  if (own.length > 0 || compPath === ".") return own;
+  return files.filter((f) => ROOT_MIGRATION_FILE.test(f));
+}
 
 export function detectMigrationCommand(tree: string, compPath: string, scripts: Record<string, string> = {}): string | null {
   const names = Object.keys(scripts);
@@ -1246,16 +1262,17 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
   if (gate) return gate;
 
   const compPath = input.classification.path ?? ".";
-  const artifacts = structuralArtifacts(input.files, compPath);
+  const migrations = componentMigrationFiles(input.files, compPath);
   const specs = discoverApiSpecs(input.files, compPath);
-  const hasMigrations = artifacts.migrations.length > 0 || Boolean(input.migrationCommand);
+  const hasMigrations = migrations.length > 0 || Boolean(input.migrationCommand);
 
   let migrationOk = true;
+  let ranMigration = false;
   let migrationDetail = "no database migrations declared";
   if (hasMigrations) {
     if (!input.migrationCommand || !input.runMigration) {
       migrationOk = false;
-      migrationDetail = `found migration files (${artifacts.migrations[0] ?? "migrations"}) but no migration command or runner configured`;
+      migrationDetail = `found migration files (${migrations[0] ?? "migrations"}) but no migration command or runner configured`;
     } else {
       if (input.resetEmptyDb) {
         const reset = await input.resetEmptyDb();
@@ -1265,10 +1282,11 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
             component: input.classification.component,
             outcome: "not_met",
             summary: `failed to reset emulated database to empty state before migrations: ${reset.error ?? "unknown error"}`,
-            details: { migrationOk: false, specResults: [] },
+            details: { migrationOk: false, ranMigration: false, specResults: [] },
           };
         }
       }
+      ranMigration = true;
       const out = await input.runMigration(input.migrationCommand);
       migrationOk = out.exitCode === 0 && !out.timedOut;
       migrationDetail = migrationOk
@@ -1295,6 +1313,7 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
 
   const details = {
     hasMigrations,
+    ranMigration,
     migrationOk,
     migrationDetail,
     specsChecked: specResults.length,

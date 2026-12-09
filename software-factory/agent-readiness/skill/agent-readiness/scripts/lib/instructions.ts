@@ -473,17 +473,28 @@ const INSTRUCTION_PHASE_BUDGET_MS = 3 * 60 * 1000;
 
 // `executors`: one executor for every command, or a choice per command, so a command runs in the image
 // of the component it targets.
-export async function replayInstructions(audit: Audit, executors: Executor | ((cwd: string, command: string) => Executor), copyDir: string, budget: Budget, registryValues: string[], notInstalled: { blocked?: string } | null, guide: GuideFacts = { made: [], own: new Set() }): Promise<void> {
+export async function replayInstructions(
+  audit: Audit,
+  executors: Executor | ((cwd: string, command: string) => Executor),
+  copyDir: string,
+  budget: Budget,
+  registryValues: string[],
+  notInstalled: { blocked?: string } | null | ((cwd: string, command: string) => { blocked?: string } | null),
+  guide: GuideFacts = { made: [], own: new Set() },
+): Promise<void> {
   const ran = new Map<string, InstructionItem>();
   const helpCache = new Map<string, HelpProbeCacheEntry>();
   const attributed = attributes(loadRubric(audit.rubric));
   const phaseStartedAt = Date.now();
   const phaseCapMs = Math.min(INSTRUCTION_PHASE_BUDGET_MS, Math.max(30_000, Math.floor(budget.totalMs / 4)));
   for (const item of audit.instructions.filter((i) => (i.category === "replay" || (i.category === "skipped" && i.rule === "same-as-check")) && i.staticResult === "pass")) {
-    if (notInstalled) {
+    const wanted = item.cwd ?? (dirname(item.source) === "" ? "." : dirname(item.source));
+    const cwd = existsExact(copyDir, wanted) ? wanted : ".";
+    const itemNotInstalled = typeof notInstalled === "function" ? notInstalled(cwd, item.text) : notInstalled;
+    if (itemNotInstalled) {
       item.result = "not_run";
-      item.reason = notInstalled.blocked ? "not replayed because the install was blocked on this machine" : "not replayed because the install failed";
-      item.blocked = notInstalled.blocked;
+      item.reason = itemNotInstalled.blocked ? "not replayed because the install was blocked on this machine" : "not replayed because the install failed";
+      item.blocked = itemNotInstalled.blocked;
       item.rule = "replay-install";
       continue;
     }
@@ -496,8 +507,6 @@ export async function replayInstructions(audit: Audit, executors: Executor | ((c
       item.rule = "replay-budget";
       continue;
     }
-    const wanted = item.cwd ?? (dirname(item.source) === "" ? "." : dirname(item.source));
-    const cwd = existsExact(copyDir, wanted) ? wanted : ".";
     const ex = typeof executors === "function" ? executors(cwd, item.text) : executors;
     // The same command in the same folder and image runs once in this phase: a second document that
     // gives it shares the first one's result and evidence.

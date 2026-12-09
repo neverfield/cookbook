@@ -59,7 +59,15 @@ export function clippyDeclared(tree: string, dir: string): string | null {
   for (const f of ["clippy.toml", ".clippy.toml"]) if (exists(join(tree, dir, f))) return dir === "." ? f : `${dir}/${f}`;
   const toolchain = toolchainFile(tree, dir);
   if (toolchain && /^\s*components\s*=\s*\[[^\]]*["']clippy["']/m.test(readText(join(tree, toolchain)))) return toolchain;
-  return declaredBy(tree, dir, /\bcargo[ +\w.-]* clippy\b|\bclippy-action\b/);
+  const fromTask = declaredBy(tree, dir, /\bcargo[ +\w.-]* clippy\b|\bclippy-action\b/);
+  if (fromTask) return fromTask;
+  for (const d of dir === "." ? ["."] : [dir, "."]) {
+    for (const doc of ["AGENTS.md", "CLAUDE.md", "README.md", "CONTRIBUTING.md"]) {
+      const rel = d === "." ? doc : `${d}/${doc}`;
+      if (exists(join(tree, rel)) && /\bcargo(?:\s+\+\S+)?\s+clippy\b/.test(readText(join(tree, rel)))) return rel;
+    }
+  }
+  return null;
 }
 
 // rustup reads the nearest rust-toolchain.toml, or the older rust-toolchain, from the crate's folder up.
@@ -511,22 +519,26 @@ function crateOf(tree: string, file: string): string | null {
   }
 }
 
-// What a crate's tests cover: files that hold their own #[cfg(test)] tests. A crate tested only from
-// test files of its own (tests/*.rs, a tests.rs module) has none, since those tests reach its code
-// through its public API or `use super::*`, not by file, so every source file it compiles counts.
+// What a crate's tests cover: files that hold their own #[cfg(test)] tests, plus every compiled
+// source file in any crate that has integration tests under tests/*.rs (which exercise the crate
+// through its public API regardless of whether some modules also have inline #[cfg(test)] blocks),
+// or a crate tested only from a separate tests.rs module when no file has inline tests.
 // Only the component's crate and its workspace members count, as only they are built and tested.
 export function rustCovered(tree: string, path: string, tests: string[], files: string[]): string[] {
   const members = new Set(workspaceMembers(tree, path));
   const owned = (d: string) => d === path || members.has(d);
   const sources = ownedFiles(tree, files, "Cargo.toml", owned).filter(isRustSource);
   const compiled = compiledModules(tree, sources);
-  const tested = new Set(tests.map((t) => crateOf(tree, t)).filter((d): d is string => d !== null && owned(d)));
+  const integrationTested = new Set(
+    tests.filter((t) => /(^|\/)tests\/.+\.rs$/.test(t)).map((t) => crateOf(tree, t)).filter((d): d is string => d !== null && owned(d)),
+  );
+  const unitTested = new Set(tests.map((t) => crateOf(tree, t)).filter((d): d is string => d !== null && owned(d)));
   const inline = withInlineTests(tree, sources, isRustSource, INLINE_TESTS);
-  const inlineCrates = new Set(inline.map((f) => crateOf(tree, f)));
+  const inlineCrates = new Set(inline.map((f) => crateOf(tree, f)).filter((d): d is string => d !== null));
   const out = new Set(inline);
   for (const f of sources) {
     const crate = crateOf(tree, f);
-    if (tested.has(crate!) && !inlineCrates.has(crate)) out.add(f);
+    if (crate !== null && (integrationTested.has(crate) || (unitTested.has(crate) && !inlineCrates.has(crate)))) out.add(f);
   }
   return [...out].filter(compiled).sort();
 }
@@ -639,7 +651,10 @@ export const rust: LanguageDef = {
     testCounts: rustTestCounts,
     // The rust image ships rustc and cargo only. rustup adds clippy to the toolchain the crate's
     // toolchain file names, downloading that toolchain first when it isn't the image's own.
-    setup: (tree, dir) => clippyDeclared(tree, dir) === null ? [] : [{ tool: "clippy", spec: rustChannel(tree, dir) ? `clippy for Rust ${rustChannel(tree, dir)}` : "clippy", install: `${dir === "." ? "" : `cd ${shellQuote(dir)} && `}rustup component add clippy` }],
+    setup: (tree, dir, contract) => {
+      const wantsClippy = clippyDeclared(tree, dir) !== null || Boolean(contract?.some((c) => /\bcargo(?:\s+\+\S+)?\s+clippy\b/.test(c.command)));
+      return !wantsClippy ? [] : [{ tool: "clippy", spec: rustChannel(tree, dir) ? `clippy for Rust ${rustChannel(tree, dir)}` : "clippy", install: `${dir === "." ? "" : `cd ${shellQuote(dir)} && `}rustup component add clippy` }];
+    },
     budget: { commandTimeoutSec: 1200, componentMinutes: 30, mutationRunTimeoutSec: 600 },
   },
 };

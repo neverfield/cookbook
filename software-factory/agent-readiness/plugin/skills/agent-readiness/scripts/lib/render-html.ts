@@ -350,7 +350,7 @@ function roadmap(r: ReportJson): string {
       const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
       out.push(`<div class="lvl ${state}"><div class="tag">${state}${isExperimental(L, r) ? '<br><span class="exp" style="margin:0">experimental</span>' : ""}</div><div><h3>Level ${L}, ${esc(s.plain)}</h3><div class="small muted">${esc(needs)}.${L >= 3 && r.details.levelRules.levels3and4 ? ` ${esc(r.details.levelRules.levels3and4)}.` : ""}</div>`);
       if (items.length) out.push(`<ul>${items.map((g) => `<li><strong>Step ${g.orders.length > 1 ? `${g.orders[0]} to ${g.orders[g.orders.length - 1]}` : g.orders[0]}${g.done ? ", done" : ""}:</strong> ${inline(g.title)} <span class="status">· unlocks ${inline(g.unlocks)} · ${esc(g.statusText)}</span></li>`).join("")}</ul>`);
-      else if (state !== "reached") out.push(`<p class="small muted" style="margin:var(--s-1) 0 0">${state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached."}</p>`);
+      else if (state !== "reached") out.push(`<p class="small muted" style="margin:var(--s-1) 0 0">${L === 1 ? "Steps appear once a component can be assessed." : state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached."}</p>`);
       out.push(`</div></div>`);
     }
     const every = groupedSteps(r.roadmap.items.filter((i) => i.level === null || i.level === undefined));
@@ -423,12 +423,14 @@ function details(r: ReportJson): string {
   }
   out.push(`<h3>Everything we checked, and why</h3><table><thead><tr><th style="width:24%">Check</th><th style="width:38%">Why we check it</th><th style="width:24%">Result</th><th>Evidence</th></tr></thead><tbody>`);
   for (const c of r.details.checks) {
-    // A pass over zero items is nothing to check, not a green result.
-    const empty = c.counts.passed + c.counts.failed + (c.counts.blocked ?? 0) + (c.counts.undetermined ?? 0) + c.counts.notRun + (c.counts.skipped ?? 0) === 0 && /\b0 of 0\b/.test(c.result);
-    const cls = empty ? "none" : c.ok === true ? "ok" : c.ok === false ? "bad" : "warn";
-    const word = empty ? "nothing to check" : c.ok === true ? "passed" : c.ok === false ? "failed" : "not proven";
+    // A pass over zero items is nothing to check, not a green result; unassessed checks never show a green pass badge.
+    const totalCounts = c.counts.passed + c.counts.failed + (c.counts.blocked ?? 0) + (c.counts.undetermined ?? 0) + c.counts.notRun + (c.counts.skipped ?? 0);
+    const unassessed = c.result === "" || c.result === "not assessed";
+    const empty = totalCounts === 0 && /\b0 of 0\b/.test(c.result);
+    const cls = empty || unassessed ? "none" : c.ok === true ? "ok" : c.ok === false ? "bad" : "warn";
+    const word = empty ? "nothing to check" : unassessed ? "not assessed" : c.ok === true ? "passed" : c.ok === false ? "failed" : "not proven";
     const src = c.sources.map((s) => ` ${esc(s.claim)} ${esc(s.caveat)} (<a href="${esc(s.url)}">source</a>)`).join("");
-    out.push(`<tr><td>${esc(c.name)}<br><code class="id">${esc(c.id)}</code></td><td>${esc(c.why)}<span class="small muted">${src}</span></td><td><span class="${cls}"><strong>${word}</strong></span>${empty ? "" : `: ${esc(c.result)}`}</td><td>${evLinks(c.evidence)}</td></tr>`);
+    out.push(`<tr><td>${esc(c.name)}<br><code class="id">${esc(c.id)}</code></td><td>${esc(c.why)}<span class="small muted">${src}</span></td><td><span class="${cls}"><strong>${word}</strong></span>${empty || unassessed ? "" : `: ${esc(c.result)}`}</td><td>${evLinks(c.evidence)}</td></tr>`);
   }
   out.push(`</tbody></table><p class="small muted">${esc(notAssessedLine(r))}</p>`);
   const comps = r.components;
@@ -481,7 +483,7 @@ function details(r: ReportJson): string {
     const where = `${e.where}${typeof e.durationMs === "number" ? `, ${fmtDuration(e.durationMs)}` : ""}`;
     const rerun = e.repro && current ? `<details class="small"><summary>Rerun it</summary><code>${esc(e.repro)}</code></details>` : "";
     const ran = e.ran === e.summary ? `<span class="muted">${esc(where)}</span>` : `<code>${esc(e.ran)}</code><br><span class="small muted">${esc(where)}</span>${rerun}`;
-    const result = `<span class="${cls}"><strong>${esc(e.result)}</strong></span>: ${esc(e.summary)}`;
+    const result = `<span class="${cls}"><strong>${esc(e.result)}</strong></span>: ${inline(e.summary)}`;
     out.push(`<tr id="${esc(e.id)}"${current ? "" : ' class="muted"'}><td><code class="id">${esc(e.id)}</code></td><td><code class="id">${esc(e.check)}</code></td><td>${esc(e.component ?? "repo")}</td><td>${ran}</td><td>${current ? result : `superseded by <a href="#${esc(e.supersededBy!)}"><code class="id">${esc(e.supersededBy!)}</code></a>; was ${result}`}</td></tr>`);
   }
   out.push(`</tbody></table><p class="small muted">Evidence strength, weakest to strongest: stated in docs, read from files, ran on host, ran in a clean container or on a disposable VM, confirmed by outcomes. A check passes only at its required strength.${evidenceLog(r).some(({ row, current }) => row.repro && current) ? ` ${esc(RERUN_NOTE)}` : ""}</p></section>`);

@@ -121,6 +121,8 @@ function checkOnlySegment(segment: string, changes: string[]): string {
   if (tool === "isort" && !has("--check", "--check-only", "-c", "--diff")) insert("--check-only", at);
   if (tool === "dprint" && sub === "fmt") rename("check");
   if (tool === "sqlfluff" && sub === "fix") rename("lint");
+  if (tool === "cargo" && sub === "fmt" && !has("--check")) insert("--check", at + 1);
+  if (tool === "rustfmt" && !has("--check")) insert("--check", at);
   return out.join(" ");
 }
 
@@ -186,7 +188,7 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   const inRepoImage = assessed.filter((c) => plan[0].components.includes(c.id));
   if (inRepoImage.length) cmds.push({ id: "cmd-repo-doctor", kind: "doctor", component: "*", cwd: inRepoImage.length === 1 ? inRepoImage[0].path : ".", command: doctorCommand(profile, inRepoImage), source: "readiness", reason: "the toolchains the assessed components use are present", timeoutSec: 60 });
   for (const g of plan.slice(1)) {
-    for (const c of assessed.filter((x) => g.components.includes(x.id))) cmds.push({ id: `cmd-${c.id}-doctor`, kind: "doctor", component: c.id, cwd: c.path, command: doctorCommand(profile, [c]), source: "readiness", reason: `the toolchain ${c.id} uses is present in ${g.image}`, timeoutSec: 60 });
+    for (const c of assessed.filter((x) => g.components.includes(x.id))) cmds.push({ id: `cmd-${c.id}-doctor`, kind: "doctor", component: c.id, cwd: c.path, command: doctorCommand(profile, [c]), source: "readiness", reason: `the toolchain ${c.id} uses is present`, timeoutSec: 60 });
   }
   let ciRead: ReturnType<typeof ciCommands> | null = null;
   const ci = () => (ciRead ??= ciCommands(tree, profile.ciFiles ?? []));
@@ -786,11 +788,11 @@ function assessedManagers(profile: Profile, only?: Set<string>): Map<PackageMana
 // use, then each hooked component's own. Each goes in at the version the repo pins, as the image's
 // own user and with the network on, before the install runs. Without it the install is blocked, not
 // failed. `only` limits it to the components one image runs.
-export function toolSetup(profile: Profile, tree: string, only?: Set<string>): ToolSetup[] {
+export function toolSetup(profile: Profile, tree: string, only?: Set<string>, contract?: ContractCommand[]): ToolSetup[] {
   const pms = assessedManagers(profile, only);
   const out: ToolSetup[] = SHARED.flatMap((l) => l.sharedRoot!.setup(tree, pms, HOME_DIR));
   for (const c of profile.components.filter((x) => x.assessed && (!only || only.has(x.id)))) {
-    for (const t of hooked(c)?.setup?.(tree, c.path) ?? []) if (!out.some((o) => o.spec === t.spec)) out.push(t);
+    for (const t of hooked(c)?.setup?.(tree, c.path, contract) ?? []) if (!out.some((o) => o.spec === t.spec)) out.push(t);
   }
   return out;
 }

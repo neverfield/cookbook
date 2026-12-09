@@ -130,6 +130,7 @@ const API_SPEC_FILE = /(^|\/)(?:openapi|swagger)(?:[._-][\w.-]+)?\.(?:ya?ml|json
 // Non-product folders nested under a component (examples, codelabs, docs, installers) whose
 // manifests/configs/compose files should not classify the parent component as a service or app.
 const NON_PRODUCT_ARTIFACT_SEG = /^_?(?:examples?|samples?|demos?|codelabs?|docs?(?:[-._]v?\d+)?|documentation|website|installers?|testdata|tests?\d*)$/i;
+const NON_API_SPEC_SEG = /^_?(?:examples?|samples?|demos?|codelabs?|installers?|testdata|tests?\d*)$/i;
 const APP_CONFIG_FILE = /(^|\/)(?:next|nuxt|astro|svelte|remix)\.config\.[cm]?[jt]s$|(^|\/)(?:angular\.json|manage\.py|artisan|bin\/console|config\/application\.rb)$/;
 const ENTRY_POINT_FILE = /(^|\/)(?:cmd\/[^/]+\/main\.go|src\/(?:main|lib)\.rs|main\.go|bin\/[^/]+)$/;
 
@@ -151,6 +152,12 @@ function isProductArtifact(dir: string, f: string): boolean {
   const rel = dir === "." ? f : f.slice(dir.length + 1);
   const segs = rel.split("/").slice(0, -1);
   return !segs.some((s) => NON_PRODUCT_ARTIFACT_SEG.test(s));
+}
+
+function isApiSpecArtifact(dir: string, f: string): boolean {
+  const rel = dir === "." ? f : f.slice(dir.length + 1);
+  const segs = rel.split("/").slice(0, -1);
+  return !segs.some((s) => NON_API_SPEC_SEG.test(s));
 }
 
 const DEV_SHELL_COMPOSE_CMD = /\b(?:sleep\s+infinity|tail\s+-f\s+\/dev\/null)\b/i;
@@ -176,12 +183,13 @@ function isProductComposeFile(dir: string, f: string, tree?: string): boolean {
 // Durable structural files under a component (or repo root for single-component repos) used for
 // archetype classification, emulation discovery, and contract/migration checks.
 export function structuralArtifacts(files: string[], dir: string, otherComponentDirs: string[] = [], submodules: readonly string[] = [], tree?: string): StructuralArtifacts {
-  const owned = componentFiles(files, dir, otherComponentDirs, submodules).filter((f) => isProductArtifact(dir, f));
+  const allOwned = componentFiles(files, dir, otherComponentDirs, submodules);
+  const owned = allOwned.filter((f) => isProductArtifact(dir, f));
   return {
     migrations: owned.filter((f) => isDatabaseMigrationFile(f, tree)),
     composeFiles: owned.filter((f) => isProductComposeFile(dir, f, tree)),
     dockerfiles: owned.filter((f) => DOCKERFILE.test(f)),
-    apiSpecs: owned.filter((f) => API_SPEC_FILE.test(f)),
+    apiSpecs: allOwned.filter((f) => API_SPEC_FILE.test(f) && isApiSpecArtifact(dir, f)),
     appConfigs: owned.filter((f) => APP_CONFIG_FILE.test(f)),
     entryPoints: owned.filter((f) => ENTRY_POINT_FILE.test(f)),
   };

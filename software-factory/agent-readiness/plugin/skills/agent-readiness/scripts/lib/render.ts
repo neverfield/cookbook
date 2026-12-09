@@ -206,7 +206,7 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     out.push(`### Level ${L}, ${s.plain} (${state}${isExperimental(L, r) ? ", experimental" : ""})`, "", `${needs}.${yardstick}`, "");
     const items = groupedSteps(r.roadmap.items.filter((i) => i.level === L));
     if (items.length) out.push(...items.map(step), "");
-    else if (state !== "reached") out.push(state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached.", "");
+    else if (state !== "reached") out.push(L === 1 ? "Steps appear once a component can be assessed." : state === "next" ? "No step is open for it in the roadmap yet." : "Its steps are added once the level below it is reached.", "");
   }
   const every = groupedSteps(r.roadmap.items.filter((i) => i.level === null || i.level === undefined));
   if (every.length) out.push("### For every level", "", ...every.map(step), "");

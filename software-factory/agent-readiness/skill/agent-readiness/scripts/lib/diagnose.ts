@@ -366,7 +366,7 @@ function extractGoFailingPart(lines: string[]): string | null {
       out.push(line);
       continue;
     }
-    if (/^ok\t|^PASS\s*$|\?\s+\S+\s+\[no test files\]/.test(line)) {
+    if (/^ok\s*\t|^PASS\s*$|\?\s+\S+\s+\[no test files\]/.test(line)) {
       current = [];
       pkgBuf = [];
       buildBuf = [];
