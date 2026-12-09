@@ -62,7 +62,7 @@ describe("Go", () => {
     assert.deepEqual(imagePlan(profile, dir).map((g) => g.image), ["node:22-bookworm", "golang:1.24-bookworm"]);
     const cmds = discoverContract(profile, dir, rubric, []).filter((c) => c.component === api.id).map((c) => [c.kind, c.command, c.cwd]);
     assert.deepEqual(cmds, [
-      ["doctor", "go version", "."],
+      ["doctor", "go version", "api"],
       ["install", "GOFLAGS=-mod=readonly go mod download", "api"],
       ["build", "go build ./...", "api"],
       ["lint", "go vet ./...", "api"],
