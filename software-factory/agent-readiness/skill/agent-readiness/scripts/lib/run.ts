@@ -11,6 +11,7 @@ import { ensureDir, existsExact } from "./util.ts";
 export interface RunOutcome {
   exitCode: number | null;
   timedOut: boolean;
+  byBudget?: boolean;
   durationMs: number;
   output: string;
 }

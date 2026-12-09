@@ -583,7 +583,7 @@ function declaredExtras(tree: string, dirs: string[]): Set<string> {
   return extras;
 }
 
-function poetryGroups(dir: string): { all: Set<string>; optionalTests: string[] } {
+function poetryGroups(dir: string): { all: Set<string>; optional: Set<string>; optionalTests: string[] } {
   const text = pyproject(dir);
   const all = new Set<string>();
   const optional = new Set<string>();
@@ -602,7 +602,7 @@ function poetryGroups(dir: string): { all: Set<string>; optionalTests: string[] 
     if (entry.items.some((it) => it.kind === "dep" && PYTEST_PKG_SPEC.test(it.value))) hasPytest.add(entry.name);
   }
   const optionalTests = [...optional].filter((g) => TEST_GROUP.test(g) || hasPytest.has(g)).sort();
-  return { all, optionalTests };
+  return { all, optional, optionalTests };
 }
 
 export function testGroups(tree: string, dirs: string[]): string[] {
@@ -1721,7 +1721,7 @@ function matchCiPython(c: CiCommand, pythonBin: string): string | null {
   return null;
 }
 
-const NON_HERMETIC_PY = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmarks?|bench|codspeed)(?:$|[\s/:._=-])/i;
+const NON_HERMETIC_PY = /(?:^|[\s/:._=-])(e2e|integration|functional|acceptance|browser|playwright|selenium|cypress|docker|compose|live|smoke|benchmarks?|bench)(?:$|[\s/:._=-])/i;
 
 // A CI step that runs one of the repo's own shell scripts which runs the tests, such as
 // `uv run --no-sync bash scripts/test-cov.sh`: the script as CI calls it, without the runner prefix.
@@ -1928,11 +1928,169 @@ function pythonImage(tree: string, dir: string, pm: Profile["packageManager"]): 
 
 const PY_MANAGERS = new Set<Profile["packageManager"]>(["pip", "uv", "poetry"]);
 
+function parseTomlArrayDeps(tomlText: string, sectionHeader: string, key: string): string[] {
+  const escapedHeader = sectionHeader.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = tomlText.match(new RegExp(`^\\[${escapedHeader}\\][^\\n]*\\n([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, "m"));
+  if (!m) return [];
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const km = m[1].match(new RegExp(`^\\s*["']?${escapedKey}["']?\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m"));
+  if (!km) return [];
+  return [...km[1].matchAll(/["']([^"']+)["']/g)].map((x) => basePkgName(x[1])).filter(Boolean);
+}
+
+function parseTomlTableDeps(tomlText: string, sectionHeader: string): string[] {
+  const escapedHeader = sectionHeader.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const m = tomlText.match(new RegExp(`^\\[${escapedHeader}\\][^\\n]*\\n([\\s\\S]*?)(?=^\\[|(?![\\s\\S]))`, "m"));
+  if (!m) return [];
+  const out: string[] = [];
+  for (const line of m[1].split("\n")) {
+    const km = line.match(/^\s*["']?([A-Za-z0-9._-]+)["']?\s*=/);
+    if (km && km[1] !== "python") out.push(basePkgName(km[1]));
+  }
+  return out;
+}
+
+function parseReqFilePackages(filePath: string): string[] {
+  if (!exists(filePath)) return [];
+  const out: string[] = [];
+  for (const raw of readText(filePath).split("\n")) {
+    const line = raw.replace(/#.*$/, "").trim();
+    if (!line || line.startsWith("-")) continue;
+    const name = basePkgName(line);
+    if (name) out.push(name);
+  }
+  return out;
+}
+
+// Packages that the contract's install step actually installs into this component's virtualenv.
+// Used by pythonCiChecks() so we never emit a CI lint/typecheck command whose binary lives only in
+// a separate CI job's dependency group (e.g. `--group lint` when install runs `--group tests`).
+function installedPythonPackages(tree: string, c: Component, ctx: ContractContext): Set<string> {
+  const pm = c.packageManager ?? ctx.profile.packageManager;
+  const workspaceMember = c.stack === "uv-workspace" && c.path !== "." && !c.packageManager;
+  const installPath = workspaceMember ? "." : c.path;
+  const dir = join(tree, installPath);
+  const pkgs = new Set<string>();
+  const add = (spec: string) => {
+    const norm = basePkgName(spec);
+    if (norm) pkgs.add(norm);
+  };
+
+  if (pm === "uv") {
+    const members = uvWorkspaceMembers(dir);
+    const dirs = [".", ...members];
+    const ciPaths = installPath === "." ? dirs : [installPath, ...members.map((m) => `${installPath}/${m}`)];
+    const hints = ciPythonInstall(ctx.ci(), tree, ciPaths);
+    const knownGroupMap = declaredGroupMap(dir, dirs);
+    const knownExtras = declaredExtras(dir, dirs);
+    const autoGroups = testGroups(dir, dirs);
+    const devGroupName = knownGroupMap.get("dev") ?? "dev";
+    const ciGroups = [...hints.groups]
+      .map((g) => knownGroupMap.get(normalizeGroupName(g)))
+      .filter((g): g is string => g !== undefined);
+    const installedGroups = hints.allGroups
+      ? [...knownGroupMap.values()]
+      : [...new Set([...autoGroups, ...(knownGroupMap.has("dev") ? [devGroupName] : []), ...ciGroups])];
+    const installedExtras = hints.allExtras
+      ? [...knownExtras]
+      : [...new Set([...dirs.flatMap((d) => testExtras(join(dir, d))), ...[...hints.extras].filter((e) => knownExtras.has(e))])];
+    for (const d of dirs) {
+      const subDir = join(dir, d);
+      const text = pyproject(subDir);
+      for (const p of parseTomlArrayDeps(text, "project", "dependencies")) add(p);
+      for (const p of resolveDependencyGroups(text, installedGroups).packages) add(p);
+      for (const p of uvLegacyDevDeps(subDir)) add(p);
+      for (const e of installedExtras) {
+        for (const p of parseTomlArrayDeps(text, "project.optional-dependencies", e)) add(p);
+      }
+    }
+    for (const p of hints.withPackages) add(p);
+    for (const p of hints.pipPackages) add(p);
+    for (const rf of hints.reqFiles) for (const p of parseReqFilePackages(join(dir, rf))) add(p);
+    return pkgs;
+  }
+
+  if (pm === "poetry") {
+    const hints = ciPythonInstall(ctx.ci(), tree, [installPath]);
+    const pg = poetryGroups(dir);
+    const pgByNorm = new Map([...pg.all].map((g) => [normalizeGroupName(g), g]));
+    const knownExtras = declaredExtras(tree, [installPath]);
+    const text = pyproject(dir);
+    for (const p of parseTomlArrayDeps(text, "project", "dependencies")) add(p);
+    for (const p of parseTomlTableDeps(text, "tool.poetry.dependencies")) add(p);
+    for (const p of parseTomlTableDeps(text, "tool.poetry.dev-dependencies")) add(p);
+    const nonOptionalGroups = [...pg.all].filter((g) => !pg.optional.has(g));
+    const ciGroups = [...hints.groups].map((g) => pgByNorm.get(normalizeGroupName(g))).filter((g): g is string => g !== undefined);
+    const installedGroups = hints.allGroups
+      ? [...pg.all].filter((g) => !DOCS_GROUP.test(g))
+      : [...new Set([...nonOptionalGroups, ...pg.optionalTests, ...ciGroups])];
+    for (const g of installedGroups) {
+      for (const p of parseTomlTableDeps(text, `tool.poetry.group.${g}.dependencies`)) add(p);
+    }
+    for (const p of resolveDependencyGroups(text, installedGroups).packages) add(p);
+    const installedExtras = hints.allExtras
+      ? [...knownExtras]
+      : [...new Set([...testExtras(dir), ...hints.extras])].filter((e) => knownExtras.has(e));
+    for (const e of installedExtras) {
+      for (const p of parseTomlArrayDeps(text, "project.optional-dependencies", e)) add(p);
+      for (const p of parseTomlArrayDeps(text, "tool.poetry.extras", e)) add(p);
+    }
+    for (const p of hints.pipPackages) add(p);
+    return pkgs;
+  }
+
+  // pip / default
+  const hints = ciPythonInstall(ctx.ci(), tree, [installPath]);
+  const hasPyproject = exists(join(dir, "pyproject.toml"));
+  const hasSetupPy = exists(join(dir, "setup.py"));
+  const hasPackage = hasPyproject || hasSetupPy || hasInstallableSetupCfg(dir);
+  const text = hasPyproject ? pyproject(dir) : "";
+  const knownExtras = hasPackage ? declaredExtras(tree, [installPath]) : new Set<string>();
+  const knownGroupMap = hasPyproject ? declaredGroupMap(tree, [installPath]) : new Map<string, string>();
+  const hatch = hasPyproject ? hatchTestDeps(dir) : { features: [], packages: [] };
+  const setupPy = hasSetupPy ? setupPyExtras(dir) : { extras: new Map<string, string[]>(), testsRequire: [] };
+  const allExtrasList = hints.allExtras ? [...knownExtras].filter((e) => !DOCS_GROUP.test(e)) : [];
+  const extras = [
+    ...new Set([
+      ...testExtras(dir),
+      ...hatch.features.filter((f) => knownExtras.has(f)),
+      ...allExtrasList,
+      ...[...hints.extras].filter((e) => !hasPackage || knownExtras.size === 0 || knownExtras.has(e)),
+    ]),
+  ];
+  const ciGroups = [...hints.groups].map((g) => knownGroupMap.get(normalizeGroupName(g))).filter((g): g is string => g !== undefined);
+  const allGroupsList = hints.allGroups ? [...knownGroupMap.values()].filter((g) => !DOCS_GROUP.test(g)) : [];
+  const groups = [...new Set([...ciGroups, ...allGroupsList, ...(ciGroups.length || allGroupsList.length ? [] : pipTestGroups(tree, [installPath]))])];
+  for (const p of parseTomlArrayDeps(text, "project", "dependencies")) add(p);
+  for (const e of extras) {
+    for (const p of parseTomlArrayDeps(text, "project.optional-dependencies", e)) add(p);
+    for (const p of setupPy.extras.get(e) ?? []) add(p);
+  }
+  for (const p of resolveDependencyGroups(text, groups).packages) add(p);
+  for (const rf of ["requirements.txt", ...STANDARD_DEV_REQS, ...hints.reqFiles]) {
+    for (const p of parseReqFilePackages(join(dir, rf))) add(p);
+  }
+  for (const p of [
+    ...hints.pipPackages,
+    ...hints.withPackages,
+    ...setupPy.testsRequire,
+    ...hatch.packages,
+    ...(hasPyproject ? pdmDevDeps(dir) : []),
+    ...(hasPyproject ? uvLegacyDevDeps(dir) : []),
+  ]) {
+    add(p);
+  }
+  if (toxRuns(dir)) add("tox");
+  return pkgs;
+}
+
 function pythonCiChecks(tree: string, c: Component, ctx: ContractContext): ContractCommand[] {
   const pm = c.packageManager ?? ctx.profile.packageManager;
   const workspaceMember = c.stack === "uv-workspace" && c.path !== "." && !c.packageManager;
   const up = workspaceMember ? c.path.split("/").map(() => "..").join("/") + "/" : "";
-  const venvBinDir = pm === "uv" || pm === "poetry" ? `${up}.venv/bin` : `${VENV}/bin`;
+  const venvDir = pm === "uv" || pm === "poetry" ? `${up}.venv` : VENV;
+  const venvBinDir = `${venvDir}/bin`;
+  const installed = installedPythonPackages(tree, c, ctx);
   const steps = ciForPath(ctx.ci(), tree, c.path);
   const out: ContractCommand[] = [];
   let hasLint = false;
@@ -1945,37 +2103,39 @@ function pythonCiChecks(tree: string, c: Component, ctx: ContractContext): Contr
     const withEnv = (cmd: string) => (prefix ? `${prefix} ${cmd}` : cmd);
 
     if (!hasLint) {
-      const lintMatch = unwrapped.match(/^(ruff\s+check(?:\s+.*)?|flake8(?:\s+.*)?|pre-commit\s+run(?:\s+.*)?)$/);
+      const lintMatch = unwrapped.match(/^(ruff\s+check(?:\s+.*)?|flake8(?:\s+.*)?)$/);
       if (lintMatch && !/--fix\b/.test(lintMatch[1])) {
-        const useOriginal = /^pre-commit\b/.test(lintMatch[1]) && UV_RUN_PREFIX.test(body);
-        const cmd = useOriginal ? step.command : withEnv(`${venvBinDir}/${lintMatch[1]}`);
-        out.push({
-          id: `cmd-${c.id}-lint`,
-          kind: "lint",
-          component: c.id,
-          cwd: c.path,
-          command: cmd,
-          source: `${step.file}:${step.line}`,
-          reason: "the lint command CI runs",
-          timeoutSec: ctx.timeoutSec,
-          tier: "ci",
-          confidence: "declared",
-          ...(Object.keys(step.env).length ? { env: step.env } : {}),
-        });
-        hasLint = true;
+        const toolPkg = lintMatch[1].startsWith("ruff") ? "ruff" : "flake8";
+        if (installed.has(toolPkg)) {
+          out.push({
+            id: `cmd-${c.id}-lint`,
+            kind: "lint",
+            component: c.id,
+            cwd: c.path,
+            command: withEnv(`${venvBinDir}/${lintMatch[1]}`),
+            source: `${step.file}:${step.line}`,
+            reason: "the lint command CI runs",
+            timeoutSec: ctx.timeoutSec,
+            tier: "ci",
+            confidence: "declared",
+            ...(Object.keys(step.env).length ? { env: step.env } : {}),
+          });
+          hasLint = true;
+        }
       } else {
         const scriptMatch = unwrapped.match(/^(?:(?:bash|sh)\s+)?((?:\.\/)?[\w./-]*lint[\w./-]*\.sh)$/);
         if (scriptMatch) {
           try {
             const full = containedPath(tree, [step.cwd ?? c.path, scriptMatch[1]], step.file);
             const scriptText = exists(full) ? readText(full) : "";
-            if (scriptText && /\b(ruff\s+check|flake8|mypy|pyright)\b/.test(scriptText) && !/--fix\b/.test(scriptText)) {
+            const scriptTools = [...new Set([...scriptText.matchAll(/\b(ruff|flake8|mypy|pyright|basedpyright)\b/g)].map((m) => m[1]))];
+            if (scriptTools.length > 0 && !/--fix\b/.test(scriptText) && scriptTools.every((t) => installed.has(t))) {
               out.push({
                 id: `cmd-${c.id}-lint`,
                 kind: "lint",
                 component: c.id,
                 cwd: c.path,
-                command: `PATH="$PWD/${venvBinDir}:$PATH" ${withEnv(unwrapped)}`,
+                command: `export PATH="$PWD/${venvBinDir}:$PATH" VIRTUAL_ENV="$PWD/${venvDir}"; ${withEnv(unwrapped)}`,
                 source: `${step.file}:${step.line}`,
                 reason: "the lint script CI runs",
                 timeoutSec: ctx.timeoutSec,
@@ -1996,27 +2156,30 @@ function pythonCiChecks(tree: string, c: Component, ctx: ContractContext): Contr
       const tcMatch = unwrapped.match(/^(mypy(?:\s+.*)?|pyright(?:\s+.*)?|basedpyright(?:\s+.*)?|ty\s+check(?:\s+.*)?)$/);
       const toxType = unwrapped.match(/^(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?tox\s+(?:run\s+)?-e\s+typing\b.*$/);
       if (tcMatch) {
+        const toolPkg = tcMatch[1].split(/\s+/)[0];
+        if (installed.has(toolPkg)) {
+          out.push({
+            id: `cmd-${c.id}-typecheck`,
+            kind: "typecheck",
+            component: c.id,
+            cwd: c.path,
+            command: withEnv(`${venvBinDir}/${tcMatch[1]}`),
+            source: `${step.file}:${step.line}`,
+            reason: "the type-check command CI runs",
+            timeoutSec: ctx.timeoutSec,
+            tier: "ci",
+            confidence: "declared",
+            ...(Object.keys(step.env).length ? { env: step.env } : {}),
+          });
+          hasTypecheck = true;
+        }
+      } else if (toxType && installed.has("tox")) {
         out.push({
           id: `cmd-${c.id}-typecheck`,
           kind: "typecheck",
           component: c.id,
           cwd: c.path,
-          command: withEnv(`${venvBinDir}/${tcMatch[1]}`),
-          source: `${step.file}:${step.line}`,
-          reason: "the type-check command CI runs",
-          timeoutSec: ctx.timeoutSec,
-          tier: "ci",
-          confidence: "declared",
-          ...(Object.keys(step.env).length ? { env: step.env } : {}),
-        });
-        hasTypecheck = true;
-      } else if (toxType) {
-        out.push({
-          id: `cmd-${c.id}-typecheck`,
-          kind: "typecheck",
-          component: c.id,
-          cwd: c.path,
-          command: UV_RUN_PREFIX.test(body) ? step.command : withEnv(`${venvBinDir}/python -m ${unwrapped.replace(/^python(?:3(?:\.\d+)?)?\s+-m\s+/, "")}`),
+          command: withEnv(`${venvBinDir}/python -m ${unwrapped.replace(/^python(?:3(?:\.\d+)?)?\s+-m\s+/, "")}`),
           source: `${step.file}:${step.line}`,
           reason: "the type-check command CI runs",
           timeoutSec: ctx.timeoutSec,

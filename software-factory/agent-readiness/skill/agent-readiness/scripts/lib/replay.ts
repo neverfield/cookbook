@@ -783,6 +783,7 @@ export async function runContract(
     const dirtyBeforeTest = cmd.kind === "test" && opts.tree && isRubyComp ? rewritten(ex.root, snapshot(opts.tree, opts.tree, cmd.cwd)) : [];
     const testWatched = cmd.kind === "test" && opts.tree && isRubyComp ? snapshot(ex.root, opts.tree, cmd.cwd) : null;
     const limit = capped(opts.budget, cmd.component, cmd.timeoutSec);
+    const diskNearlyFullBefore = ex.where !== "container" ? isDiskNearlyFull([ex.root, tmpdir()]) : false;
     let out = await ex.exec(cmd.command, cmd.cwd, limit.sec, { imageUser: cmd.source.startsWith(".cursor/environment.json"), registry: cmd.kind === "doctor" || cmd.kind === "install", ...(cmd.env ? { env: cmd.env } : {}) });
     charge(opts.budget, cmd.component, out.durationMs);
     if (out.timedOut && limit.byBudget) return cutOff();
@@ -820,12 +821,12 @@ export async function runContract(
     // Read from the redacted output, so a cause quoted from it never carries a secret.
     const redactedOut = ok ? "" : redact(out.output, opts.registryValues);
     let diagnosis: Diagnosis | null = ok ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redactedOut, out.timedOut, cmd.kind, out.exitCode);
-    // Verify real disk space before attributing ENOSPC / "No space left on device" in test output to
-    // the host disk — tests that exercise ENOSPC error paths print that phrase on disks with plenty of space.
+    // Verify real disk space on host runs before attributing ENOSPC / "No space left on device"
+    // in test output to disk exhaustion — tests that exercise ENOSPC error paths print that phrase
+    // on disks with plenty of space. Container runs live on Docker's overlay/volume filesystem, so
+    // skip host statfs checks inside containers.
     if (diagnosis?.cause === "resource" && diagnosis.limit === "disk" && !/file watchers/.test(diagnosis.detail)) {
-      const counts = cmd.kind === "test" ? countTests(opts.profile, cmd.component, out.output) : null;
-      const shouldVerifyDisk = ex.where !== "container" || (cmd.kind === "test" && counts !== null && counts.total > 0);
-      if (shouldVerifyDisk && !isDiskNearlyFull([ex.root, tmpdir()])) {
+      if (ex.where !== "container" && !diskNearlyFullBefore && !isDiskNearlyFull([ex.root, tmpdir()])) {
         diagnosis = diagnose(redactedOut, out.timedOut, cmd.kind, out.exitCode, { ignoreDisk: true });
       }
     }
@@ -900,10 +901,13 @@ export async function runContract(
     if (again?.status === "pass") push({ ...again, note: "failed before the build and passed after it" });
     else push({ ...first, note: again ? "failed before the build and again after it" : first.note });
   }
-  const offlineBaseline = snapshotWorktreeArtifacts(ex.root);
-  for (const cmd of offlineCmds) await run(cmd);
+  const offlineBaselines = new Map<string, WorktreeArtifactSnapshot | null>();
+  for (const cmd of offlineCmds) {
+    offlineBaselines.set(cmd.id, snapshotWorktreeArtifacts(ex.root));
+    await run(cmd);
+  }
   if (opts.reruns?.includes("tool")) await toolExperiment(ex, results.slice(firstOffline), attempt, push);
-  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, opts.ground, offlineBaseline);
+  if (opts.reruns?.includes("network") && wentOffline) await networkExperiment(ex, results.slice(firstOffline), attempt, push, opts.ground, offlineBaselines);
   // A container whose network wouldn't go down failed a check of the audit's own environment, so
   // nothing from the offline phase counts, pass or fail. A disposable VM that can't cut its network
   // runs the tests with it on, and the report says so.
@@ -922,18 +926,20 @@ interface WorktreeArtifactSnapshot {
 
 function parsePorcelainStatus(root: string): WorktreeArtifactSnapshot | null {
   if (!root || !exists(join(root, ".git"))) return null;
-  const r = git(["status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], root, 15000);
+  const r = git(["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"], root, 15000);
   if (!r.ok) return null;
   const untracked = new Set<string>();
   const modified = new Set<string>();
-  for (const line of r.stdout.split("\n")) {
-    if (line.length < 4) continue;
-    const code = line.slice(0, 2);
-    let rel = line.slice(3).trim();
-    if (rel.includes(" -> ")) rel = rel.split(" -> ").pop()!.trim();
-    if (rel.startsWith('"') && rel.endsWith('"')) rel = rel.slice(1, -1);
+  const entries = r.stdout.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2);
+    const rel = entry.slice(3).replace(/\/$/, "");
+    // In `--porcelain=v1 -z`, renames/copies emit `XY to\0from\0`; skip the trailing source path.
+    if (code[0] === "R" || code[0] === "C" || code[1] === "R" || code[1] === "C") i++;
     if (!rel) continue;
-    if (code === "??" || code === "!!") untracked.add(rel.replace(/\/$/, ""));
+    if (code === "??" || code === "!!") untracked.add(rel);
     else modified.add(rel);
   }
   return { untracked, modified };
@@ -945,34 +951,43 @@ export function snapshotWorktreeArtifacts(root: string): WorktreeArtifactSnapsho
 
 // Clean untracked/ignored artifacts (e.g. test.log) and tracked-file edits left behind by a failed
 // offline test attempt before retrying with the network on, without touching pre-existing files or
-// dependency/build caches present before tests ran.
+// dependency/build caches present before that command ran.
 export function cleanWorktreeArtifactsSince(root: string, baseline: WorktreeArtifactSnapshot | null): void {
   if (!baseline) return;
   const now = parsePorcelainStatus(root);
   if (!now) return;
   for (const rel of now.untracked) {
     if (baseline.untracked.has(rel)) continue;
-    const top = rel.split("/")[0];
-    if (PRESERVED_ARTIFACT_PREFIXES.has(top)) continue;
+    if (rel.split("/").some((seg) => PRESERVED_ARTIFACT_PREFIXES.has(seg))) continue;
     try {
-      rmSync(join(root, rel), { recursive: true, force: true });
+      const full = containedPath(root, [rel], "worktree cleanup");
+      tryRemoveTree(full);
     } catch {
-      // Best-effort cleanup of test-created artifacts.
+      // Best-effort cleanup of test-created artifacts inside the worktree.
     }
   }
   const newlyModified = [...now.modified].filter((rel) => !baseline.modified.has(rel));
   if (newlyModified.length) git(["checkout", "--", ...newlyModified], root, 15000);
 }
 
-// Each test run that failed with the network cut, for no reason the audit's install or image already
-// explains, runs once more with the network on. A pass makes the failure the environment's. A second
-// failure gets one more try with the network on, since a test flaky on its own fails a rerun as often
-// as a first run: a pass there makes the failures flaky, recorded as such. A third failure is judged
-// on its own terms, as any run is, and is the repo's only with a ground. The network goes back off
-// for the steps after. A run that passed on the first try with the network on runs once more with it
-// cut, so one flaky failure with it cut can't say the tests need the network; a fetch from a package
-// registry is the install's gap and gets no such run.
-async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>, push: (r: PhaseResult) => void, ground?: (ex: Executor, r: PhaseResult) => GroundContext, baseline: WorktreeArtifactSnapshot | null = null): Promise<void> {
+// Each test or typecheck run that failed with the network cut, for no reason the audit's install or
+// image already explains, runs once more with the network on. A pass makes the failure the
+// environment's. For tests, a second failure gets one more try with the network on when the offline
+// run failed on network, the online failure changed diagnosis, or the diagnosis is generic
+// ("non-zero exit"), since a flaky test can pass on a rerun; identical concrete non-network
+// diagnostics skip the duplicate third run. Typecheck runs at most one online retry (typecheckers
+// are deterministic). The network goes back off for the steps after. A run that passed on the first
+// try with the network on runs once more with it cut, so one flaky failure with it cut can't say the
+// tests need the network; a fetch from a package registry is the install's gap and gets no such run.
+export async function networkExperiment(
+  ex: Executor,
+  offline: PhaseResult[],
+  attempt: (cmd: ContractCommand) => Promise<PhaseResult | null>,
+  push: (r: PhaseResult) => void,
+  ground?: (ex: Executor, r: PhaseResult) => GroundContext,
+  baselines: Map<string, WorktreeArtifactSnapshot | null> | WorktreeArtifactSnapshot | null = null,
+): Promise<void> {
+  const baselineFor = (cmdId: string): WorktreeArtifactSnapshot | null => (baselines instanceof Map ? (baselines.get(cmdId) ?? null) : baselines);
   const judged = (r: PhaseResult) => attribute(phaseAttributionInput(ex, r, ground?.(ex, r)), ex.imageSource);
   const verdictOf = (r: PhaseResult) => r.attribution ?? judged(r);
   const failedPhase = (p: PhaseResult | null | undefined): p is PhaseResult => Boolean(p && p.status !== "pass" && p.status !== "not_run");
@@ -983,7 +998,8 @@ async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: 
   let cut = false;
   try {
     for (const r of failed) {
-      cleanWorktreeArtifactsSince(ex.root, baseline);
+      const cmdBaseline = baselineFor(r.cmd.id);
+      cleanWorktreeArtifactsSince(ex.root, cmdBaseline);
       const again = await attempt(r.cmd);
       if (!again || again.status === "not_run") continue;
       const againOnline: PhaseResult = { ...again, networkOn: true };
@@ -994,14 +1010,14 @@ async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: 
         push({ ...againOnline, attribution: failedPhase(again) ? r.attribution : undefined, note: again.status === "pass" ? NETWORK_RERUN_PASSED : "failed again with the network on" });
         continue;
       }
-      // Run a third attempt only when the offline run failed on network or the online failure
-      // differed from the offline one (consistent with a flaky test), avoiding duplicate online runs
-      // on deterministic non-network failures.
+      // Run a third attempt when the offline run failed on network, the online failure differed
+      // from the offline one, or the diagnosis is generic ("non-zero exit"); skip the duplicate
+      // third run only when both runs produced the same concrete non-network diagnostic.
       const firstDetail = r.diagnosis?.detail ?? "non-zero exit";
-      const worthFlakeRetry = failedOnline !== null && (r.diagnosis?.cause === "network" || failedOnline !== firstDetail);
+      const worthFlakeRetry = failedOnline !== null && (r.diagnosis?.cause === "network" || failedOnline === "non-zero exit" || failedOnline !== firstDetail);
       let last: PhaseResult | null = null;
       if (worthFlakeRetry) {
-        cleanWorktreeArtifactsSince(ex.root, baseline);
+        cleanWorktreeArtifactsSince(ex.root, cmdBaseline);
         last = await attempt(r.cmd);
       }
       const lastOnline: PhaseResult | null = last ? { ...last, networkOn: true } : null;
@@ -1018,7 +1034,7 @@ async function networkExperiment(ex: Executor, offline: PhaseResult[], attempt: 
   }
   if (!cut) return;
   for (const r of confirm) {
-    cleanWorktreeArtifactsSince(ex.root, baseline);
+    cleanWorktreeArtifactsSince(ex.root, baselineFor(r.cmd.id));
     const again = await attempt(r.cmd);
     if (again && again.status !== "not_run") r.confirmation = again;
   }
@@ -1940,7 +1956,7 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   log(`  faults in ${comp.id}: ${summary}`);
   // Too few results because the budget ran out is the audit's limit, not weak tests.
   const blocked = cut && result === "not_run" ? { blocked: BUDGET_OUT } : unmutatedStalled && stalledOut && result === "not_run" ? { blocked: "the tests kept timing out, with a planted fault and again without one, so the fault check couldn't finish" } : memoryStops && result === "not_run" ? { blocked: `test runs with planted faults were stopped at the audit's memory limit, so the fault check couldn't finish; ${ex.where === "container" ? "give the container more with `readiness replay --memory <MB>`" : "rerun on a machine with more memory"}` } : {};
-  const finalResult: Evidence["result"] = result === "not_run" && !("blocked" in blocked) && est && est.decided > 0 ? "inconclusive" : result;
+  const finalResult: Evidence["result"] = result === "not_run" && !("blocked" in blocked) && est && (est.decided > 0 || est.planted > 0) ? "inconclusive" : result;
   addEvidence(audit, { checkId: "verify.behavioral_oracle", condition: "faults", component: comp.id, strength: ex.strength, where: ex.where, result: finalResult, summary, image: ex.image ?? undefined, ...(missed.length ? { missedFaults: missed } : {}), ...(est ? { estimate: est } : {}), ...blocked });
 }
 
@@ -3381,7 +3397,7 @@ export async function runServiceChecks(
         const limit = capped(budget, compId, testRes.cmd.timeoutSec);
         const out = await runExec(wrapCmd(testRes.cmd.command), testRes.cmd.cwd, limit.sec, testRes.cmd.env ? { env: testRes.cmd.env } : undefined);
         charge(budget, compId, out.durationMs);
-        return out;
+        return out.timedOut && limit.byBudget ? { ...out, byBudget: true } : out;
       };
       const emu = await checkEmulatedDeps({
         classification,
@@ -3429,6 +3445,7 @@ export async function runServiceChecks(
         networkOff,
         offlineTestOutput,
         offlineTestPassed,
+        offlineTestCounts: offlineTestPassed ? countTests(profile, compId, offlineTestOutput) : null,
         offlineTestBlocked: blockedTest,
         offlineTestFailedOnlyOffline: passedOnlineOnly,
         skipFailureReason: skipEval && !skipEval.ok ? skipEval.reason : null,

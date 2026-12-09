@@ -165,13 +165,25 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
     runs.push({ run: idx, exitCode: out.exitCode, timedOut: out.timedOut, durationMs: out.durationMs, skipCheck });
     const passed = out.exitCode === 0 && !out.timedOut && skipCheck.ok;
     if (!passed) {
-      if (out.timedOut) {
+      if (out.timedOut && out.byBudget) {
         return {
           checkId: "service.emulated_deps",
           component: input.classification.component,
           outcome: "blocked",
-          blockedReason: "timeout",
-          summary: `emulated-dependency check blocked: offline run ${idx} timed out or hit the time budget`,
+          blockedReason: "time_budget",
+          summary: `emulated-dependency check blocked: offline run ${idx} hit the audit time budget`,
+          details: { runs, stateResetVerified: false, networkOff: true },
+        };
+      }
+      if (out.timedOut) {
+        return {
+          checkId: "service.emulated_deps",
+          component: input.classification.component,
+          outcome: "not_met",
+          summary:
+            idx === 2
+              ? "run 1 passed, but run 2 timed out after state reset; emulated state is not cleanly resettable"
+              : "offline run 1 against emulated dependencies timed out",
           details: { runs, stateResetVerified: false, networkOff: true },
         };
       }
@@ -276,6 +288,7 @@ export interface OfflineStubsCheckInput {
   networkOff: boolean;
   offlineTestOutput: string;
   offlineTestPassed: boolean;
+  offlineTestCounts?: { passed: number; failed: number; total: number } | "unread" | null;
   offlineTestBlocked?: string | null;
   offlineTestFailedOnlyOffline?: boolean;
   skipFailureReason?: string | null;
@@ -373,14 +386,20 @@ export function checkOfflineStubs(input: OfflineStubsCheckInput): ServiceCheckRe
     };
   }
 
-  if (input.offlineTestPassed && /\[no test files\]|ran 0 tests|collected 0 items/i.test(input.offlineTestOutput)) {
-    return {
-      checkId: "service.offline_stubs",
-      component: input.classification.component,
-      outcome: "undetermined",
-      summary: "offline stubs could not be verified because no tests ran (0 of 0)",
-      details: { ...detected, networkOff: true },
-    };
+  if (input.offlineTestPassed) {
+    const counts = input.offlineTestCounts;
+    const zeroFromCounts = counts && counts !== "unread" ? counts.total === 0 : null;
+    const hasPassingRun = /^(?:ok\s+\S+|---\s+PASS:|PASS\b|\d+\s+passed\b)/m.test(input.offlineTestOutput);
+    const zeroFromOutput = !hasPassingRun && /\[no test files\]|ran 0 tests|collected 0 items/i.test(input.offlineTestOutput);
+    if (zeroFromCounts === true || (zeroFromCounts === null && zeroFromOutput)) {
+      return {
+        checkId: "service.offline_stubs",
+        component: input.classification.component,
+        outcome: "undetermined",
+        summary: "offline stubs could not be verified because no tests ran (0 of 0)",
+        details: { ...detected, networkOff: true },
+      };
+    }
   }
 
   const stubLabel = detected.tools.length > 0 ? detected.tools.join(", ") : "zero external API dependencies";
@@ -1755,7 +1774,7 @@ function extractWireMockStubRoutes(tree: string, stubFiles: string[]): { file: s
 }
 
 export function checkExternalApiFidelity(input: ExternalFidelityInput): ServiceCheckReport {
-  const gate = checkArchetypeApplicability("api.external_fidelity", input.classification, false);
+  const gate = checkArchetypeApplicability("api.external_fidelity", input.classification, input.classification.externalApis.length > 0);
   if (gate) return gate;
 
   const mode: ExternalApiMode | undefined = input.policy.externalApis;

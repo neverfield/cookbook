@@ -32,7 +32,7 @@ export function isTestFile(path: string): boolean {
 // testdata/ convention). Planted faults, sensitive-path ownership and toolchain manifests read only
 // what the product is built from, so none of them reads these. A package path such as Java's
 // src/main/java/com/example/ is product code, so the first kind counts only at the top.
-const NON_PRODUCT_TOP = /^(?:examples?|demos?|samples?|docs?(?:[-._]v?\d+)?|docs_src|documentation|codelabs?|scripts)\//i;
+const NON_PRODUCT_TOP = /^(?:examples?|demos?|samples?|docs?(?:[-._]v?\d+)?|docs_src|documentation|codelabs?)\//i;
 const TEST_DATA_DIR = /(?:^|\/)(?:testdata|test[-_]data)\//i;
 
 // `rel` is relative to the component (or the repo), so a component rooted in examples/ still counts.

@@ -1173,6 +1173,27 @@ function extractRuntimeManifestChunk(rel: string, text: string): string {
   return text;
 }
 
+function parseTomlStringArray(section: string, key: string): string[] {
+  const m = section.match(new RegExp(`^\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m"));
+  if (!m) return [];
+  return [...m[1].matchAll(/["']([^"']+)["']/g)].map((x) => x[1].replace(/^\.\//, "").replace(/\/$/, ""));
+}
+
+function cargoGlobMatch(pattern: string, target: string): boolean {
+  const re = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]+")}$`);
+  return re.test(target);
+}
+
+function cargoWorkspaceSpec(cargoText: string): { hasWorkspace: boolean; members: string[]; exclude: string[] } {
+  const m = cargoText.match(/^\[workspace\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m);
+  if (!m) return { hasWorkspace: false, members: [], exclude: [] };
+  return {
+    hasWorkspace: true,
+    members: parseTomlStringArray(m[1], "members"),
+    exclude: parseTomlStringArray(m[1], "exclude"),
+  };
+}
+
 function manifestsForLanguage(language: Language): string[] {
   switch (language) {
     case "py":
@@ -1189,9 +1210,9 @@ function manifestsForLanguage(language: Language): string[] {
     case "ruby":
       return ["Gemfile"];
     case "csharp":
-      return [];
     case "js":
     case "ts":
+      return [];
     case "other":
       return ["pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile"];
     default: {
@@ -1377,7 +1398,12 @@ export function classifyComponentArchetype(
 
     const svcDep = runtimeDeps.find((d) => NODE_SERVICE_DEPS.has(d));
     if (svcDep) serviceSignals.push(`runtime server dependency (${svcDep})`);
-    const isElectronApp = Boolean(runtimeDeps.includes("electron") || devDeps.includes("electron") || /\belectron\b/.test(scripts.start ?? ""));
+    const hasExportsOrTypes = Boolean(pkg.exports || pkg.types || pkg.typings || peerDeps.length > 0);
+    const isElectronApp = Boolean(
+      runtimeDeps.includes("electron") ||
+        /\belectron\b/.test(scripts.start ?? "") ||
+        (devDeps.includes("electron") && (pkg.private === true || !hasExportsOrTypes)),
+    );
     const appDep = runtimeDeps.find((d) => NODE_APP_DEPS.has(d));
     if (isElectronApp) appSignals.push("Electron desktop app");
     else if (appDep) appSignals.push(`runtime app dependency (${appDep})`);
@@ -1436,22 +1462,32 @@ export function classifyComponentArchetype(
     const svcHit = runtimeText.match(GO_SERVICE_DEPS)?.[1];
     const cliHit = runtimeText.match(GO_CLI_DEPS)?.[1];
     const hasMain = artifacts.entryPoints.some((f) => f.endsWith("main.go")) || ownedFiles.some((f) => f.endsWith(".go") && !f.endsWith("_test.go") && /^package\s+main\b/m.test(readText(join(tree, f))));
+    // Check server listeners before deciding whether a cobra/urfave/cli binary is client-only so
+    // CLI-wrapped servers (e.g. `myapp serve` calling http.ListenAndServe or grpc.NewServer) stay
+    // classified as services.
+    const hasServerListen = ownedFiles
+      .filter((f) => f.endsWith(".go") && !f.endsWith("_test.go"))
+      .slice(0, 40)
+      .some((f) => /\bhttp\.ListenAndServe(?:TLS)?\b|\bhttp\.Serve(?:TLS)?\b|\bgrpc\.NewServer\b/.test(readText(join(tree, f))));
     // Go CLIs built on cobra/urfave/cli often import google.golang.org/grpc as a client or optional
-    // local control RPC; don't let gRPC alone (without a web framework, migrations, compose, or
-    // contract start command) misclassify a CLI as a network service.
-    const isGrpcOnlyOnCli = Boolean(cliHit) && (!svcHit || svcHit === "google.golang.org/grpc") && !resolved.servicesFile && !resolved.readinessProbe && resolved.backingStores.length === 0 && artifacts.migrations.length === 0 && artifacts.composeFiles.length === 0 && !contract.some((c) => c.component === comp.id && c.kind === "start");
-    if (isGrpcOnlyOnCli) {
-      // Remove optional gRPC proto API spec signal on a CLI tool.
+    // local control RPC; don't let client-only gRPC alone misclassify a CLI as a network service.
+    const isGrpcClientOnlyOnCli =
+      Boolean(cliHit) &&
+      !hasServerListen &&
+      svcHit === "google.golang.org/grpc" &&
+      !resolved.servicesFile &&
+      !resolved.readinessProbe &&
+      resolved.backingStores.length === 0 &&
+      artifacts.migrations.length === 0 &&
+      artifacts.composeFiles.length === 0 &&
+      !contract.some((c) => c.component === comp.id && c.kind === "start");
+    if (isGrpcClientOnlyOnCli) {
       for (let i = serviceSignals.length - 1; i >= 0; i--) {
         if (serviceSignals[i].startsWith("API spec (") && serviceSignals[i].includes(".proto)")) serviceSignals.splice(i, 1);
       }
     } else {
       if (svcHit) serviceSignals.push(`Go server dependency (${svcHit})`);
-      const hasHttpListen = ownedFiles
-        .filter((f) => f.endsWith(".go") && !f.endsWith("_test.go"))
-        .slice(0, 20)
-        .some((f) => /\bhttp\.ListenAndServe(?:TLS)?\b|\bgrpc\.NewServer\b/.test(readText(join(tree, f))));
-      if (hasHttpListen) serviceSignals.push("Go HTTP/gRPC server listener");
+      if (hasServerListen) serviceSignals.push("Go HTTP/gRPC server listener");
     }
     if (cliHit) cliSignals.push(`Go CLI dependency (${cliHit})`);
     if (hasMain && serviceSignals.length === 0) cliSignals.push("Go main package entry point");
@@ -1459,11 +1495,24 @@ export function classifyComponentArchetype(
   } else if (comp.language === "rust") {
     const svcHit = runtimeText.match(RUST_SERVICE_DEPS)?.[1];
     if (svcHit) serviceSignals.push(`Rust server crate (${svcHit})`);
-    // For a Cargo workspace, ignore src/main.rs files under test_suite/ or crates outside [workspace] members.
+    const compDir = comp.path === "." ? tree : join(tree, comp.path);
+    const rootCargo = exists(join(compDir, "Cargo.toml")) ? readText(join(compDir, "Cargo.toml")) : "";
+    const ws = cargoWorkspaceSpec(rootCargo);
+    // Ignore nested src/main.rs files under tests/, excluded/non-member Cargo workspace paths, or
+    // nested non-workspace crates explicitly marked publish = false.
     const rustMainEntries = artifacts.entryPoints.filter((f) => {
       if (!f.endsWith("src/main.rs")) return false;
       const rel = comp.path === "." ? f : f.slice(comp.path.length + 1);
-      if (/^(?:test_suite|tests?)\//.test(rel)) return false;
+      if (rel === "src/main.rs") return true;
+      const crateDir = rel.replace(/\/src\/main\.rs$/, "");
+      if (/^tests?(?:\/|$)/.test(crateDir)) return false;
+      if (ws.hasWorkspace) {
+        if (ws.exclude.some((p) => cargoGlobMatch(p, crateDir))) return false;
+        if (ws.members.length > 0 && !ws.members.some((p) => cargoGlobMatch(p, crateDir))) return false;
+        return true;
+      }
+      const nestedCargoPath = join(compDir, crateDir, "Cargo.toml");
+      if (exists(nestedCargoPath) && /^\s*publish\s*=\s*false\b/m.test(readText(nestedCargoPath))) return false;
       return true;
     });
     const hasMainRs = rustMainEntries.length > 0 || /^\[\[bin\]\]/m.test(allText);

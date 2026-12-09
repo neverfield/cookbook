@@ -311,13 +311,17 @@ export const go: LanguageDef = {
     },
     commands: (tree, comp) => {
       const vet = declaredBy(tree, comp.path, /\b(?:\$\(GO\)|go)\s+vet\b/);
-      const gcl = !vet ? declaredBy(tree, comp.path, /golangci\/golangci-lint-action|\bgolangci-lint\s+run\b/) : null;
+      // Official golang:* Docker images do not ship golangci-lint; only emit golangci-lint when
+      // go.mod declares it via a `tool` directive (`go tool golangci-lint`) so `go mod download`
+      // fetches it during install and it runs hermetically offline.
+      const hasGoModGclTool = /(?:^|\n)\s*(?:tool\s+|\t)github\.com\/golangci\/golangci-lint(?:\/[^\s]+)?\b/.test(goMod(tree, comp.path));
+      const gclTool = !vet && hasGoModGclTool ? declaredBy(tree, comp.path, /golangci\/golangci-lint-action|\bgolangci-lint\s+run\b|\bgo\s+tool\s+golangci-lint\b/) : null;
       return [
         { kind: "build", command: "go build ./...", source: "readiness", reason: "the Go toolchain's build of every package in the module" },
         ...(vet
           ? [{ kind: "lint" as const, command: "go vet ./...", source: vet, reason: `the repo runs go vet in ${vet}; it reports and never rewrites` }]
-          : gcl
-            ? [{ kind: "lint" as const, command: "golangci-lint run", source: gcl, reason: `the repo runs golangci-lint in ${gcl}; it reports and never rewrites` }]
+          : gclTool
+            ? [{ kind: "lint" as const, command: "go tool golangci-lint run", source: gclTool, reason: `the repo declares golangci-lint in go.mod tools and runs it in ${gclTool}; it reports and never rewrites` }]
             : []),
         { kind: "test", command: "go test -count=1 -v ./...", source: "readiness", reason: "every package's tests, uncached, listed one per line so the report can count them; go test also runs vet's high-confidence checks" },
       ];

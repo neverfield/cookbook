@@ -360,7 +360,13 @@ function trimHeadlineChars(s: string, maxChars = MAX_HEADLINE_CHARS): string {
   if (s.length <= maxChars) return s;
   const slice = s.slice(0, maxChars - 1);
   const cut = slice.lastIndexOf(" ");
-  const base = (cut > Math.floor(maxChars * 0.5) ? slice.slice(0, cut) : slice).replace(/[,;:\s]+$/, "");
+  let base = cut > Math.floor(maxChars * 0.5) ? slice.slice(0, cut) : slice;
+  // Avoid leaving an unclosed backtick span when truncating a long headline.
+  if ((base.match(/`/g)?.length ?? 0) % 2 === 1) {
+    const open = base.lastIndexOf("`");
+    if (open > 0) base = base.slice(0, open);
+  }
+  base = base.replace(/[,;:.\s]+$/, "");
   return `${base}.`;
 }
 

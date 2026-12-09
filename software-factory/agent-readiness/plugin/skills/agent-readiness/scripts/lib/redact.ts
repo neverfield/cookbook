@@ -63,7 +63,7 @@ export const EXAMPLE_KEYS = new Set([
 
 // Match key = "val", key: "val", or "key": "val" with matching value quotes, without letting a
 // closing quote on a UI label (e.g. minified JS `"Password:"),h?E.a.createElement("`) span into code.
-export const ASSIGNMENT = /(?<![A-Za-z0-9_])(?:(["'])(api[_-]?key|secret|token|password|passwd)\1|(?<!["'])(api[_-]?key|secret|token|password|passwd))\b\s*[:=]\s*(["'])([^"'\s]{12,})\4/gi;
+export const ASSIGNMENT = /(?<![A-Za-z0-9_])(?:(["'])(api[_-]?key|secret|token|password|passwd)\1|(?<!["'])(api[_-]?key|secret|token|password|passwd)\b)\s*[:=]\s*(["'])([^"'\s]{12,})\4/gi;
 // Minified JS/TS code sitting between a closing label quote and the next string literal
 // (e.g. `"Enter Password:"),h?E.a.createElement("input"` -> `),h?E.a.createElement(`).
 const CLOSING_QUOTE_CODE = /^[)\]}][,;:)?.+\-*/&|!]|^[),;].*\(/;

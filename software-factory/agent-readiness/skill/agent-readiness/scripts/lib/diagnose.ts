@@ -133,8 +133,8 @@ export function pythonMismatch(output: string): string | null {
 // Playwright's browsers are a separate download (`playwright install`) that the image doesn't have.
 const PLAYWRIGHT = /Executable doesn't exist at [^\n]*ms-playwright|Looks like Playwright (?:Test or Playwright )?was just installed or updated|Please run the following command to download new browsers/;
 
-export function networkFailure(output: string): string | null {
-  return NETWORK.find((n) => n.re.test(output))?.detail ?? mirrorRefused(output);
+export function networkFailure(output: string, phase?: string): string | null {
+  return NETWORK.find((n) => n.re.test(output))?.detail ?? mirrorRefused(output, phase);
 }
 
 const REGISTRY_UNREACHABLE = "an unreachable package registry on the network";
@@ -162,7 +162,7 @@ function hostOf(url: string | undefined): string | null {
 
 // The package registry a build tool was fetching from when it failed, or null when the failure
 // isn't a build tool's fetch.
-export function registryFetch(output: string): string | null {
+export function registryFetch(output: string, phase?: string): string | null {
   for (const re of REGISTRY_FETCH) {
     const m = output.match(re);
     if (m) return hostOf(m[1]) ?? "a package registry";
@@ -176,7 +176,7 @@ export function registryFetch(output: string): string | null {
     const host = hostOf(url);
     if (host && REGISTRY_HOST.test(host)) return host;
   }
-  const mirror = mirrorRefused(output);
+  const mirror = mirrorRefused(output, phase);
   return mirror ? (mirror.match(/ from ([^)\s]+)\)$/)?.[1] ?? "a package registry") : null;
 }
 
@@ -241,7 +241,7 @@ const MIRROR: RegExp[] = [
   new RegExp(String.raw`Server returned HTTP response code: ${STATUS} for URL: ${URL_}`),
 ];
 
-export function mirrorRefused(output: string): string | null {
+export function mirrorRefused(output: string, phase?: string): string | null {
   for (const re of MIRROR) {
     const globalRe = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
     for (const m of output.matchAll(globalRe)) {
@@ -252,9 +252,10 @@ export function mirrorRefused(output: string): string | null {
       } catch {
         // keep the generic name
       }
-      // Loopback and reserved local/test hosts (e.g. Go httptest servers on 127.0.0.1) are never
-      // external package mirrors refusing a download.
-      if (LOCAL_HOST.test(host)) continue;
+      // Loopback servers during test runs (e.g. Go httptest servers on 127.0.0.1) are test
+      // fixtures, not external package mirrors refusing a download. Keep private mirrors
+      // (*.internal, *.local) and install-phase local registries (e.g. Verdaccio on 127.0.0.1).
+      if (phase === "test" && LOOPBACK_HOST.test(host)) continue;
       return `a package mirror refusing the download (HTTP ${m.groups.status ?? m.groups.pnpm} from ${host})`;
     }
   }
@@ -613,6 +614,7 @@ export function nativeAotGap(output: string): string | null {
 // fetching https://pocketbase.io/images/logo.svg. Its app swallows the failed download, so no
 // network error is printed. Hosts that never leave the machine, and reserved example and test
 // domains, don't count.
+const LOOPBACK_HOST = /^(?:localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?)$/i;
 const LOCAL_HOST = /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|(.+\.)?(example\.(com|org|net)|test|invalid|local|localhost|internal))$/i;
 
 // Documentation, source hosting and tooling sites that runners and assertion libraries link to in
@@ -742,8 +744,8 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const priv = phase === "install" || phase === "doctor" ? privatePackage(output) : null;
   if (priv) return { cause: "registry", detail: `${priv} looks like a private package the registry answered "not found" for, as one does without its credential; pass the credential with --registry-env` };
   // A refused package download explains whatever is missing after it.
-  const mirror = mirrorRefused(output);
-  if (mirror) return { cause: "network", detail: mirror, ...(phase === "test" ? { fetchFrom: registryFetch(output) ?? "a package registry" } : {}) };
+  const mirror = mirrorRefused(output, phase);
+  if (mirror) return { cause: "network", detail: mirror, ...(phase === "test" ? { fetchFrom: registryFetch(output, phase) ?? "a package registry" } : {}) };
   if (/ensurepip is not\s+available|No module named venv\b/.test(output)) return { cause: "missing_tool", detail: "python3-venv is not installed" };
   const ref = missingRef(output);
   if (ref) return { cause: "missing_ref", detail: ref };
@@ -773,9 +775,9 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if (pkgConfig) return { cause: "missing_library", detail: `the system library ${pkgConfig[1]} is missing` };
   const mod = MISSING_MODULE.map((re) => output.match(re)).filter((m): m is RegExpMatchArray => m !== null).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))[0];
   if (mod) return { cause: "missing_module", detail: `module ${mod[1]} is missing` };
-  const network = networkFailure(output);
+  const network = networkFailure(output, phase);
   if (network && phase === "test") {
-    const from = registryFetch(output);
+    const from = registryFetch(output, phase);
     if (from) return { cause: "network", detail: `the test run tried to fetch a dependency or plugin from ${from} with the network off, which the install should have fetched`, fetchFrom: from };
   }
   if (network) return { cause: "network", detail: phase === "test" ? "a test tried to reach the network, which is off while tests run" : network };
