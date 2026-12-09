@@ -36,6 +36,7 @@ import { staticSignals } from "../skill/agent-readiness/scripts/lib/signals.ts";
 import { instructionItems, notShipped } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { Component, ContractCommand, Evidence, Mutant } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { listFiles } from "../skill/agent-readiness/scripts/lib/util.ts";
+import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
 // Regressions from Set 5 blind end-user audits of 0.3.1 on public repositories
@@ -142,7 +143,7 @@ describe("Wave 5 P0-3: Repo-wide language-specific command scoping across langua
     assert.equal(commandLanguage("ruff check ."), "py");
     assert.equal(commandLanguage("mypy src/"), "py");
     assert.equal(commandLanguage("golangci-lint run"), "go");
-    assert.equal(commandLanguage("cargo clippy --all-targets"), "rs");
+    assert.equal(commandLanguage("cargo clippy --all-targets"), "rust");
     assert.equal(commandLanguage("make lint"), null);
 
     const contract: ContractCommand[] = [
@@ -704,11 +705,162 @@ describe("Wave 5 P1-12: Report accuracy, budget-cutoff prose, toolchain pins, an
     assert.equal(faultEv.durationMs, 12000);
     const md = renderMarkdown(budRep, rubric);
     assert.match(md, /--budget-component/, "budget-blocked report advises --budget-component rather than CI with Docker");
+    assert.deepEqual(validatePart1(budRep, rubric), [], "budget-blocked Part 1 executive.ask uses no code backticks");
 
     // Excluded component capping keeps report concise when >20 components are excluded.
     const bigMd = renderMarkdown(bigRep, rubric);
     assert.ok(bigMd.includes("more excluded components"), "Part 1 table summarizes >10 excluded components");
     assert.ok(bigMd.includes("apps/* (15 excluded)"), "Part 5 table groups >20 excluded components");
     assert.ok(bigRep.details.notAssessed.length <= 12, "Part 5 explanations cap large excluded lists");
+  });
+});
+
+describe("Wave 5 R2: Neon & Opus review regressions", () => {
+  test("P0-1: commandLanguage and commandsFor match all 10 supported Component languages", () => {
+    const cases: Array<{ cmd: string; lang: Component["language"]; expectedCmdLang: string; wrongLang: Component["language"] }> = [
+      { cmd: "npm test", lang: "js", expectedCmdLang: "js_ts", wrongLang: "py" },
+      { cmd: "npx vitest run", lang: "ts", expectedCmdLang: "js_ts", wrongLang: "go" },
+      { cmd: "ruff check .", lang: "py", expectedCmdLang: "py", wrongLang: "ts" },
+      { cmd: "golangci-lint run", lang: "go", expectedCmdLang: "go", wrongLang: "rust" },
+      { cmd: "cargo clippy --workspace", lang: "rust", expectedCmdLang: "rust", wrongLang: "go" },
+      { cmd: "./mvnw test", lang: "java", expectedCmdLang: "jvm", wrongLang: "csharp" },
+      { cmd: "./gradlew check", lang: "kotlin", expectedCmdLang: "jvm", wrongLang: "ruby" },
+      { cmd: "dotnet test", lang: "csharp", expectedCmdLang: "csharp", wrongLang: "java" },
+      { cmd: "composer test", lang: "php", expectedCmdLang: "php", wrongLang: "py" },
+      { cmd: "bundle exec rubocop", lang: "ruby", expectedCmdLang: "ruby", wrongLang: "rust" },
+    ];
+    for (const { cmd, lang, expectedCmdLang, wrongLang } of cases) {
+      assert.equal(commandLanguage(cmd), expectedCmdLang, `commandLanguage(${cmd})`);
+      const contract: ContractCommand[] = [
+        { id: "cmd-root", kind: "test", component: "*", command: cmd, cwd: ".", timeoutSec: 60, source: "ci", reason: "test" },
+      ];
+      assert.equal(commandsFor(contract, "comp", "test", lang).length, 1, `repo-wide ${cmd} must apply to ${lang}`);
+      assert.equal(commandsFor(contract, "comp", "test", wrongLang).length, 0, `repo-wide ${cmd} must not apply to ${wrongLang}`);
+    }
+  });
+
+  test("P0-2: extractGoFailingPart preserves TestMain connection-refused and # <pkg> compile error lines", () => {
+    const testMainLog = [
+      "=== RUN   TestPass",
+      "    ok_test.go:5: listening on localhost:8002",
+      "--- PASS: TestPass (0.00s)",
+      "PASS",
+      "ok  \texample.com/pkg/ok\t0.01s",
+      "2026/12/09 12:00:00 dial tcp 127.0.0.1:5432: connect: connection refused",
+      "exit status 1",
+      "FAIL\tgithub.com/x/svc/db\t0.02s",
+    ].join("\n");
+    const slicedMain = failingPart(testMainLog);
+    assert.ok(slicedMain.includes("127.0.0.1:5432"), `keeps TestMain error line: ${slicedMain}`);
+    assert.ok(!slicedMain.includes("localhost:8002"), `drops passing package output: ${slicedMain}`);
+    const diagMain = diagnose(testMainLog, false, "test", 1);
+    assert.equal(diagMain.cause, "service", `diagnoses TestMain DB failure as service: ${JSON.stringify(diagMain)}`);
+    assert.match(diagMain.detail, /5432/);
+
+    const buildFailLog = [
+      "# example.com/pkg [example.com/pkg.test]",
+      "./foo.go:12:5: undefined: bar",
+      "api/h.go:5:2: no required module provides package example.com/missing",
+      "FAIL\texample.com/pkg [build failed]",
+    ].join("\n");
+    const slicedBuild = failingPart(buildFailLog);
+    assert.ok(slicedBuild.includes("./foo.go:12:5: undefined: bar"), `keeps compile error line: ${slicedBuild}`);
+    assert.ok(slicedBuild.includes("no required module provides package"), `keeps missing module line: ${slicedBuild}`);
+  });
+
+  test("P0-3: toolchain honors root package.json pins in Node workspace monorepos while skipping unused root tooling package.json in non-Node repos", () => {
+    const wsMonorepo = repo({
+      "package.json": JSON.stringify({
+        name: "mono",
+        private: true,
+        workspaces: ["apps/*"],
+        engines: { node: ">=22.14.0" },
+        packageManager: "pnpm@9.0.0",
+      }),
+      "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\n",
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "apps/web/package.json": JSON.stringify({ name: "web", scripts: { test: "node --test" } }),
+      "apps/web/src/index.ts": "export const x = 1;\n",
+    });
+    const wsProfile = buildProfile(wsMonorepo, wsMonorepo, rubric);
+    assert.equal(wsProfile.toolchain.pinned, true, `workspace root pins must satisfy members: ${JSON.stringify(wsProfile.toolchain)}`);
+    assert.ok(wsProfile.toolchain.files.some((f) => f.includes("engines.node")), `finds root engines.node: ${JSON.stringify(wsProfile.toolchain)}`);
+    assert.ok(wsProfile.toolchain.files.some((f) => f.includes("packageManager")), `finds root packageManager: ${JSON.stringify(wsProfile.toolchain)}`);
+
+    const goWithRootToolingPkg = repo({
+      "package.json": JSON.stringify({ name: "repo-tooling", private: true, devDependencies: { prettier: "^3.0.0" } }),
+      "go.mod": "module example.com/svc\n\ngo 1.23\n",
+      "main.go": "package main\nfunc main() {}\n",
+      "main_test.go": 'package main\nimport "testing"\nfunc TestOk(t *testing.T) {}\n',
+    });
+    const goProfile = buildProfile(goWithRootToolingPkg, goWithRootToolingPkg, rubric);
+    assert.equal(goProfile.toolchain.pinned, true, `unused root tooling package.json must not fail Go repo: ${JSON.stringify(goProfile.toolchain)}`);
+  });
+
+  test("P1-5: go.mod alone without go.sum and Directory.Packages.props alone are not treated as committed lockfiles", () => {
+    const goNoSum = repo({
+      "go.mod": "module example.com/svc\n\ngo 1.23\n\nrequire github.com/pkg/errors v0.9.1\n",
+      "main.go": "package main\nfunc main() {}\n",
+      ".cursor/environment.json": JSON.stringify({ install: "go mod download" }),
+    });
+    const goProfile = buildProfile(goNoSum, goNoSum, rubric);
+    assert.deepEqual(goProfile.lockfiles, [], `go.mod without go.sum must not be in profile.lockfiles: ${JSON.stringify(goProfile.lockfiles)}`);
+
+    const cpmOnly = repo({
+      "App.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+      "Directory.Packages.props": "<Project><ItemGroup><PackageVersion Include=\"Serilog\" Version=\"4.0.0\" /></ItemGroup></Project>\n",
+      "Program.cs": "Console.WriteLine(1);\n",
+    });
+    const cpmProfile = buildProfile(cpmOnly, cpmOnly, rubric);
+    assert.ok(!cpmProfile.lockfiles.includes("Directory.Packages.props"), `Directory.Packages.props must not be in profile.lockfiles: ${JSON.stringify(cpmProfile.lockfiles)}`);
+  });
+
+  test("P2: failFastMutantCommand wrapper anchoring, scopedCommand bun/corepack, test-compat/--force-reinstall CI hints, and bare written-to static check", () => {
+    assert.equal(failFastMutantCommand("uv run --with pytest pytest tests/"), "uv run --with pytest pytest -x tests/");
+    assert.equal(failFastMutantCommand("cd pytest && pytest tests/"), "cd pytest && pytest -x tests/");
+    assert.equal(failFastMutantCommand("uv run --frozen --extra test pytest -q"), "uv run --frozen --extra test pytest -x -q");
+    assert.equal(failFastMutantCommand("pytest-watch"), "pytest-watch");
+
+    const vitestRepo = repo({
+      "frontend/package.json": JSON.stringify({ name: "fe", scripts: { test: "vitest run" } }),
+    });
+    assert.equal(scopedCommand("bun test", "frontend", ["frontend/src/App.test.tsx"], vitestRepo), null, "bun test is Bun built-in runner, not package script");
+    assert.equal(scopedCommand("bun run test", "frontend", ["frontend/src/App.test.tsx"], vitestRepo), "bun run test src/App.test.tsx");
+    assert.equal(scopedCommand("corepack pnpm run test", "frontend", ["frontend/src/App.test.tsx"], vitestRepo), "corepack pnpm run test src/App.test.tsx");
+    assert.equal(scopedCommand("corepack yarn run test", "frontend", ["frontend/src/App.test.tsx"], vitestRepo), "corepack yarn run test src/App.test.tsx");
+
+    const compatPy = repo({
+      "pyproject.toml": '[project]\nname = "lib"\nversion = "1.0.0"\n\n[project.optional-dependencies]\ntest = ["pytest>=8", "httpx"]\n',
+      "lib/__init__.py": "x = 1\n",
+      "tests/test_lib.py": "def test_ok(): assert True\n",
+      ".github/workflows/ci.yml": [
+        "on: [push, pull_request]",
+        "jobs:",
+        "  test-compat:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: pip install --force-reinstall -e .[test]",
+        "      - run: pytest",
+      ].join("\n"),
+    });
+    const compatProfile = buildProfile(compatPy, compatPy, rubric);
+    const compatContract = discoverContract(compatProfile, compatPy, rubric, []);
+    const compatInstall = compatContract.find((c) => c.kind === "install")!;
+    assert.ok(compatInstall.command.includes("[test]"), `test-compat with --force-reinstall keeps [test] extra: ${compatInstall.command}`);
+
+    const docsRepo = repo({
+      "AGENTS.md": [
+        "Tests written in `tests/unit/app.test.ts`.",
+        "Docs written to `docs/guide.md`.",
+        "Baselines are written below `out/baseline.json`.",
+      ].join("\n"),
+      "src/app.ts": "export const x = 1;\n",
+    });
+    const docsProfile = buildProfile(docsRepo, docsRepo, rubric);
+    const docItems = instructionItems(docsRepo, docsProfile);
+    const failedPaths = docItems.filter((i) => i.staticResult === "fail").map((i) => i.text);
+    assert.ok(failedPaths.some((t) => t.includes("tests/unit/app.test.ts")), `bare 'written in' must still flag missing path: ${JSON.stringify(failedPaths)}`);
+    assert.ok(failedPaths.some((t) => t.includes("docs/guide.md")), `bare 'written to' must still flag missing path: ${JSON.stringify(failedPaths)}`);
+    assert.ok(!failedPaths.some((t) => t.includes("out/baseline.json")), `'are written below' stays exempt: ${JSON.stringify(failedPaths)}`);
   });
 });
