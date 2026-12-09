@@ -9,7 +9,7 @@ import { componentPolicy, loadPolicy, loadScopedPolicy } from "./policy.ts";
 import type { ResolvedComponentPolicy } from "./policy.ts";
 import { classifyComponentArchetype } from "./profile.ts";
 import type { ArchetypeClassification } from "./profile.ts";
-import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs, componentMigrationFiles, detectMigrationCommand, hasDatabaseSignals } from "./service-checks.ts";
+import { checkApiBreakingDiff, checkBootSmoke, checkEmulatedDeps, checkExternalApiFidelity, checkMigrationsAndContracts, checkOfflineStubs, componentMigrationFiles, detectMigrationCommand, hasDatabaseSignals, hasRootMigratingSibling, isHttpApiService } from "./service-checks.ts";
 import type { ServiceCheckReport } from "./service-checks.ts";
 import { serviceDefinition } from "./skill.ts";
 import { hooked, imagePlan, toolchainCopies, toolSetup } from "./contract.ts";
@@ -614,11 +614,11 @@ export function budgetLeftSec(b: Budget, component: string): number {
 }
 
 // The timeout to run with, and whether the budget, not the command's own limit, set it.
-// Scale a test command's timeout with large component budgets while capping at 50% of the component
-// budget (preserving cmd.timeoutSec as the floor) so a single hung test cannot starve faults and
-// service checks.
+// Scale a test command's timeout with large component budgets while capping at 70% of the component
+// budget (preserving cmd.timeoutSec as the floor) so legitimate slow suites on 30-45 min budgets
+// complete without premature timeouts while still reserving 30% for faults and service checks.
 export function effectiveCommandTimeoutSec(cmd: Pick<ContractCommand, "kind" | "timeoutSec">, componentBudgetMs: number): number {
-  return cmd.kind === "test" ? Math.max(cmd.timeoutSec, Math.floor((componentBudgetMs / 1000) * 0.5)) : cmd.timeoutSec;
+  return cmd.kind === "test" ? Math.max(cmd.timeoutSec, Math.floor((componentBudgetMs * 7) / 10_000)) : cmd.timeoutSec;
 }
 
 function capped(b: Budget, component: string, timeoutSec: number): { sec: number; byBudget: boolean } {
@@ -3675,8 +3675,9 @@ export async function runServiceChecks(
         hasEmulatedDeps,
         testcontainersPolicy: tcPolicy,
         composeFiles: (() => {
-          const own = structuralArtifacts(treeFiles, comp.path).composeFiles;
-          return own.length > 0 || comp.path === "." ? own : treeFiles.filter((f) => /^(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/i.test(f));
+          const arts = structuralArtifacts(treeFiles, comp.path, [], [], tree);
+          const own = [...arts.composeFiles, ...arts.testComposeFiles];
+          return own.length > 0 || comp.path === "." ? own : treeFiles.filter((f) => /^(?:tests?\/)?(?:docker-)?compose(?:\.[\w-]+)?\.ya?ml$/i.test(f));
         })(),
         runOnce: runTestOnce,
         resetDeps: () => {
@@ -3786,7 +3787,14 @@ export async function runServiceChecks(
     // 4. service.migrations_and_contracts (migrations inside Executor + drift check with restore)
     const migrationCommand = migrationCommandByComp.get(compId) ?? detectMigrationCommand(tree, comp.path, comp.scripts);
     const otherComponentPaths = assessedComponents.filter((c) => c.id !== compId).map((c) => c.path);
-    const siblingHasMigrationCommand = assessedComponents.some((c) => c.id !== compId && Boolean(migrationCommandByComp.get(c.id)));
+    const siblingHasMigrationCommand = hasRootMigratingSibling(treeFiles, assessedComponents, compId, migrationCommandByComp, tree);
+    const siblingHttpServicePaths = assessedComponents
+      .filter((c) => {
+        if (c.id === compId) return false;
+        const cls = prepared.get(c.id)?.classification ?? audit.archetypes?.[c.id];
+        return Boolean(cls && isHttpApiService(cls));
+      })
+      .map((c) => c.path);
     const hasMigrations =
       componentMigrationFiles(treeFiles, comp.path, {
         allowRootFallback: hasDatabaseSignals(classification, migrationCommand),
@@ -3820,6 +3828,7 @@ export async function runServiceChecks(
         migrationCommand,
         otherComponentPaths,
         siblingHasMigrationCommand,
+        siblingHttpServicePaths,
         resetEmptyDb: () => {
           if (cluster) {
             const reset = cluster.resetState();
@@ -3848,10 +3857,10 @@ export async function runServiceChecks(
       const hasStaticApi = (checkId: "api.external_fidelity" | "api.breaking_diff") =>
         audit.evidence.some((e) => !e.supersededBy && e.checkId === checkId && e.component === compId && e.where === "static");
       if (!hasStaticApi("api.external_fidelity")) {
-        records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles, otherComponentPaths }));
+        records.push(checkExternalApiFidelity({ classification, policy, tree, files: treeFiles, otherComponentPaths, siblingHttpServicePaths }));
       }
       if (!hasStaticApi("api.breaking_diff")) {
-        records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, otherComponentPaths, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
+        records.push(checkApiBreakingDiff({ classification, repo, tree, files: treeFiles, otherComponentPaths, siblingHttpServicePaths, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }));
       }
     }
 

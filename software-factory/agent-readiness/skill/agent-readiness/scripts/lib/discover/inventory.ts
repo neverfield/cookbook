@@ -91,6 +91,7 @@ export function inventory(files: string[], lockfiles: string[], submodules: read
 export interface StructuralArtifacts {
   migrations: string[];
   composeFiles: string[];
+  testComposeFiles: string[];
   dockerfiles: string[];
   apiSpecs: string[];
   appConfigs: string[];
@@ -193,7 +194,8 @@ export function structuralArtifacts(files: string[], dir: string, otherComponent
   const owned = allOwned.filter((f) => isProductArtifact(dir, f));
   return {
     migrations: owned.filter((f) => isDatabaseMigrationFile(f, tree)),
-    composeFiles: allOwned.filter((f) => isComposeArtifact(dir, f) && isProductComposeFile(dir, f, tree)),
+    composeFiles: owned.filter((f) => isProductComposeFile(dir, f, tree)),
+    testComposeFiles: allOwned.filter((f) => !isProductArtifact(dir, f) && isComposeArtifact(dir, f) && isProductComposeFile(dir, f, tree)),
     dockerfiles: owned.filter((f) => DOCKERFILE.test(f)),
     apiSpecs: allOwned.filter((f) => API_SPEC_FILE.test(f) && isApiSpecArtifact(dir, f)),
     appConfigs: owned.filter((f) => APP_CONFIG_FILE.test(f)),

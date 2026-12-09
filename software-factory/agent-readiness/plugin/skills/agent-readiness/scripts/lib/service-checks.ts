@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { diagnose, failingTestHost, failingTestNetworkHost } from "./diagnose.ts";
 import { structuralArtifacts } from "./discover/inventory.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, evaluateSandboxSkips } from "./emulation.ts";
@@ -1122,9 +1122,32 @@ export function classifySpecFile(relPath: string): SpecKind | null {
   return null;
 }
 
+const WORKER_ONLY_DEP = /\((?:bullmq|agenda|@temporalio\/worker|celery|dramatiq)\)/i;
+const HTTP_API_SERVICE_SIGNAL =
+  /(?:runtime server dependency|Python server dependency|Go server dependency|Go HTTP\/gRPC server listener|Rust server crate|JVM server dependency|\.NET web\/service SDK|PHP web framework|Ruby web framework|policy readinessProbe|exposes a port)/i;
+const WORKER_ONLY_COMPONENT = /(?:^|\/)(?:workers?|jobs?|cron|schedulers?|consumers?|queues?)$/i;
+
+export function isHttpApiService(classification: { archetype: ArchetypeClassification["archetype"]; component: string; path?: string; signals?: readonly string[] }): boolean {
+  if (classification.archetype !== "service") return false;
+  const signals = classification.signals ?? [];
+  if (signals.some((s) => HTTP_API_SERVICE_SIGNAL.test(s) && !WORKER_ONLY_DEP.test(s))) return true;
+  if (signals.length === 0) {
+    return !WORKER_ONLY_COMPONENT.test(classification.component) && !WORKER_ONLY_COMPONENT.test(classification.path ?? "");
+  }
+  return false;
+}
+
+function rootSpecMatchesComponent(specPath: string, compPath: string): boolean {
+  const token = basename(compPath).toLowerCase();
+  if (!token || token === ".") return false;
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[/_.-])${escaped}(?:[/_.-]|$)`, "i").test(specPath);
+}
+
 export interface RootApiSpecContext {
   allowRootFallback?: boolean;
   otherComponentPaths?: readonly string[];
+  siblingHttpServicePaths?: readonly string[];
 }
 
 export function discoverApiSpecs(files: string[], compPath: string, opts: RootApiSpecContext = {}): DiscoveredSpec[] {
@@ -1133,7 +1156,11 @@ export function discoverApiSpecs(files: string[], compPath: string, opts: RootAp
   if (paths.length === 0 && compPath !== "." && opts.allowRootFallback) {
     const others = (opts.otherComponentPaths ?? []).filter((p) => p !== compPath);
     if (!others.includes(".")) {
-      paths = structuralArtifacts(files, ".", [compPath, ...others]).apiSpecs;
+      const rootSpecs = structuralArtifacts(files, ".", [compPath, ...others]).apiSpecs;
+      const otherHttpWithoutOwnSpec = (opts.siblingHttpServicePaths ?? []).filter(
+        (p) => p !== compPath && p !== "." && structuralArtifacts(files, p, [compPath, ...others].filter((x) => x !== p)).apiSpecs.length === 0,
+      );
+      paths = otherHttpWithoutOwnSpec.length === 0 ? rootSpecs : rootSpecs.filter((rel) => rootSpecMatchesComponent(rel, compPath));
     }
   }
   const out: DiscoveredSpec[] = [];
@@ -1253,6 +1280,21 @@ export function hasDatabaseSignals(classification: ArchetypeClassification, migr
   );
 }
 
+export function hasRootMigratingSibling(
+  files: string[],
+  components: readonly { id: string; path: string }[],
+  compId: string,
+  migrationCommandByComp: ReadonlyMap<string, string | null>,
+  tree?: string,
+): boolean {
+  return components.some((c) => {
+    if (c.id === compId || c.path === ".") return false;
+    if (!migrationCommandByComp.get(c.id)) return false;
+    const nestedOthers = components.filter((x) => x.id !== c.id).map((x) => x.path);
+    return structuralArtifacts(files, c.path, nestedOthers, [], tree).migrations.length === 0;
+  });
+}
+
 export function componentMigrationFiles(files: string[], compPath: string, opts: RootMigrationContext = {}): string[] {
   const own = structuralArtifacts(files, compPath).migrations;
   if (own.length > 0 || compPath === ".") return own;
@@ -1285,6 +1327,7 @@ export interface MigrationsAndContractsInput {
   migrationCommand?: string | null;
   otherComponentPaths?: readonly string[];
   siblingHasMigrationCommand?: boolean;
+  siblingHttpServicePaths?: readonly string[];
   resetEmptyDb?: () => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   runMigration?: (cmd: string) => Promise<RunOutcome>;
   checkDrift?: () => Promise<{ clean: boolean; changedFiles: string[] }> | { clean: boolean; changedFiles: string[] };
@@ -1303,8 +1346,9 @@ export async function checkMigrationsAndContracts(input: MigrationsAndContractsI
     siblingHasMigrationCommand: input.siblingHasMigrationCommand,
   });
   const specs = discoverApiSpecs(input.files, compPath, {
-    allowRootFallback: input.classification.archetype === "service",
+    allowRootFallback: isHttpApiService(input.classification),
     otherComponentPaths: input.otherComponentPaths,
+    siblingHttpServicePaths: input.siblingHttpServicePaths,
   });
   const hasMigrations = migrations.length > 0 || Boolean(input.migrationCommand);
 
@@ -1768,6 +1812,7 @@ export interface ApiBreakingDiffInput {
   tree: string;
   files: string[];
   otherComponentPaths?: readonly string[];
+  siblingHttpServicePaths?: readonly string[];
   baseRef?: string;
   headRef?: string;
   // Optional pre-supplied base file texts for unit testing without git history.
@@ -1779,8 +1824,9 @@ export function checkApiBreakingDiff(input: ApiBreakingDiffInput): ServiceCheckR
   if (gate) return gate;
 
   const specs = discoverApiSpecs(input.files, input.classification.path ?? ".", {
-    allowRootFallback: input.classification.archetype === "service",
+    allowRootFallback: isHttpApiService(input.classification),
     otherComponentPaths: input.otherComponentPaths,
+    siblingHttpServicePaths: input.siblingHttpServicePaths,
   });
   if (specs.length === 0) {
     return {
@@ -1846,6 +1892,7 @@ export interface ExternalFidelityInput {
   tree: string;
   files: string[];
   otherComponentPaths?: readonly string[];
+  siblingHttpServicePaths?: readonly string[];
 }
 
 function extractWireMockStubRoutes(tree: string, stubFiles: string[]): { file: string; method: string; route: string }[] {
@@ -1903,8 +1950,9 @@ export function checkExternalApiFidelity(input: ExternalFidelityInput): ServiceC
   const contractPath =
     input.policy.contractPath ??
     discoverApiSpecs(input.files, input.classification.path ?? ".", {
-      allowRootFallback: input.classification.archetype === "service",
+      allowRootFallback: isHttpApiService(input.classification),
       otherComponentPaths: input.otherComponentPaths,
+      siblingHttpServicePaths: input.siblingHttpServicePaths,
     })[0]?.path ??
     null;
   if (!contractPath) {

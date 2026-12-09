@@ -31,7 +31,7 @@ import { componentStates, gatingInstruction, heldForReview, secretScanShort } fr
 import type { Rubric } from "./lib/rubric.ts";
 import { VERDICT_WORD, blockedBy, judge, verdictWord } from "./lib/verdict.ts";
 import { buildSealedReport, populateAuditLedger, recheck, seal, trustedHistory, verifySeal } from "./lib/seal.ts";
-import { checkApiBreakingDiff, checkExternalApiFidelity } from "./lib/service-checks.ts";
+import { checkApiBreakingDiff, checkExternalApiFidelity, isHttpApiService } from "./lib/service-checks.ts";
 import type { ServiceCheckReport } from "./lib/service-checks.ts";
 import { LEASE_HOURS, endSession, lease, recordGrant, startSession } from "./lib/session.ts";
 import { DEFAULT_CHECK_BUDGET_SEC, formatCheckReport, runCheck } from "./lib/check.ts";
@@ -444,9 +444,12 @@ function cmdScan(a: Args): void {
       if (!cls || !(cls.requiresServiceGates === true || (cls.archetype === "cli" && cls.externalApis.length > 0))) continue;
       const compPolicy = componentPolicy(loadedPolicy, c.id);
       const otherComponentPaths = profile.components.filter((x) => x.assessed && x.id !== c.id).map((x) => x.path);
+      const siblingHttpServicePaths = profile.components
+        .filter((x) => x.assessed && x.id !== c.id && archetypes[x.id] && isHttpApiService(archetypes[x.id]))
+        .map((x) => x.path);
       const apiRecords = [
-        checkExternalApiFidelity({ classification: cls, policy: compPolicy, tree: local.tree, files: scanTel.files, otherComponentPaths }),
-        checkApiBreakingDiff({ classification: cls, repo, tree: local.tree, files: scanTel.files, otherComponentPaths, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }),
+        checkExternalApiFidelity({ classification: cls, policy: compPolicy, tree: local.tree, files: scanTel.files, otherComponentPaths, siblingHttpServicePaths }),
+        checkApiBreakingDiff({ classification: cls, repo, tree: local.tree, files: scanTel.files, otherComponentPaths, siblingHttpServicePaths, baseRef: `${audit.repo.commit}~1`, headRef: audit.repo.commit }),
       ];
       audit.serviceChecks ??= {};
       const merged = new Map<AuditServiceCheckRecord["checkId"], AuditServiceCheckRecord>();

@@ -1022,7 +1022,9 @@ function fileUsesWsServer(text: string): boolean {
   const alias =
     text.match(/\bimport\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s+["']ws["']/)?.[1] ??
     text.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*["']ws["']\s*\)/)?.[1];
-  return Boolean(alias && new RegExp(`\\bnew\\s+${alias}\\.Server\\s*\\(`).test(text));
+  if (!alias) return false;
+  const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\bnew\\s+${escaped}\\.Server\\s*\\(`).test(text);
 }
 
 const NODE_APP_DEPS = new Set([
