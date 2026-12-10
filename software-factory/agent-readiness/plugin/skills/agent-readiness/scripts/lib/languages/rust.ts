@@ -535,7 +535,7 @@ export function scopeCargoCommandToCrate(command: string, crateName: string): st
   if (!/^[\w.-]+$/.test(crateName)) return null;
   if (/[|&;<>]/.test(command)) return null;
   if (!/\bcargo\s+(?:check|test)\b/.test(command)) return null;
-  if (/(?:^|\s)(?:-p|--package)(?:\s|=)/.test(command)) return null;
+  if (/(?:^|\s)(?:-p|--package|--exclude)(?:\s|=)/.test(command)) return null;
   if (/(?:^|\s)(?:--workspace|--all)(?:\s|$)/.test(command)) {
     return command.replace(/(?:--workspace|--all)\b/, `-p ${crateName}`);
   }

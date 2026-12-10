@@ -8,12 +8,13 @@ import { structuralArtifacts } from "./discover/inventory.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, evaluateSandboxSkips } from "./emulation.ts";
 import type { SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
 import type { ExternalApiMode, ReadinessProbe, ResolvedComponentPolicy } from "./policy.ts";
+import { detectPackageManager } from "./profile.ts";
 import type { ArchetypeClassification, ServiceExemption } from "./profile.ts";
 import { disposeHome, runCommand, scrubbedEnv } from "./run.ts";
 import type { RunOutcome } from "./run.ts";
 import { killProcessTree, onTeardown, verifyZeroOrphans } from "./teardown.ts";
 import type { TrackedProcess, ZeroOrphanReport } from "./teardown.ts";
-import type { ContractCommand, SettleBy } from "./types.ts";
+import type { ContractCommand, PackageManager, SettleBy } from "./types.ts";
 import { exists, git, readText, shellQuote } from "./util.ts";
 
 export type ServiceCheckId =
@@ -1311,10 +1312,11 @@ export function validateApiSpecText(path: string, kind: SpecKind, text: string):
   return { path, kind, ok: errors.length === 0, errors, version };
 }
 
-const CANONICAL_MIGRATION_SCRIPT = /^(?:db:migrate|migrate(?::deploy|:up|:latest|:run|:apply)?|prisma:migrate|drizzle:migrate)$/i;
+const CANONICAL_MIGRATION_SCRIPT = /^(?:db:migrate|migrate:(?:db|deploy|up|latest|run|apply)|migrations:(?:db|deploy|up|latest|run|apply)|(?:prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm):migrate)$/i;
+const DB_NAMESPACE_MIGRATION_SCRIPT = /^(?:db|prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm):/i;
 const MIGRATION_TOKEN = /(?:^|[:_-])migrat(?:e|ions?)(?:$|[:_-])/i;
-const MIGRATION_NAMESPACE_OR_VERB = /^(?:db|prisma|drizzle|knex|typeorm|sequelize|mikro-orm):|^(?:migrate|migrations)(?:$|[:_-])|(?:^|[:_-])(?:run|exec|apply|up|deploy|latest)(?:$|[:_-])/i;
 const NON_APPLY_MIGRATION_SCRIPT = /(?:^|[:_-])(?:create|new|make|gen|generate|dev|down|rollback|revert|undo|reset|drop|status|diff|check|lint|test|seed|format|init|squash|dry|combine|concat|merge|bundle|export|dump|print|list|verify)(?:$|[:_-])/i;
+const KNOWN_DB_MIGRATION_TOOL = /\b(?:prisma|drizzle-kit|knex|typeorm|sequelize(?:-cli)?|kysely|mikro-orm|dbmate|goose|atlas|alembic|flyway|liquibase|sqlx|umzug|node-pg-migrate|graphile-migrate|slonik|supabase\s+db|rails\s+db:migrate|manage\.py\s+migrate)\b/i;
 const ROOT_MIGRATION_FILE = /^(?:supabase\/migrations|migrations|prisma\/migrations|db\/migrations)\/.+\.(?:sql|[cm]?[jt]s|py|rb)$/i;
 const DB_SIGNAL = /\b(?:prisma|drizzle|typeorm|sequelize|knex|alembic|sqlalchemy|django|activerecord|supabase|postgres|postgresql|mysql|sqlite|mariadb|mongo|mongodb|sqlx|diesel|gorm)\b/i;
 
@@ -1357,16 +1359,82 @@ export function componentMigrationFiles(files: string[], compPath: string, opts:
   return files.filter((f) => ROOT_MIGRATION_FILE.test(f) && !others.some((p) => p === "." || f.startsWith(`${p}/`)));
 }
 
-export function detectMigrationCommand(tree: string, compPath: string, scripts: Record<string, string> = {}): string | null {
+type JsPackageManager = "npm" | "pnpm" | "yarn" | "bun";
+
+function isJsPackageManager(pm: PackageManager | null | undefined): pm is JsPackageManager {
+  return pm === "npm" || pm === "pnpm" || pm === "yarn" || pm === "bun";
+}
+
+function resolveMigrationJsPm(tree: string, compPath: string, explicitPm?: PackageManager | null): JsPackageManager {
+  if (isJsPackageManager(explicitPm)) return explicitPm;
+  const dir = compPath === "." ? tree : join(tree, compPath);
+  const fromDir = detectPackageManager(dir);
+  const dirHasOwnLock =
+    exists(join(dir, "package-lock.json")) ||
+    exists(join(dir, "pnpm-lock.yaml")) ||
+    exists(join(dir, "yarn.lock")) ||
+    exists(join(dir, "bun.lock")) ||
+    exists(join(dir, "bun.lockb"));
+  if (fromDir === "pnpm" || fromDir === "yarn" || fromDir === "bun") return fromDir;
+  if (dirHasOwnLock && isJsPackageManager(fromDir)) return fromDir;
+  if (compPath !== ".") {
+    const fromRoot = detectPackageManager(tree);
+    if (isJsPackageManager(fromRoot)) return fromRoot;
+  }
+  return isJsPackageManager(fromDir) ? fromDir : "npm";
+}
+
+function runJsMigrationScript(pm: JsPackageManager, script: string): string {
+  switch (pm) {
+    case "pnpm":
+      return `corepack pnpm run ${script}`;
+    case "yarn":
+      return `corepack yarn run ${script}`;
+    case "bun":
+      return `bun run ${script}`;
+    case "npm":
+      return `npm run ${script}`;
+    default: {
+      const _exhaustive: never = pm;
+      return _exhaustive;
+    }
+  }
+}
+
+function execJsMigrationTool(pm: JsPackageManager, toolCmd: string): string {
+  switch (pm) {
+    case "pnpm":
+      return `corepack pnpm exec ${toolCmd}`;
+    case "yarn":
+      return `corepack yarn exec ${toolCmd}`;
+    case "bun":
+      return `bunx ${toolCmd}`;
+    case "npm":
+      return `npx ${toolCmd}`;
+    default: {
+      const _exhaustive: never = pm;
+      return _exhaustive;
+    }
+  }
+}
+
+export function detectMigrationCommand(
+  tree: string,
+  compPath: string,
+  scripts: Record<string, string> = {},
+  packageManager?: PackageManager | null,
+): string | null {
   const names = Object.keys(scripts);
   const migScript =
     names.find((k) => CANONICAL_MIGRATION_SCRIPT.test(k)) ??
-    names.find((k) => MIGRATION_TOKEN.test(k) && MIGRATION_NAMESPACE_OR_VERB.test(k) && !NON_APPLY_MIGRATION_SCRIPT.test(k));
-  if (migScript) return `npm run ${migScript}`;
+    names.find((k) => DB_NAMESPACE_MIGRATION_SCRIPT.test(k) && MIGRATION_TOKEN.test(k) && !NON_APPLY_MIGRATION_SCRIPT.test(k)) ??
+    names.find((k) => /^(?:migrate|migrations?)$/i.test(k) && KNOWN_DB_MIGRATION_TOOL.test(scripts[k] ?? ""));
+  const jsPm = resolveMigrationJsPm(tree, compPath, packageManager);
+  if (migScript) return runJsMigrationScript(jsPm, migScript);
   const dir = compPath === "." ? tree : join(tree, compPath);
-  if (exists(join(dir, "prisma", "schema.prisma"))) return "npx prisma migrate deploy";
+  if (exists(join(dir, "prisma", "schema.prisma"))) return execJsMigrationTool(jsPm, "prisma migrate deploy");
   if (exists(join(dir, "alembic.ini"))) return "alembic upgrade head";
-  if (exists(join(dir, "knexfile.js")) || exists(join(dir, "knexfile.ts"))) return "npx knex migrate:latest";
+  if (exists(join(dir, "knexfile.js")) || exists(join(dir, "knexfile.ts"))) return execJsMigrationTool(jsPm, "knex migrate:latest");
   if (exists(join(dir, "manage.py"))) return "python3 manage.py migrate --noinput";
   if (exists(join(dir, "bin", "rails"))) return "bundle exec rails db:migrate";
   if (exists(join(dir, "artisan"))) return "php artisan migrate --force";

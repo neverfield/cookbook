@@ -3,7 +3,7 @@ import { dirname, join, normalize } from "node:path";
 import type { Component } from "../types.ts";
 import { listFiles, readText } from "../util.ts";
 import { inComponent } from "./coverage.ts";
-import { isTestFile } from "./test-paths.ts";
+import { isNonProductPath, isTestFile } from "./test-paths.ts";
 
 // Which files JavaScript, TypeScript and Python tests reach through their imports, for node.ts and
 // python.ts. `kind` picks the import syntax.
@@ -199,7 +199,10 @@ function sourceOf(tree: string, file: string): string | null {
   return resolveJsPath(tree, src);
 }
 
-export const plantable = (f: string, compPath?: string) => !isTestFile(f, compPath) && !f.includes("node_modules") && !/\.d\.[mc]?ts$|\.min\.js$/.test(f);
+export const plantable = (f: string, compPath?: string) => {
+  const rel = compPath && compPath !== "." && f.startsWith(`${compPath}/`) ? f.slice(compPath.length + 1) : f;
+  return !isTestFile(f, compPath) && !isNonProductPath(rel) && !f.includes("node_modules") && !/\.d\.[mc]?ts$|\.min\.js$/.test(f);
+};
 export const isNodeSource = (f: string, compPath?: string) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(f) && plantable(f, compPath);
 export const isPythonSource = (f: string, compPath?: string) => /\.py$/.test(f) && plantable(f, compPath);
 

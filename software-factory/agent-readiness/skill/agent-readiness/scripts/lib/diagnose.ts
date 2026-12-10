@@ -90,7 +90,7 @@ const NETWORK: { re: RegExp; detail: string }[] = [
   // uv and other Rust tools: "Caused by: dns error" / "failed to lookup address information: Try again".
   { re: /failed to lookup address information|Caused by: dns error/, detail: "it tried to reach the network" },
   { re: /\bcurl: \((5|6|7|28|35|52|56)\)/, detail: "it tried to reach the network" },
-  { re: /ProxyError|407 Proxy Authentication|tunneling socket could not be established|(?:http|https|socks\d?|network|connect(?:ing)?\s+to(?:\s+the)?)\s+proxy[^\n]{0,40}(?:refused|error|failed)|proxy\s+(?:connection|connect|tunnel|request|server|handshake|auth(?:entication)?|timeout)\s*(?:refused|error|failed|timed out)|\bproxy\s+(?:refused|error|failed)\b/i, detail: "a proxy error on the network" },
+  { re: /ProxyError|407 Proxy Authentication|tunneling socket could not be established|(?:http|https|socks\d?|network|connect(?:ing)?\s+to(?:\s+the)?)\s+proxy[^\n]{0,40}(?:refused|error|failed)|(?<![\w-])proxy\s+(?:connection|connect|tunnel|request|server|handshake|auth(?:entication)?|timeout)\s*(?:refused|error|failed|timed out)|(?<![\w-])proxy\s+(?:refused|error|failed)\b/i, detail: "a proxy error on the network" },
   // uv and other reqwest clients: "error sending request for url (https://files.pythonhosted.org/...)"
   // ending in "tls handshake eof", which is a host that dropped the connection, not a bad certificate.
   { re: /error sending request for url[\s\u2502|]*\(https?:\/\/[^)\s]+\)(?![\s\S]*(invalid peer certificate|UnknownIssuer|certificate verify failed))/, detail: "an unreachable package registry on the network" },
@@ -447,7 +447,9 @@ const DATA_EXT = /\.(?:py|js|ts|json|ya?ml|toml|txt|csv|xml|html|md|ini|cfg|env|
 function toolchainGap(text: string): string | null {
   const env = text.match(/env: ['‘"]?([\w.+-]+)['’"]?: No such file or directory/);
   if (env) return `${env[1]} is not installed`;
-  const spawn = text.match(/\bspawn ([\w.+-]+) ENOENT\b/);
+  const spawn =
+    text.match(/\bspawn(?:Sync)?\s+([\w.+-]+)\s+ENOENT\b/) ??
+    text.match(/\bENOENT:\s+no such file or directory,\s+spawn(?:Sync)?\s+['"]?([\w.+-]+)['"]?/i);
   if (spawn) return `${spawn[1]} is not installed`;
   // Ruby starting a program that isn't there, as pandoc-ruby does for sinatra's PandocTest. A missing
   // file reads the same, so only one whose backtrace starts a process counts.
@@ -964,12 +966,21 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if (installHint) return { cause: "missing_tool", detail: `${installHint[1]} is not installed` };
   // GitPython can't find git: "ImportError: Failed to initialize: Bad git executable."
   if (/Bad git executable/.test(output)) return { cause: "missing_tool", detail: "git is not installed" };
-  const tool = output.match(/(?:^|\n)(?:[^\n:]*: line \d+: |[^\n:]*: \d+: |(?:ba)?sh: )?([\w.+-]+): (?:command )?not found/);
+  const tool =
+    output.match(/(?:^|\n)(?:[^\n:]*: line \d+: |[^\n:]*: \d+: |(?:ba)?sh: )?([\w.+-]+): (?:command )?not found/) ??
+    output.match(/(?:^|\n)[^\n]*?(?:[\s:\]](?:ba|z|da|a)?sh(?:\.exe)?(?::\s*line\s+\d+)?:\s+|\s)([\w.+-]+): command not found\b/);
   if (tool) return { cause: "missing_tool", detail: `${tool[1]} is not installed` };
   // GNU make runs a simple recipe line itself, so a missing tool reads "make: golangci-lint: No such
   // file or directory" and then "Error 127". A path such as ./scripts/x.sh is the repo's own file.
   const makeTool = output.match(/(?:^|\n)make(?:\[\d+\])?: ([\w.+-]+): (?:No such file or directory|Command not found)\n(?:[^\n]*\n)*?[^\n]*\bError 127\b/);
   if (makeTool) return { cause: "missing_tool", detail: `${makeTool[1]} is not installed` };
+  const notInstalled =
+    phase === "test"
+      ? null
+      : output.match(/(?:^|\n)\s*(?:(?:error|fatal|warn(?:ing)?):\s*)?[`'"]?([A-Za-z][\w.+-]*)[`'"]?\s+(?:is\s+)?not\s+installed\b/i);
+  if (notInstalled && !/^(?:it|this|that|they|which|what|something|nothing|module|package|packages|dependency|dependencies|extension|plugin|gems?)$/i.test(notInstalled[1])) {
+    return { cause: "missing_tool", detail: `${notInstalled[1]} is not installed` };
+  }
   const aot = nativeAotGap(output);
   if (aot) return { cause: "missing_tool", detail: aot };
   const lib = output.match(/\b(lib[\w.+-]*?\.so(?:\.[\d.]+)?): cannot open shared object file/);
@@ -978,6 +989,15 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   if (pkgConfig) return { cause: "missing_library", detail: `the system library ${pkgConfig[1]} is missing` };
   const mod = MISSING_MODULE.map((re) => output.match(re)).filter((m): m is RegExpMatchArray => m !== null).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))[0];
   if (mod) return { cause: "missing_module", detail: `module ${mod[1]} is missing` };
+  // Explicit HTTP 401/403 auth errors take precedence over incidental proxy words in non-test output.
+  if (phase !== "test") {
+    const httpAuth = output.match(/\b(?:HTTP(?:\/[\d.]+)?\s+|status(?:\s+code)?[:=\s]+)(401|403)\b|\b(401)\s+Unauthorized\b|\b(403)\s+Forbidden\b/i);
+    if (httpAuth) {
+      const code = httpAuth[1] ?? httpAuth[2] ?? httpAuth[3];
+      if (code === "401") return { cause: phase === "install" || phase === "doctor" ? "registry" : "credential", detail: "authentication failed (HTTP 401)" };
+      if (code === "403") return { cause: "credential", detail: "access denied (HTTP 403)" };
+    }
+  }
   const network = networkFailure(output, phase);
   if (network && phase === "test") {
     const from = registryFetch(output, phase);

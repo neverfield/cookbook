@@ -324,7 +324,7 @@ function boundedOriginRefs(repo: string): { refs: string[]; headTarget: string |
 function treeGit(args: string[], cwd: string, hooks: string): { ok: boolean; stdout: string; stderr: string } {
   const env: NodeJS.ProcessEnv = { ...process.env, GIT_LFS_SKIP_SMUDGE: "1", GIT_TERMINAL_PROMPT: "0" };
   for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR"]) delete env[k];
-  const r = spawnSync("git", ["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false", ...args], { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync("git", ["-c", `core.hooksPath=${hooks}`, "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false", "-c", "advice.detachedHead=false", "-c", "submodule.recurse=false", ...args], { cwd, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
@@ -624,12 +624,17 @@ const SAFE_LOCAL_GIT_CONFIG_KEYS = new Set([
 
 function isSafeExportedGitDir(repo: string, commit: string, dest: string, hooks: string): boolean {
   const destGit = join(dest, ".git");
-  if (!exists(destGit) || exists(join(dest, ".gitmodules"))) return false;
+  if (!exists(destGit)) return false;
   try {
     if (!lstatSync(destGit).isDirectory()) return false;
     const repoGit = join(repo, ".git");
     if (exists(repoGit) && realpathSync(destGit) === realpathSync(repoGit)) return false;
     if (exists(join(destGit, "info", "attributes"))) return false;
+    const modulesDir = join(destGit, "modules");
+    if (exists(modulesDir)) {
+      if (!lstatSync(modulesDir).isDirectory()) return false;
+      if (readdirSync(modulesDir).length > 0) return false;
+    }
     const hooksPath = join(destGit, "hooks");
     if (exists(hooksPath)) {
       if (!lstatSync(hooksPath).isDirectory()) return false;
@@ -640,6 +645,21 @@ function isSafeExportedGitDir(repo: string, commit: string, dest: string, hooks:
     }
     const cfgPath = join(destGit, "config");
     if (!exists(cfgPath) || !lstatSync(cfgPath).isFile()) return false;
+    // Allow in-place reset on repos with `.gitmodules` as long as no submodules are initialized
+    // or checked out (`.git/modules` is empty/absent and no submodule gitdir is populated).
+    const submodulePaths = new Set<string>();
+    const destGm = join(dest, ".gitmodules");
+    if (exists(destGm)) {
+      if (!lstatSync(destGm).isFile()) return false;
+      for (const p of parseGitmodulesPaths(readText(destGm))) submodulePaths.add(p);
+    }
+    const commitGm = git(["show", `${commit}:.gitmodules`], repo);
+    if (commitGm.ok && commitGm.stdout) {
+      for (const p of parseGitmodulesPaths(commitGm.stdout)) submodulePaths.add(p);
+    }
+    for (const p of submodulePaths) {
+      if (exists(join(dest, p, ".git")) || exists(join(repo, p, ".git"))) return false;
+    }
   } catch {
     return false;
   }

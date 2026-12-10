@@ -91,10 +91,91 @@ export interface InventoryOptions {
 }
 
 const ROOT_AGENT_PATH = /^(?:(?:AGENTS|CLAUDE)\.md|\.cursorrules|\.(?:cursor|claude|agents|github|devcontainer|cursor-plugin)\/.+|skills\/[^/]+\/(?:SKILL\.md|features\/.+))$/;
+export const SCOPED_ROOT_RULE_SKILL_CAP = 20;
+
+function normalizeScopeList(scopes: readonly string[]): string[] {
+  return scopes.map((s) => s.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "")).filter((s) => s && s !== ".");
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function rootAssetMatchesScope(tree: string, file: string, kind: Asset["kind"], normScopes: readonly string[]): boolean {
+  const lower = file.toLowerCase();
+  for (const sp of normScopes) {
+    const spLower = sp.toLowerCase();
+    const base = spLower.split("/").pop() ?? spLower;
+    if (lower.includes(spLower)) return true;
+    if (base.length >= 3 && new RegExp(`(?:^|[/._-])${escapeRegExp(base)}(?:$|[/._-])`, "i").test(file)) return true;
+  }
+  if (kind === "rules" || kind === "instructions") {
+    const head = readText(join(tree, file)).slice(0, 1024);
+    const fm = head.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+    const globLines = fm.match(/^(?:globs|applyTo)\s*:\s*(.+)$/gim) ?? [];
+    for (const line of globLines) {
+      for (const sp of normScopes) {
+        if (line.includes(sp) || line.includes(sp.split("/")[0])) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function prioritizeScopedAssetFiles(
+  tree: string,
+  files: readonly string[],
+  scopes: readonly string[],
+  rootRuleSkillCap = SCOPED_ROOT_RULE_SKILL_CAP,
+): string[] {
+  const normScopes = normalizeScopeList(scopes);
+  const inScope: string[] = [];
+  const coreRoot: string[] = [];
+  const relevantRootRuleSkills: { file: string; kind: Asset["kind"] }[] = [];
+  const generalRootRuleSkills: { file: string; kind: Asset["kind"] }[] = [];
+  for (const file of files) {
+    const hit = KINDS.find((k) => k.re.test(file));
+    if (!hit) continue;
+    if (normScopes.some((sp) => file === sp || file.startsWith(`${sp}/`))) {
+      inScope.push(file);
+      continue;
+    }
+    const isBulkRootRuleSkill =
+      (hit.kind === "rules" || hit.kind === "skill" || hit.kind === "instructions") &&
+      file !== ".cursorrules" &&
+      file !== ".github/copilot-instructions.md";
+    if (!isBulkRootRuleSkill) {
+      coreRoot.push(file);
+      continue;
+    }
+    if (rootAssetMatchesScope(tree, file, hit.kind, normScopes)) relevantRootRuleSkills.push({ file, kind: hit.kind });
+    else generalRootRuleSkills.push({ file, kind: hit.kind });
+  }
+  const keptRoot: { file: string; kind: Asset["kind"] }[] = relevantRootRuleSkills.slice(0, rootRuleSkillCap);
+  const keptSet = new Set(keptRoot.map((x) => x.file));
+  // Ensure at least one skill and one rule survive the root cap when present, so missingAssets()
+  // does not falsely report the repo as having zero skills or rules under --scope.
+  for (const wantKind of ["skill", "rules"] as const) {
+    if (keptRoot.length >= rootRuleSkillCap) break;
+    if (keptRoot.some((x) => x.kind === wantKind)) continue;
+    const candidate = generalRootRuleSkills.find((x) => x.kind === wantKind && !keptSet.has(x.file));
+    if (candidate) {
+      keptRoot.push(candidate);
+      keptSet.add(candidate.file);
+    }
+  }
+  for (const entry of generalRootRuleSkills) {
+    if (keptRoot.length >= rootRuleSkillCap) break;
+    if (keptSet.has(entry.file)) continue;
+    keptRoot.push(entry);
+    keptSet.add(entry.file);
+  }
+  return [...inScope, ...coreRoot, ...keptRoot.map((x) => x.file)];
+}
 
 function collectScopedAssetFiles(tree: string, scopes: readonly string[], scopedFiles?: readonly string[]): string[] {
   const out = new Set<string>();
-  const normScopes = scopes.map((s) => s.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "")).filter((s) => s && s !== ".");
+  const normScopes = normalizeScopeList(scopes);
   const addFile = (f: string) => {
     if (!ownSkillPath(f) && !/(^|\/)vendor\//.test(f)) out.add(f);
   };
@@ -127,11 +208,15 @@ export function inventory(repo: string, tree: string, items: InstructionItem[], 
     activeScopes.length > 0
       ? collectScopedAssetFiles(tree, activeScopes, opts?.files)
       : listFiles(tree, { includeHidden: true }).filter((f) => !ownSkillPath(f) && !/(^|\/)vendor\//.test(f));
+  const candidateFiles =
+    activeScopes.length > 0
+      ? prioritizeScopedAssetFiles(tree, files, activeScopes)
+      : files.filter((f) => KINDS.some((k) => k.re.test(f)));
   const assets: Asset[] = [];
   const listed = new Set(files);
-  const dates = lastChanged(repo, files.filter((f) => KINDS.some((k) => k.re.test(f))), bound ? { timeoutMs: Math.max(1000, bound.until - Date.now()) } : {});
+  const dates = lastChanged(repo, candidateFiles, bound ? { timeoutMs: Math.max(1000, bound.until - Date.now()) } : {});
   const verify = new Map(verifySkills(files).map((v) => [v.path, v.features]));
-  for (const file of files) {
+  for (const file of candidateFiles) {
     const hit = KINDS.find((k) => k.re.test(file));
     if (!hit) continue;
     // A skill folder symlinked to another, such as .claude/skills -> .agents/skills, is one asset,

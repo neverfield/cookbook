@@ -418,7 +418,7 @@ interface Extracted {
 }
 
 const EXAMPLE_CUE = /\b(like|such as|e\.g\.|eg\.|for example|for instance|i\.e\.|say|as in)[\s,:]*[("'`]*$/i;
-const NEGATED_CUE = /\b(never|don't|do not|doesn't|does not|must not|mustn't|should not|shouldn't|avoid|instead of|rather than|not with|not by|nor)\b|(?:^|[.;:!?\-–—]\s*|\(\s*)not\s*$/i;
+const NEGATED_CUE = /\b(never|don't|do not|doesn't|does not|must not|mustn't|should not|shouldn't|avoid|instead of|rather than|not with|not by|nor)\b|(?:^\s*|[.;:!?\-–—]\s*|\(\s*)not\s*$/i;
 const DELETED_CUE = /\b(is|are|was|were|has been|have been|got)\s+(now\s+)?(gone|deleted|removed|retired|dropped)\b|\((deleted|removed|gone|retired)\)|\bno longer (exists?|used|there)\b|\bused to (be|live)\b/i;
 // A folder named right after a span, for that span only: "`go generate ./...` in the `tsc` module",
 // or "`pnpm run test:prepare` in `dev-packages/e2e-tests`" at the end of a clause.

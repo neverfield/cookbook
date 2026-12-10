@@ -570,7 +570,7 @@ async function cmdRun(a: Args): Promise<void> {
   let ex: ReturnType<typeof hostExecutor> | null = null;
   try {
     ex = hostExecutor(scratch.dir, audit.environment.registryEnv, audit.environment.inheritEnv, "host");
-    const results = await runContract(ex, selected, { components: comps, budget: newBudget(rubric.budgets.componentMinutes, rubric.budgets.totalMinutes), registryValues });
+    const results = await runContract(ex, selected, { components: comps, budget: newBudget(rubric.budgets.componentMinutes, rubric.budgets.totalMinutes), registryValues, repo, tree: scratch.dir, profile: audit.profile });
     for (const r of results) {
       const ev = evidenceFromPhase(audit, ex, r, registryValues);
       log(`  ${r.cmd.kind.padEnd(9)} ${r.cmd.component.padEnd(12)} ${verdictWord(ev, rubric)}${r.diagnosis ? ` (${r.diagnosis.detail})` : ""}`);

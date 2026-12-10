@@ -562,7 +562,7 @@ const NODE_TEST_VALUE_FLAGS = new Set(["--test-reporter", "--test-reporter-desti
 const VITEST_VALUE_FLAGS = new Set(["-c", "--config", "-r", "--root", "-t", "--testNamePattern", "--reporter", "--outputFile", "--environment", "--pool", "--maxThreads", "--minThreads", "--maxConcurrency", "--project", "--dir", "--mode"]);
 const JEST_VALUE_FLAGS = new Set(["-c", "--config", "-t", "--testNamePattern", "--testPathPattern", "--testPathIgnorePatterns", "--reporters", "--outputFile", "--maxWorkers", "-w", "--env", "--selectProjects", "--projects", "--rootDir"]);
 const GO_TEST_VALUE_FLAGS = new Set(["-run", "-skip", "-bench", "-timeout", "-count", "-parallel", "-tags", "-mod", "-cpu", "-coverprofile", "-covermode", "-coverpkg", "-o", "-ldflags", "-gcflags", "-exec"]);
-const CARGO_TEST_VALUE_FLAGS = new Set(["-p", "--package", "--bin", "--bins", "--example", "--examples", "--test", "--bench", "--manifest-path", "--target", "--target-dir", "--features", "--profile", "-j", "--jobs", "--color", "--message-format"]);
+const CARGO_TEST_VALUE_FLAGS = new Set(["-p", "--package", "--exclude", "--bin", "--bins", "--example", "--examples", "--test", "--bench", "--manifest-path", "--target", "--target-dir", "--features", "--profile", "-j", "--jobs", "--color", "--message-format"]);
 
 function normSlash(p: string): string {
   const clean = p.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
@@ -705,7 +705,7 @@ function narrowDirect(command: string, cwd: string, tests: string[], opts: Narro
       const base = kept.join(" ");
       return {
         runner: "node-test",
-        command: relTests.length ? `${base} ${relTests.join(" ")}` : base,
+        command: relTests.length ? `${base} ${relTests.join(" ")}` : trimmed,
         targets: relTests,
       };
     }
@@ -759,11 +759,14 @@ function narrowDirect(command: string, cwd: string, tests: string[], opts: Narro
       if (!relTests.length) return { runner: "cargo", command: trimmed, targets: [] };
 
       const extraArgs: string[] = [];
-      const hasPackageFlag = cargoPart.includes("-p") || cargoPart.includes("--package");
-      if (!hasPackageFlag && opts.crateForFile) {
-        const crates = [...new Set(tests.map((t) => opts.crateForFile!(t)).filter((c): c is string => Boolean(c && SAFE_REL_PATH.test(c))))].sort();
-        for (const c of crates) extraArgs.push("-p", c);
-      }
+      const hasPackageFlag = cargoPart.some((w) => w === "-p" || w === "--package" || w.startsWith("--package="));
+      const hasExcludeFlag = cargoPart.some((w) => w === "--exclude" || w.startsWith("--exclude="));
+      const crates =
+        !hasPackageFlag && !hasExcludeFlag && opts.crateForFile
+          ? [...new Set(tests.map((t) => opts.crateForFile!(t)).filter((c): c is string => Boolean(c && SAFE_REL_PATH.test(c))))].sort()
+          : [];
+      for (const c of crates) extraArgs.push("-p", c);
+      const basePart = crates.length > 0 ? cargoPart.filter((w) => w !== "--workspace" && w !== "--all") : cargoPart;
 
       const integrationTargets: string[] = [];
       const unitFilters: string[] = [];
@@ -788,7 +791,7 @@ function narrowDirect(command: string, cwd: string, tests: string[], opts: Narro
         targets.push(...uniqueUnit);
       }
       if (!extraArgs.length) return { runner: "cargo", command: trimmed, targets: relTests };
-      const base = cargoPart.join(" ");
+      const base = basePart.join(" ");
       return {
         runner: "cargo",
         command: `${base} ${extraArgs.join(" ")}`,
@@ -814,11 +817,15 @@ export function narrowRunnerCommand(
   if (unwrapped) {
     const scoped = narrowDirect(unwrapped.script, cwd, tests, opts);
     if (!scoped) return null;
-    if (!scoped.command.startsWith(unwrapped.script)) {
+    const unwrappedWords = unwrapped.script.split(/\s+/).filter(Boolean);
+    const needsGlobUnwrap =
+      scoped.runner === "node-test" &&
+      (stripSafeNodeTestGlobs(unwrappedWords)?.length ?? 0) !== unwrappedWords.length;
+    if (!scoped.command.startsWith(unwrapped.script) || needsGlobUnwrap) {
       // Replacing the package script with a direct runner invocation skips npm lifecycle hooks
       // (`pre`/`post`, such as `pretest: tsc`). Refuse to unwrap when either hook is defined.
       if (opts.scripts?.[`pre${unwrapped.name}`] || opts.scripts?.[`post${unwrapped.name}`]) return null;
-      return scoped;
+      if (!scoped.command.startsWith(unwrapped.script)) return scoped;
     }
     const trimmed = command.trim();
     const suffix = scoped.command.slice(unwrapped.script.length).trim();

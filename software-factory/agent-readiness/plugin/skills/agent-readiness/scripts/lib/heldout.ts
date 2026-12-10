@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { basename, dirname, join } from "node:path";
 import { inComponent } from "./languages/coverage.ts";
 import { languageOf } from "./languages/index.ts";
+import { isNonProductPath } from "./languages/test-paths.ts";
 import { allSites, applySite, faultId, scopedCommand, testsReaching, wilsonBound } from "./mutate.ts";
 import type { Site } from "./mutate.ts";
 import { redact } from "./redact.ts";
@@ -252,7 +253,7 @@ export function classifyProductionChanges(
     const source = mine
       .filter((f) => {
         const rel = compRel(f.path);
-        return hooks.isSource(rel) && !hooks.isTest(rel);
+        return hooks.isSource(rel) && !hooks.isTest(rel) && !isNonProductPath(rel);
       })
       .map((f) => f.path);
     if (!source.length) continue;

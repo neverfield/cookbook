@@ -354,9 +354,17 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   }
   // In a JS/TS workspace monorepo where members define no per-package scripts (all orchestration
   // lives in root package.json), discover root workspace build/lint/typecheck/test scripts.
+  // Under --scope, skip repo-wide root workspace scripts when scoped members already define their
+  // own check commands so unrelated out-of-scope workspaces are not swept by root lint/build runs.
+  const isScoped = Boolean(profile.scope?.scopePaths?.length || profile.scope?.scopePath);
   const assessedNodeMembers = assessed.filter((c) => (c.language === "js" || c.language === "ts") && c.path !== ".");
   const hasRootNodeComp = assessed.some((c) => (c.language === "js" || c.language === "ts") && c.path === ".");
-  if (assessedNodeMembers.length > 0 && !hasRootNodeComp && Object.keys(rootPkgScripts).length > 0 && (pm === "npm" || pm === "pnpm" || pm === "yarn" || pm === "bun")) {
+  const scopedMembersHaveOwnChecks =
+    isScoped &&
+    assessedNodeMembers.some((m) =>
+      cmds.some((k) => k.component === m.id && (k.kind === "build" || k.kind === "lint" || k.kind === "typecheck" || k.kind === "test")),
+    );
+  if (assessedNodeMembers.length > 0 && !hasRootNodeComp && !scopedMembersHaveOwnChecks && Object.keys(rootPkgScripts).length > 0 && (pm === "npm" || pm === "pnpm" || pm === "yarn" || pm === "bun")) {
     const runRoot = (script: string) => (pm === "pnpm" ? `corepack pnpm run ${script}` : pm === "yarn" ? `corepack yarn run ${script}` : pm === "bun" ? `bun run ${script}` : `npm run ${script}`);
     const aliases: Record<"build" | "lint" | "typecheck" | "test", string[]> = {
       build: ["build"],

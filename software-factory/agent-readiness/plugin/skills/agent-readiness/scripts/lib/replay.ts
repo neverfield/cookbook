@@ -1,6 +1,6 @@
 import { cpSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { statusFor } from "./assets.ts";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, SidecarCluster, detectTestcontainers, discoverEmulationPlan, evaluateSandboxSkips, isTestcontainersOutputFailure, parseSkippedTests, resolveTestcontainersPolicy, stopTrackedLoopbackProcesses, wrapLoopbackIsolatedCommand } from "./emulation.ts";
@@ -736,12 +736,252 @@ export function copyWorkTree(from: string, to: string): void {
   }
 }
 
+const SAFE_ESCAPE_ROOTS = ["/tmp", "/var/tmp", "/dev/shm", "/proc", "/sys", "/etc"];
+
+function isWithinDir(target: string, root: string): boolean {
+  const rel = relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function tryRealpath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function isSafeAbsoluteDir(target: string, exRoots: readonly string[], sourceRoots: readonly string[]): { escaped: boolean; hitsSource: boolean } {
+  const resolved = resolve(target);
+  const candidates = [resolved];
+  if (exists(resolved)) {
+    const real = tryRealpath(resolved);
+    if (real !== resolved) candidates.push(real);
+  }
+  if (candidates.some((c) => exRoots.some((r) => isWithinDir(c, r)))) {
+    return { escaped: false, hitsSource: false };
+  }
+  if (sourceRoots.length > 0 && candidates.some((c) => sourceRoots.some((r) => isWithinDir(c, r)))) {
+    return { escaped: true, hitsSource: true };
+  }
+  if (resolved === "/" || SAFE_ESCAPE_ROOTS.some((prefix) => isWithinDir(resolved, prefix))) {
+    return { escaped: false, hitsSource: false };
+  }
+  return { escaped: true, hitsSource: false };
+}
+
+function stripShellComments(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !/^\s*#/.test(line))
+    .join("\n");
+}
+
+function referencedLocalScripts(text: string): string[] {
+  const found = new Set<string>();
+  const re =
+    /(?:^|[;&|(\n]\s*)(?:(?:bash|sh|zsh|dash|ash|source|\.)\s+(?:-[A-Za-z]+\s+)*)?(?:"([^"\n$]+\.(?:sh|bash|zsh))"|'([^'\n]+\.(?:sh|bash|zsh))'|((?:\.\/|\.\.\/|\/|[\w.-]+\/)[^\s;&|)`'"$]+\.(?:sh|bash|zsh)))/gm;
+  for (const m of text.matchAll(re)) {
+    const raw = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+    if (raw) found.add(raw);
+  }
+  return [...found];
+}
+
+// Inspect a declared `.cursor/environment.json` install or start command (and any local scripts
+// it invokes) before executing it outside a container. Cloud Agent environment scripts often
+// hardcode `cd /abs/path/to/live/repo`, which escapes the isolated replay worktree, mutates the
+// user's live checkout, and leaves the replay tree without dependencies.
+export function declaredScriptEscape(exRoot: string, cmd: Pick<ContractCommand, "kind" | "cwd" | "command" | "source">, sourceRepo?: string): string | null {
+  if (!cmd.source.startsWith(".cursor/environment.json")) return null;
+  if (cmd.kind !== "install" && cmd.kind !== "start") return null;
+  const exRoots = [...new Set([resolve(exRoot), tryRealpath(exRoot)])];
+  const sourceRoots = sourceRepo ? [...new Set([resolve(sourceRepo), tryRealpath(sourceRepo)])] : [];
+  const baseDir = cmd.cwd && cmd.cwd !== "." ? resolve(exRoot, cmd.cwd) : resolve(exRoot);
+  const cdRe = /(?:^|[;&|(\n])\s*(?:builtin\s+)?(?:cd|pushd)\s+(?:(?:--?|-[LP])\s+)*(?:"(\/[^"\n$`]+)"|'(\/[^'\n]+)'|(\/[^\s;&|)`'"$]+))/gm;
+  const visited = new Set<string>();
+
+  const inspectText = (text: string, label: string, depth: number): string | null => {
+    const body = stripShellComments(text);
+    for (const m of body.matchAll(cdRe)) {
+      const target = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+      if (!target) continue;
+      const verdict = isSafeAbsoluteDir(target, exRoots, sourceRoots);
+      if (verdict.escaped) {
+        return verdict.hitsSource
+          ? `${label} hardcodes \`cd ${target}\`, which escapes the isolated replay worktree into the live checkout`
+          : `${label} hardcodes \`cd ${target}\` to an absolute path outside the isolated replay worktree`;
+      }
+    }
+    if (depth >= 2) return null;
+    for (const ref of referencedLocalScripts(body)) {
+      if (isAbsolute(ref)) {
+        const verdict = isSafeAbsoluteDir(ref, exRoots, sourceRoots);
+        if (verdict.escaped) {
+          return verdict.hitsSource
+            ? `${label} invokes \`${ref}\`, which escapes the isolated replay worktree into the live checkout`
+            : `${label} invokes \`${ref}\` outside the isolated replay worktree`;
+        }
+        continue;
+      }
+      const candidate = resolve(baseDir, ref);
+      const candReal = exists(candidate) ? tryRealpath(candidate) : candidate;
+      if (!exRoots.some((r) => isWithinDir(candReal, r))) {
+        return `${label} invokes \`${ref}\`, which resolves outside the isolated replay worktree`;
+      }
+      if (!exists(candReal) || visited.has(candReal)) continue;
+      try {
+        if (!statSync(candReal).isFile()) continue;
+        visited.add(candReal);
+        const content = readFileSync(candReal, "utf8").slice(0, 65536);
+        const nested = inspectText(content, `${label} (${ref})`, depth + 1);
+        if (nested) return nested;
+      } catch {
+        // Ignore unreadable script files and let execution handle them normally.
+      }
+    }
+    return null;
+  };
+
+  return inspectText(cmd.command, `the declared ${cmd.kind} command`, 0);
+}
+
+function hasDeclaredJsDependencies(dir: string): boolean {
+  const pkgPath = join(dir, "package.json");
+  if (!exists(pkgPath)) return false;
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+      dependencies?: Record<string, unknown>;
+      devDependencies?: Record<string, unknown>;
+    };
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    return Object.entries(deps).some(([, v]) => typeof v === "string" && !v.startsWith("workspace:"));
+  } catch {
+    return false;
+  }
+}
+
+function hasJsInstallArtifact(exRoot: string, compDir: string): boolean {
+  const rootResolved = resolve(exRoot);
+  let cur = resolve(compDir);
+  for (;;) {
+    const nm = join(cur, "node_modules");
+    if (exists(nm)) {
+      try {
+        if (readdirSync(nm).length > 0) return true;
+      } catch {
+        // Ignore unreadable directory.
+      }
+    }
+    if (exists(join(cur, ".pnp.cjs")) || exists(join(cur, ".pnp.mjs"))) return true;
+    if (cur === rootResolved) break;
+    const parent = dirname(cur);
+    if (parent === cur || !isWithinDir(parent, rootResolved)) break;
+    cur = parent;
+  }
+  return false;
+}
+
+function hasDeclaredPythonDependencies(dir: string): boolean {
+  const req = join(dir, "requirements.txt");
+  if (exists(req)) {
+    try {
+      const lines = readFileSync(req, "utf8")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#") && !l.startsWith("-"));
+      if (lines.length > 0) return true;
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  const pyproject = join(dir, "pyproject.toml");
+  if (exists(pyproject)) {
+    try {
+      const text = readFileSync(pyproject, "utf8");
+      if (/\bdependencies\s*=\s*\[\s*["'][^"']+["']/.test(text)) return true;
+      if (/\[tool\.poetry\.dependencies\][\s\S]*?\n(?!python\s*=)[A-Za-z0-9_.-]+\s*=/.test(text)) return true;
+      if (/\[dependency-groups\][\s\S]*?["'][^"']+["']/.test(text)) return true;
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  return false;
+}
+
+function hasPythonInstallArtifact(exRoot: string, compDir: string, homeDir?: string): boolean {
+  const dirs = [compDir, exRoot];
+  for (const base of dirs) {
+    for (const venv of [".venv", "venv", ".readiness-venv", "__pypackages__", ".tox"]) {
+      if (exists(join(base, venv))) return true;
+    }
+  }
+  if (homeDir) {
+    const localLib = join(homeDir, ".local", "lib");
+    if (exists(localLib)) {
+      try {
+        for (const entry of readdirSync(localLib)) {
+          const sp = join(localLib, entry, "site-packages");
+          if (exists(sp) && readdirSync(sp).length > 0) return true;
+        }
+      } catch {
+        // Ignore unreadable home dir.
+      }
+    }
+    const poetryVenvs = join(homeDir, ".cache", "pypoetry", "virtualenvs");
+    if (exists(poetryVenvs)) {
+      try {
+        if (readdirSync(poetryVenvs).length > 0) return true;
+      } catch {
+        // Ignore unreadable directory.
+      }
+    }
+  }
+  return false;
+}
+
+// Belt-and-suspenders check after a declared shared `.cursor/environment.json` install exits 0 on
+// host/fresh_copy replay: if covered JS/TS or Python components declare dependencies yet zero
+// dependency install artifacts exist in the isolated replay tree, the script did not populate the
+// replay checkout (for example, it ran against another directory or was a no-op).
+export function declaredInstallMissingArtifacts(
+  ex: Pick<Executor, "root" | "where" | "homeDir">,
+  cmd: Pick<ContractCommand, "kind" | "component" | "source">,
+  profile: Profile | null | undefined,
+  components: Set<string>,
+  hasOwnInstall: Set<string>,
+): string | null {
+  if (ex.where === "container") return null;
+  if (cmd.kind !== "install" || cmd.component !== "*" || !cmd.source.startsWith(".cursor/environment.json")) return null;
+  if (!profile) return null;
+  const covered = profile.components.filter((c) => c.assessed && components.has(c.id) && !hasOwnInstall.has(c.id));
+  const missingJs: string[] = [];
+  const missingPy: string[] = [];
+  for (const c of covered) {
+    const compDir = c.path === "." ? ex.root : join(ex.root, c.path);
+    if (c.language === "js" || c.language === "ts") {
+      if ((hasDeclaredJsDependencies(compDir) || hasDeclaredJsDependencies(ex.root)) && !hasJsInstallArtifact(ex.root, compDir)) {
+        missingJs.push(c.id);
+      }
+    } else if (c.language === "py") {
+      if ((hasDeclaredPythonDependencies(compDir) || hasDeclaredPythonDependencies(ex.root)) && !hasPythonInstallArtifact(ex.root, compDir, ex.homeDir)) {
+        missingPy.push(c.id);
+      }
+    }
+  }
+  if (missingJs.length === 0 && missingPy.length === 0) return null;
+  const parts: string[] = [];
+  if (missingJs.length > 0) parts.push(`no node_modules for ${missingJs.join(", ")}`);
+  if (missingPy.length > 0) parts.push(`no Python environment for ${missingPy.join(", ")}`);
+  return `the declared install exited 0 but left zero dependency artifacts in the isolated replay worktree (${parts.join("; ")})`;
+}
+
 export async function runContract(
   ex: Executor,
   contract: ContractCommand[],
   // tree: the audited commit, to list the files a check must leave alone and put them back from.
   // reruns: the experiments a failed test run gets (lib/attribute.ts).
-  opts: { components: Set<string>; budget: Budget; registryValues: string[]; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult, priorResults?: PhaseResult[]) => GroundContext; vmBootstrap?: DisposableVmBootstrapper },
+  opts: { components: Set<string>; budget: Budget; registryValues: string[]; repo?: string; tree?: string; onResult?: (r: PhaseResult) => void; afterLint?: (ex: Executor, results: PhaseResult[], components: Set<string>) => Promise<void>; workspacePackages?: WorkspacePackage[]; profile?: Profile | null; reruns?: ("network" | "tool")[]; ground?: (ex: Executor, r: PhaseResult, priorResults?: PhaseResult[]) => GroundContext; vmBootstrap?: DisposableVmBootstrapper },
 ): Promise<PhaseResult[]> {
   const results: PhaseResult[] = [];
   const push = (r: PhaseResult) => {
@@ -843,6 +1083,17 @@ export async function runContract(
       }
       return { cmd, status: "not_run", outcome: null, diagnosis: null, note: SUDO_REFUSED, blocked: `the ${cmd.kind} command uses sudo, which the audit never runs on the host` };
     }
+    if (ex.where !== "container") {
+      const escapeReason = declaredScriptEscape(ex.root, cmd, opts.repo);
+      if (escapeReason) {
+        if (cmd.kind === "install") {
+          failedInstalls.add(cmd.component);
+          blockedInstalls.add(cmd.component);
+          blockedIds.add(cmd.id);
+        }
+        return { cmd, status: "not_run", outcome: null, diagnosis: null, note: escapeReason, blocked: escapeReason };
+      }
+    }
     const compObj = opts.profile?.components.find((c) => c.id === cmd.component);
     const isRubyComp = isRealRubyComponent(compObj);
     const rubyInvolved = isRubyComp || (cmd.component === "*" && Boolean(opts.profile?.components.some((c) => c.assessed && isRealRubyComponent(c))));
@@ -934,11 +1185,15 @@ export async function runContract(
     if (testChanged.length && opts.tree) restoreCommittedFiles(ex.root, opts.tree, testChanged);
     // A runner that prints failures and still exits 0 hasn't passed.
     const reportedFailures = cmd.kind === "test" && out.exitCode === 0 ? (countTests(opts.profile, cmd.component, out.output)?.failed ?? 0) : 0;
-    const ok = out.exitCode === 0 && !out.timedOut && reportedFailures === 0 && changed.length === 0;
+    const missingArtifacts =
+      out.exitCode === 0 && !out.timedOut && changed.length === 0
+        ? declaredInstallMissingArtifacts(ex, cmd, opts.profile, opts.components, hasOwnInstall)
+        : null;
+    const ok = out.exitCode === 0 && !out.timedOut && reportedFailures === 0 && changed.length === 0 && !missingArtifacts;
     const rewroteDetail = `it changed ${changed.length} ${changed.length === 1 ? "file" : "files"} (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ", …" : ""}), ${REWROTE}`;
     // Read from the redacted output, so a cause quoted from it never carries a secret.
     const redactedOut = ok ? "" : redact(out.output, opts.registryValues);
-    let diagnosis: Diagnosis | null = ok ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redactedOut, out.timedOut, cmd.kind, out.exitCode);
+    let diagnosis: Diagnosis | null = ok || missingArtifacts ? null : changed.length ? { cause: "unknown" as const, detail: rewroteDetail } : reportedFailures > 0 ? { cause: "unknown" as const, detail: `the runner reported ${reportedFailures} failing tests but exited 0` } : diagnose(redactedOut, out.timedOut, cmd.kind, out.exitCode);
     // Verify real disk space on host runs before attributing ENOSPC / "No space left on device"
     // in test output to disk exhaustion — tests that exercise ENOSPC error paths print that phrase
     // on disks with plenty of space. Container runs live on Docker's overlay/volume filesystem, so
@@ -951,7 +1206,13 @@ export async function runContract(
     const envOpts = { output: out.output, language: opts.profile?.components.find((c) => c.id === cmd.component)?.language };
     if (diagnosis && ex.where !== "container" && cmd.kind !== "doctor" && !environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts)) diagnosis = (await hostEngineGap(cmd.cwd)) ?? diagnosis;
     const sudoRefused = !ok && ex.where !== "container" && out.output.includes(SUDO_SHIM_MARK);
-    const blocked = sudoRefused ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host` : ok ? undefined : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts);
+    const blocked = missingArtifacts
+      ? missingArtifacts
+      : sudoRefused
+        ? `the ${cmd.kind} command uses sudo, which the audit never runs on the host`
+        : ok
+          ? undefined
+          : environmentLimit(ex, cmd, diagnosis, opts.workspacePackages ?? [], undefined, envOpts);
     const rubyHasTests =
       cmd.component === "*"
         ? Boolean(opts.profile?.components.some((c) => c.assessed && isRealRubyComponent(c) && commandsFor(contract, c.id, "test").length > 0))
@@ -984,7 +1245,13 @@ export async function runContract(
       }
     }
     if (ok && cmd.kind === "install" && cmd.fallbackFor) rescued.add(cmd.component);
-    const note = [cmd.fallbackFor && ok ? "ran on its own because the shared install was blocked on this machine" : "", bootstrapNote, groupFallbackNote].filter(Boolean).join("; ");
+    const fallbackNote =
+      cmd.fallbackFor && ok
+        ? blockedIds.has(cmd.fallbackFor)
+          ? "ran on its own because the shared install was blocked on this machine"
+          : "ran on its own because the shared install did not populate this standalone component"
+        : "";
+    const note = [fallbackNote, missingArtifacts ?? "", bootstrapNote, groupFallbackNote].filter(Boolean).join("; ");
     return { cmd, status: ok ? "pass" : "fail", outcome: out, diagnosis, note, blocked, ...(attribution ? { attribution } : {}) };
   };
   const run = async (cmd: ContractCommand) => {
@@ -3689,7 +3956,7 @@ export async function runServiceChecks(
   if (prepared.size === 0) return;
 
   const assessedComponents = profile.components.filter((c) => c.assessed);
-  const migrationCommandByComp = new Map(assessedComponents.map((c) => [c.id, detectMigrationCommand(tree, c.path, c.scripts)]));
+  const migrationCommandByComp = new Map(assessedComponents.map((c) => [c.id, detectMigrationCommand(tree, c.path, c.scripts, c.packageManager ?? profile.packageManager)]));
 
   for (const [compId, prep] of prepared) {
     const { comp, classification, policy, plan, tcPolicy, cluster, loopbackServices, containerOnlyBlocked, sidecarError } = prep;
@@ -4003,7 +4270,7 @@ export async function runServiceChecks(
     }
 
     // 4. service.migrations_and_contracts (migrations inside Executor + drift check with restore)
-    const migrationCommand = migrationCommandByComp.get(compId) ?? detectMigrationCommand(tree, comp.path, comp.scripts);
+    const migrationCommand = migrationCommandByComp.get(compId) ?? detectMigrationCommand(tree, comp.path, comp.scripts, comp.packageManager ?? profile.packageManager);
     const otherComponentPaths = assessedComponents.filter((c) => c.id !== compId).map((c) => c.path);
     const siblingHasMigrationCommand = hasRootMigratingSibling(treeFiles, assessedComponents, compId, migrationCommandByComp, tree);
     const siblingHttpServicePaths = assessedComponents
@@ -4157,6 +4424,7 @@ async function replayIn(
           },
           budget,
           registryValues,
+          repo,
           tree,
           profile,
           workspacePackages: workspacePackages(copyDir, profile),
@@ -4192,6 +4460,7 @@ async function replayIn(
     // or blocked repo-wide install (`component: "*"`), and subset replays (`--component` / `--resume`)
     // must scope shared `*` install rows to the targeted components so un-replayed siblings never
     // receive a false Level 0.
+    const isScoped = Boolean(profile.scope?.scopePaths?.length || profile.scope?.scopePath);
     const passedOwnInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status === "pass").map((r) => r.cmd.component));
     const ownRanInstalls = new Set(results.filter((r) => r.cmd.kind === "install" && r.cmd.component !== "*" && r.status !== "not_run").map((r) => r.cmd.component));
     for (const r of orderPhaseResults(results)) {
@@ -4206,7 +4475,7 @@ async function replayIn(
         const failed = audit.environment.tools?.find((t) => !t.added && (t.spec.split(/[@=]/)[0] === tool || t.spec === tool || LANGUAGES.some((l) => l.replay?.specFor?.(tool) === t.spec)));
         if (failed) r.blocked += `: the audit couldn't add ${failed.spec} to it on this machine`;
       }
-      if (r.cmd.kind === "install" && r.cmd.component === "*" && ((r.status !== "pass" && !r.blocked && passedOwnInstalls.size > 0) || (isSubset && components.size > 0))) {
+      if (r.cmd.kind === "install" && r.cmd.component === "*" && ((r.status !== "pass" && (!r.blocked || isScoped) && passedOwnInstalls.size > 0) || (isSubset && components.size > 0))) {
         const affected = [...components].filter((id) => !ownRanInstalls.has(id));
         const recorded: Evidence[] = [];
         for (const comp of affected) recorded.push(evidenceFromPhase(audit, rex, { ...r, cmd: { ...r.cmd, component: comp } }, registryValues));
