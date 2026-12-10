@@ -1,6 +1,6 @@
-import { dirname, join, normalize } from "node:path";
+import { dirname, normalize } from "node:path";
 import { isNonHermeticScript, parseWorkflowCommands, workflowRank } from "../languages/ci-helpers.ts";
-import { exists, readText } from "../util.ts";
+import { readInTreeRegularFile } from "../util.ts";
 
 // The commands a repo's CI runs, read from the run steps of its GitHub workflows line by line. The
 // skill has no YAML parser, so only `run:` steps are read, each with its working directory and the
@@ -32,18 +32,38 @@ export interface CiCommand {
 
 const BUILDKITE_PIPELINE_YAML = /^\.buildkite\/(?:.+\/)?[^/]+\.ya?ml$/i;
 const BUILDKITE_EXCLUDED = /^\.buildkite\/tests?\//i;
-const BUILDKITE_NON_PIPELINE_YAML = /(?:^|\/)(?:gazelle_python|cd_ownership)\.ya?ml$/i;
+
+// True when a YAML document declares a top-level `steps:` key (structural Buildkite pipeline check).
+export function hasBuildkiteTopLevelSteps(text: string): boolean {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  return lines.some((l) => {
+    const c = stripBkComment(l);
+    return c.length - c.trimStart().length === 0 && /^steps\s*:\s*(?:\[.*)?$/.test(c.trim());
+  });
+}
+
+export function isBuildkitePipelineFile(tree: string, file: string): boolean {
+  if (!BUILDKITE_PIPELINE_YAML.test(file) || BUILDKITE_EXCLUDED.test(file)) return false;
+  const text = readInTreeRegularFile(tree, file);
+  return text !== null && hasBuildkiteTopLevelSteps(text);
+}
 
 // CI configuration files recognized by the scan, including GitHub Actions, GitLab CI,
 // CircleCI, Buildkite YAML pipelines, and Origin CI (`origin.ci.ts`).
-export function isCiFile(file: string): boolean {
-  return (
+// When `tree` is provided, `.buildkite/` YAML files are structurally verified to contain top-level `steps:`.
+export function isCiFile(file: string, tree?: string): boolean {
+  if (
     /^\.github\/workflows\/.+\.ya?ml$/.test(file) ||
     file === ".gitlab-ci.yml" ||
     file === ".circleci/config.yml" ||
-    (BUILDKITE_PIPELINE_YAML.test(file) && !BUILDKITE_EXCLUDED.test(file) && !BUILDKITE_NON_PIPELINE_YAML.test(file)) ||
     /(^|\/)origin\.ci\.ts$/.test(file)
-  );
+  ) {
+    return true;
+  }
+  if (BUILDKITE_PIPELINE_YAML.test(file) && !BUILDKITE_EXCLUDED.test(file)) {
+    return tree !== undefined ? isBuildkitePipelineFile(tree, file) : true;
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -341,9 +361,8 @@ export function parseOriginCiCommands(tree: string, files: string[]): CiCommand[
   const seen = new Set<string>();
 
   for (const file of files) {
-    const abs = join(tree, file);
-    if (!exists(abs)) continue;
-    const raw = readText(abs);
+    const raw = readInTreeRegularFile(tree, file);
+    if (raw === null) continue;
     const src = stripTsCommentsPreservingLines(raw);
     const dir = dirname(file);
     const fileCwd = dir === "." ? "." : dir.replace(/\\/g, "/");
@@ -533,15 +552,191 @@ function parseBkInlineArray(raw: string): string[] | null {
   return items;
 }
 
+interface BkStep {
+  job?: string;
+  env: Record<string, string>;
+  commands: { line: number; text: string }[];
+  skippedKind: boolean;
+  subSteps: BkStep[];
+}
+
+function parseBuildkiteStepList(
+  lines: string[],
+  startIdx: number,
+  parentStepsIndent: number,
+  inheritedEnv: Record<string, string>,
+): { steps: BkStep[]; nextIdx: number } {
+  const steps: BkStep[] = [];
+  let current: BkStep | null = null;
+  let stepDashIndent = -1;
+  let propIndent = -1;
+
+  const flushStep = () => {
+    if (!current) return;
+    if (!current.skippedKind) {
+      if (current.subSteps.length > 0) {
+        for (const sub of current.subSteps) {
+          steps.push({
+            ...sub,
+            env: { ...current.env, ...sub.env },
+          });
+        }
+      }
+      if (current.commands.length > 0) {
+        steps.push(current);
+      }
+    }
+    current = null;
+    propIndent = -1;
+  };
+
+  const applyStepProperty = (
+    step: BkStep,
+    key: string,
+    val: string,
+    keyIndent: number,
+    lineIdx: number,
+  ): number => {
+    if (key === "wait" || key === "block" || key === "input" || key === "trigger") {
+      step.skippedKind = true;
+      return lineIdx + 1;
+    }
+    if (key === "key") {
+      step.job = unquoteBk(val);
+      return lineIdx + 1;
+    }
+    if (key === "label" && !step.job) {
+      step.job = unquoteBk(val);
+      return lineIdx + 1;
+    }
+    if (key === "env" && !val.trim()) {
+      const parsed = parseBkEnvBlock(lines, lineIdx + 1, keyIndent);
+      Object.assign(step.env, parsed.env);
+      return parsed.nextIdx;
+    }
+    if (key === "steps" && !val.trim()) {
+      const nested = parseBuildkiteStepList(lines, lineIdx + 1, keyIndent, { ...step.env });
+      step.subSteps.push(...nested.steps);
+      return nested.nextIdx;
+    }
+    if (key === "command") {
+      if (/^[|>][-+]?$/.test(val.trim())) {
+        let j = lineIdx + 1;
+        while (j < lines.length) {
+          const bl = lines[j];
+          if (bl.trim() && bl.length - bl.trimStart().length <= keyIndent) break;
+          const bt = stripBkComment(bl).trim();
+          if (bt) step.commands.push({ line: j + 1, text: bt });
+          j++;
+        }
+        return j;
+      }
+      if (val.trim()) {
+        step.commands.push({ line: lineIdx + 1, text: unquoteBk(val) });
+      }
+      return lineIdx + 1;
+    }
+    if (key === "commands") {
+      const inlineArr = parseBkInlineArray(val);
+      if (inlineArr) {
+        for (const item of inlineArr) step.commands.push({ line: lineIdx + 1, text: item });
+        return lineIdx + 1;
+      }
+      if (!val.trim()) {
+        let j = lineIdx + 1;
+        while (j < lines.length) {
+          const cl = stripBkComment(lines[j]);
+          if (!cl.trim()) {
+            j++;
+            continue;
+          }
+          const cInd = cl.length - cl.trimStart().length;
+          const ct = cl.trim();
+          if (cInd < keyIndent || (cInd === keyIndent && !ct.startsWith("-"))) break;
+          if (!ct.startsWith("-")) break;
+          const item = unquoteBk(ct.slice(1).trim());
+          if (item) step.commands.push({ line: j + 1, text: item });
+          j++;
+        }
+        return j;
+      }
+      step.commands.push({ line: lineIdx + 1, text: unquoteBk(val) });
+      return lineIdx + 1;
+    }
+    return lineIdx + 1;
+  };
+
+  let i = startIdx;
+  while (i < lines.length) {
+    const raw = lines[i];
+    const cleaned = stripBkComment(raw);
+    if (!cleaned.trim()) {
+      i++;
+      continue;
+    }
+    const ind = cleaned.length - cleaned.trimStart().length;
+    const trimmed = cleaned.trim();
+    const isDash = trimmed === "-" || trimmed.startsWith("- ");
+
+    if (ind < parentStepsIndent) break;
+    if (ind === parentStepsIndent && !isDash) break;
+    if (stepDashIndent !== -1 && ind < stepDashIndent) break;
+
+    if (isDash && (stepDashIndent === -1 || ind === stepDashIndent)) {
+      flushStep();
+      stepDashIndent = ind;
+      const afterDash = trimmed.slice(1);
+      const rest = afterDash.trim();
+      const unq = unquoteBk(rest).toLowerCase();
+      if (unq === "wait" || unq === "block" || unq === "input") {
+        i++;
+        continue;
+      }
+      current = { env: { ...inheritedEnv }, commands: [], skippedKind: false, subSteps: [] };
+      if (rest) {
+        const leadingSpaces = afterDash.length - afterDash.trimStart().length;
+        propIndent = ind + 1 + leadingSpaces;
+        const kv = rest.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
+        if (kv) {
+          i = applyStepProperty(current, kv[1], kv[2], propIndent, i);
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    if (!current || ind <= stepDashIndent) {
+      i++;
+      continue;
+    }
+
+    if (propIndent === -1) propIndent = ind;
+    if (ind !== propIndent) {
+      i++;
+      continue;
+    }
+
+    const kv = trimmed.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
+    if (!kv) {
+      i++;
+      continue;
+    }
+    i = applyStepProperty(current, kv[1], kv[2], ind, i);
+  }
+  flushStep();
+  return { steps, nextIdx: i };
+}
+
 // Line-oriented static extractor for Buildkite YAML pipelines (`.buildkite/**/*.ya?ml`).
 export function parseBuildkiteCommands(tree: string, files: string[]): CiCommand[] {
   const out: CiCommand[] = [];
   const seen = new Set<string>();
 
   for (const file of files) {
-    const abs = join(tree, file);
-    if (!exists(abs)) continue;
-    const lines = readText(abs).replace(/\r\n/g, "\n").split("\n");
+    const rawText = readInTreeRegularFile(tree, file);
+    if (rawText === null) continue;
+    const lines = rawText.replace(/\r\n/g, "\n").split("\n");
 
     const topEnv: Record<string, string> = {};
     for (let i = 0; i < lines.length; i++) {
@@ -561,172 +756,7 @@ export function parseBuildkiteCommands(tree: string, files: string[]): CiCommand
     });
     if (stepsStart === -1) continue;
 
-    // Collect step blocks under top-level `steps:` (flattening `group:` sub-steps if present).
-    interface BkStep {
-      job?: string;
-      env: Record<string, string>;
-      commands: { line: number; text: string }[];
-      skippedKind: boolean;
-    }
-    const steps: BkStep[] = [];
-    let current: BkStep | null = null;
-    let stepDashIndent = -1;
-
-    const flushStep = () => {
-      if (!current) return;
-      if (!current.skippedKind && current.commands.length > 0) {
-        steps.push(current);
-      }
-      current = null;
-    };
-
-    let i = stepsStart + 1;
-    while (i < lines.length) {
-      const raw = lines[i];
-      const cleaned = stripBkComment(raw);
-      if (!cleaned.trim()) {
-        i++;
-        continue;
-      }
-      const ind = cleaned.length - cleaned.trimStart().length;
-      if (ind === 0) break;
-
-      const trimmed = cleaned.trim();
-      const isDash = trimmed === "-" || trimmed.startsWith("- ");
-      if (isDash && (stepDashIndent === -1 || ind === stepDashIndent)) {
-        flushStep();
-        stepDashIndent = ind;
-        const rest = trimmed.slice(1).trim();
-        const unq = unquoteBk(rest).toLowerCase();
-        if (unq === "wait" || unq === "block" || unq === "input") {
-          i++;
-          continue;
-        }
-        current = { env: { ...topEnv }, commands: [], skippedKind: false };
-        if (rest) {
-          const kv = rest.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
-          if (kv) {
-            const [, key, val] = kv;
-            const keyCol = ind + 2;
-            if (key === "wait" || key === "block" || key === "input" || key === "trigger") {
-              current.skippedKind = true;
-            } else if (key === "key" || (key === "label" && !current.job)) {
-              current.job = unquoteBk(val);
-            } else if (key === "command") {
-              if (/^[|>][-+]?$/.test(val.trim())) {
-                let j = i + 1;
-                while (j < lines.length) {
-                  const bl = lines[j];
-                  if (bl.trim() && bl.length - bl.trimStart().length <= keyCol) break;
-                  const bt = stripBkComment(bl).trim();
-                  if (bt) current.commands.push({ line: j + 1, text: bt });
-                  j++;
-                }
-                i = j;
-                continue;
-              } else if (val.trim()) {
-                current.commands.push({ line: i + 1, text: unquoteBk(val) });
-              }
-            } else if (key === "commands") {
-              const inlineArr = parseBkInlineArray(val);
-              if (inlineArr) {
-                for (const item of inlineArr) current.commands.push({ line: i + 1, text: item });
-              } else if (!val.trim()) {
-                let j = i + 1;
-                while (j < lines.length) {
-                  const cl = stripBkComment(lines[j]);
-                  if (!cl.trim()) {
-                    j++;
-                    continue;
-                  }
-                  const cInd = cl.length - cl.trimStart().length;
-                  const ct = cl.trim();
-                  if (cInd < keyCol || (cInd === keyCol && !ct.startsWith("-"))) break;
-                  if (!ct.startsWith("-")) break;
-                  const item = unquoteBk(ct.slice(1).trim());
-                  if (item) current.commands.push({ line: j + 1, text: item });
-                  j++;
-                }
-                i = j;
-                continue;
-              } else {
-                current.commands.push({ line: i + 1, text: unquoteBk(val) });
-              }
-            }
-          }
-        }
-        i++;
-        continue;
-      }
-
-      if (!current) {
-        i++;
-        continue;
-      }
-
-      const kv = trimmed.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
-      if (!kv) {
-        i++;
-        continue;
-      }
-      const [, key, val] = kv;
-      if (ind === stepDashIndent + 2) {
-        if (key === "wait" || key === "block" || key === "input" || key === "trigger") {
-          current.skippedKind = true;
-        } else if (key === "key") {
-          current.job = unquoteBk(val);
-        } else if (key === "label" && !current.job) {
-          current.job = unquoteBk(val);
-        } else if (key === "env" && !val.trim()) {
-          const parsed = parseBkEnvBlock(lines, i + 1, ind);
-          Object.assign(current.env, parsed.env);
-          i = parsed.nextIdx;
-          continue;
-        } else if (key === "command") {
-          if (/^[|>][-+]?$/.test(val.trim())) {
-            let j = i + 1;
-            while (j < lines.length) {
-              const bl = lines[j];
-              if (bl.trim() && bl.length - bl.trimStart().length <= ind) break;
-              const bt = stripBkComment(bl).trim();
-              if (bt) current.commands.push({ line: j + 1, text: bt });
-              j++;
-            }
-            i = j;
-            continue;
-          } else if (val.trim()) {
-            current.commands.push({ line: i + 1, text: unquoteBk(val) });
-          }
-        } else if (key === "commands") {
-          const inlineArr = parseBkInlineArray(val);
-          if (inlineArr) {
-            for (const item of inlineArr) current.commands.push({ line: i + 1, text: item });
-          } else if (!val.trim()) {
-            let j = i + 1;
-            while (j < lines.length) {
-              const cl = stripBkComment(lines[j]);
-              if (!cl.trim()) {
-                j++;
-                continue;
-              }
-              const cInd = cl.length - cl.trimStart().length;
-              const ct = cl.trim();
-              if (cInd < ind || (cInd === ind && !ct.startsWith("-"))) break;
-              if (!ct.startsWith("-")) break;
-              const item = unquoteBk(ct.slice(1).trim());
-              if (item) current.commands.push({ line: j + 1, text: item });
-              j++;
-            }
-            i = j;
-            continue;
-          } else {
-            current.commands.push({ line: i + 1, text: unquoteBk(val) });
-          }
-        }
-      }
-      i++;
-    }
-    flushStep();
+    const { steps } = parseBuildkiteStepList(lines, stepsStart + 1, 0, topEnv);
 
     for (const step of steps) {
       let stepCwd = ".";
@@ -751,7 +781,7 @@ export function ciCommands(tree: string, ciFiles: string[]): CiCommand[] {
   const ghaFiles = [...ciFiles].filter((f) => f.startsWith(".github/workflows/")).sort();
   const originCiFiles = [...ciFiles].filter((f) => /(^|\/)origin\.ci\.ts$/.test(f)).sort();
   const buildkiteFiles = [...ciFiles]
-    .filter((f) => BUILDKITE_PIPELINE_YAML.test(f) && !BUILDKITE_EXCLUDED.test(f) && !BUILDKITE_NON_PIPELINE_YAML.test(f))
+    .filter((f) => BUILDKITE_PIPELINE_YAML.test(f) && !BUILDKITE_EXCLUDED.test(f))
     .sort();
   return [
     ...parseWorkflowCommands(tree, ghaFiles),

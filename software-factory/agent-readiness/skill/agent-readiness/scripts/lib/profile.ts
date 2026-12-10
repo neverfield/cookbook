@@ -1003,7 +1003,7 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
   supported.slice(0, rubric.components.maxAssessed).forEach((c) => (c.assessed = true));
   supported.slice(rubric.components.maxAssessed).forEach((c) => (c.notAssessedReason = `outside the ${rubric.components.maxAssessed} most active components`));
   if (rubric.attribution) {
-    const ci = files.filter(isCiFile);
+    const ci = files.filter((f) => isCiFile(f, tree));
     for (const c of components.filter((x) => x.assessed)) {
       c.testFiles = ownTestFiles(files, { components, satellites }, c);
       c.testSignals = testSignals(tree, c, ci);
@@ -1025,7 +1025,7 @@ export function buildProfile(repo: string, tree: string, rubric: Rubric, commit 
     packageManager: pm,
     manifests: files.filter((f) => /(^|\/)(package\.json|pyproject\.toml|setup\.py|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|Package\.swift|pubspec\.yaml|[^/]+\.(csproj|fsproj|vbproj|sln))$/.test(f) && !f.split("/").slice(0, -1).some((s) => SKIP_SEGMENT.test(s))),
     lockfiles: files.filter((f) => [...rubric.components.lockfiles, ...LATER_LOCKFILES].includes(basename(f)) && (dirname(f) === "." || components.some((c) => c.packageManager && c.path === dirname(f)))),
-    ciFiles: files.filter(isCiFile),
+    ciFiles: files.filter((f) => isCiFile(f, tree)),
     instructionFiles: instructionFiles(files),
     toolchain: toolchain(tree, files.filter((f) => !f.split("/").slice(0, -1).some((s) => OUTPUT_SEGMENT.test(s))), pm, components, environmentJson?.build?.dockerfile),
     environmentJson,

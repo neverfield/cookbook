@@ -57,7 +57,7 @@ Every sealed audit reports three tiers: one level for the repo, one standard lev
 - Otherwise, settle the **permission tier** (`--tier`) and optional **scenarios**:
   - `read-only`: scans and seals without running repo code (gives no level). Never run `replay` or `run`.
   - `local-exec` (default): runs repo code in a clean container (or host mode only after user approval under rule 2).
-  - `external-systems`: also reads GitHub PRs via `gh` for outcomes and can check upstream releases. Before settling on `local-exec`, check `git log --since=90.days --format=%s%n%b | grep -Eic 'cursor/|codex/|claude/|copilot/|co-authored-by: .*(cursor|claude|codex)'`; if agent PRs exist, offer `external-systems`.
+  - `external-systems`: also reads GitHub PRs via `gh` or Origin PRs/rulesets via `origin` for outcomes and can check upstream releases. Before settling on `local-exec`, check `git log --since=90.days --format=%s%n%b | grep -Eic 'cursor/|codex/|claude/|copilot/|co-authored-by: .*(cursor|claude|codex)'`; if agent PRs exist, offer `external-systems`.
   - **Scenarios** (optional, none by default): `first_pr`, `bug_fixes`, `features`, or `repo_wide` — add only when the user names that kind of work. A scenario is an extra breakdown in part 5 and never changes a component's standard level or the repo level:
     - **All components:** pass `--scenario <id>` on `init` (applies to every assessed component).
     - **Component-scoped scenarios** (for example `"we only want agents fixing bugs in payments and billing"` or `"can agents take bug fixes in billing?"`): run a **full-repo** audit (do **not** pass `--scope` or `--scenario` on `init`) so every component's standard level and the repo level stay intact, then after `readiness scan` attach the scenario with `readiness scenario add <id> --components <ids>` (comma-separated assessed component ids, e.g. `readiness scenario add bug_fixes --components payments,billing`).
@@ -89,7 +89,7 @@ Every sealed audit reports three tiers: one level for the repo, one standard lev
 
 ## 5. Outcomes (external-systems tier only)
 
-Run `readiness outcomes` (default filter: `cursor/` head branches; override with `--label`, `--author`, or `--co-author`). On `external-systems` under `2027-01`, this also verifies CI-at-`HEAD` parity, live default-branch protection for `safety.blast_radius`, Level 4 statistical parity with adaptive 90d/180d lookback, and `agent-readiness/history` ledger anchoring. Skip on lower tiers.
+Run `readiness outcomes` (default filter: `cursor/` head branches; override with `--label`, `--author`, or `--co-author`). It routes automatically between GitHub (`gh`) and Origin (`origin` first-class subcommands) based on repository source of truth. On `external-systems` under `2027-01`, this also verifies CI-at-`HEAD` parity, live default-branch protection / Origin rulesets and ownership (`CODEOWNERS`, `ORIGIN_CODEOWNERS`, `.agentic-owners/policy.yml`) plus static CI permissions (`GitHub Actions`, `origin.ci.ts`, and `.buildkite/` pipelines) for `safety.blast_radius`, Level 4 statistical parity with adaptive 90d/180d lookback, and `agent-readiness/history` ledger anchoring. Skip on lower tiers.
 
 ## 6. Narrate, then seal
 

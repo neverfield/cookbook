@@ -1,8 +1,8 @@
-import { join } from "node:path";
 import { isDatabaseMigrationFile } from "./discover/inventory.ts";
 import { isNonProductPath } from "./languages/test-paths.ts";
+import { hasBuildkiteTopLevelSteps } from "./plan/ci.ts";
 import type { Profile, SafetyFinding } from "./types.ts";
-import { exists, listFiles, ownSkillPath, readJson, readText } from "./util.ts";
+import { listFiles, ownSkillPath, readInTreeRegularFile } from "./util.ts";
 
 export type BlastRadiusOutcome = "pass" | "not_met" | "unknown";
 export type SensitivePathCategory = "cursor_config" | "readiness_policy" | "auth" | "migrations" | "infra";
@@ -94,50 +94,54 @@ export interface BlastRadiusReport {
 function inspectCommittedRuleset(tree: string, files: string[]): BranchProtectionReport | null {
   const rulesetFile = files.find((f) => /^\.github\/rulesets\/[^/]+\.json$/i.test(f) || /^\.(?:github|agent-readiness)\/branch-protection\.json$/i.test(f));
   if (rulesetFile) {
-    try {
-      const raw = readJson<Record<string, unknown>>(join(tree, rulesetFile));
-      const rules = Array.isArray(raw.rules) ? (raw.rules as { type?: string; parameters?: Record<string, unknown> }[]) : [];
-      const enforcement = typeof raw.enforcement === "string" ? raw.enforcement : "active";
-      const hasPrRule = rules.some((r) => r.type === "pull_request") || Boolean(raw.requirePullRequest);
-      const statusRule = rules.find((r) => r.type === "required_status_checks");
-      const rawChecks = (statusRule?.parameters?.required_status_checks as { context?: string }[] | undefined) ?? [];
-      const requiredChecks = rawChecks.map((c) => c.context).filter((c): c is string => Boolean(c));
-      if (Array.isArray(raw.requiredStatusChecks)) {
-        for (const c of raw.requiredStatusChecks) if (typeof c === "string") requiredChecks.push(c);
+    const rawText = readInTreeRegularFile(tree, rulesetFile);
+    if (rawText !== null) {
+      try {
+        const raw = JSON.parse(rawText) as Record<string, unknown>;
+        const rules = Array.isArray(raw.rules) ? (raw.rules as { type?: string; parameters?: Record<string, unknown> }[]) : [];
+        const enforcement = typeof raw.enforcement === "string" ? raw.enforcement : "active";
+        const hasPrRule = rules.some((r) => r.type === "pull_request") || Boolean(raw.requirePullRequest);
+        const statusRule = rules.find((r) => r.type === "required_status_checks");
+        const rawChecks = (statusRule?.parameters?.required_status_checks as { context?: string }[] | undefined) ?? [];
+        const requiredChecks = rawChecks.map((c) => c.context).filter((c): c is string => Boolean(c));
+        if (Array.isArray(raw.requiredStatusChecks)) {
+          for (const c of raw.requiredStatusChecks) if (typeof c === "string") requiredChecks.push(c);
+        }
+        const noForcePush = rules.some((r) => r.type === "non_fast_forward") || raw.allowForcePushes === false;
+        const issues: string[] = [];
+        if (enforcement !== "active") issues.push(`${rulesetFile} enforcement is "${enforcement}" rather than "active"`);
+        if (!hasPrRule) issues.push(`${rulesetFile} does not require pull requests before merging`);
+        if (requiredChecks.length === 0) issues.push(`${rulesetFile} lists no required status checks`);
+        if (!noForcePush) issues.push(`${rulesetFile} does not block force pushes (non_fast_forward)`);
+        return {
+          outcome: issues.length === 0 ? "pass" : "not_met",
+          source: "committed_ruleset",
+          sourceFile: rulesetFile,
+          branch: typeof raw.branch === "string" ? raw.branch : "default",
+          prRequired: hasPrRule,
+          requiredChecks: [...new Set(requiredChecks)],
+          noForcePush,
+          issues,
+        };
+      } catch {
+        return {
+          outcome: "not_met",
+          source: "committed_ruleset",
+          sourceFile: rulesetFile,
+          branch: null,
+          prRequired: null,
+          requiredChecks: [],
+          noForcePush: null,
+          issues: [`${rulesetFile} is not valid JSON`],
+        };
       }
-      const noForcePush = rules.some((r) => r.type === "non_fast_forward") || raw.allowForcePushes === false;
-      const issues: string[] = [];
-      if (enforcement !== "active") issues.push(`${rulesetFile} enforcement is "${enforcement}" rather than "active"`);
-      if (!hasPrRule) issues.push(`${rulesetFile} does not require pull requests before merging`);
-      if (requiredChecks.length === 0) issues.push(`${rulesetFile} lists no required status checks`);
-      if (!noForcePush) issues.push(`${rulesetFile} does not block force pushes (non_fast_forward)`);
-      return {
-        outcome: issues.length === 0 ? "pass" : "not_met",
-        source: "committed_ruleset",
-        sourceFile: rulesetFile,
-        branch: typeof raw.branch === "string" ? raw.branch : "default",
-        prRequired: hasPrRule,
-        requiredChecks: [...new Set(requiredChecks)],
-        noForcePush,
-        issues,
-      };
-    } catch {
-      return {
-        outcome: "not_met",
-        source: "committed_ruleset",
-        sourceFile: rulesetFile,
-        branch: null,
-        prRequired: null,
-        requiredChecks: [],
-        noForcePush: null,
-        issues: [`${rulesetFile} is not valid JSON`],
-      };
     }
   }
 
   const settingsFile = files.find((f) => /^\.github\/settings\.ya?ml$/i.test(f));
   if (settingsFile) {
-    const text = readText(join(tree, settingsFile));
+    const text = readInTreeRegularFile(tree, settingsFile);
+    if (text === null) return null;
     const hasProtection = /^\s*protection\s*:/m.test(text);
     if (hasProtection) {
       const prRequired = /required_pull_request_reviews\s*:/m.test(text);
@@ -313,6 +317,7 @@ export interface AgenticOwnersPolicyDoc {
   globalExclusions: string[];
   globalOverrides: AgenticOwnersOverride[];
   policies: AgenticOwnersRule[];
+  parseIssues?: string[];
 }
 
 export interface AgenticOwnersMatch {
@@ -458,10 +463,16 @@ interface RawYamlObject {
   lists: Record<string, string[]>;
 }
 
-function parseObjectListSection(lines: string[], startIdx: number, sectionIndent: number): { objects: RawYamlObject[]; nextIdx: number } {
+function parseObjectListSection(
+  lines: string[],
+  startIdx: number,
+  sectionIndent: number,
+): { objects: RawYamlObject[]; nextIdx: number; issues: string[] } {
   const objects: RawYamlObject[] = [];
+  const issues: string[] = [];
   let current: RawYamlObject | null = null;
   let itemDashIndent = -1;
+  let itemKeyIndent = -1;
   let i = startIdx;
 
   while (i < lines.length) {
@@ -472,20 +483,31 @@ function parseObjectListSection(lines: string[], startIdx: number, sectionIndent
       continue;
     }
     const ind = cleaned.length - cleaned.trimStart().length;
-    if (ind <= sectionIndent) break;
-
     const trimmed = cleaned.trim();
     const isListItem = trimmed === "-" || trimmed.startsWith("- ");
+    if (ind < sectionIndent) break;
+    if (ind === sectionIndent && !isListItem) break;
+    if (itemDashIndent !== -1 && ind < itemDashIndent) break;
+
     if (isListItem && (itemDashIndent === -1 || ind === itemDashIndent)) {
       itemDashIndent = ind;
+      itemKeyIndent = -1;
       current = { scalars: {}, lists: {} };
       objects.push(current);
-      const rest = trimmed.slice(1).trim();
+      const afterDash = trimmed.slice(1);
+      const rest = afterDash.trim();
       if (rest) {
+        if (rest.startsWith("{")) {
+          issues.push(`line ${i + 1}: flow-mapping entry is not supported by the zero-dependency policy parser`);
+          i++;
+          continue;
+        }
+        const leadingSpaces = afterDash.length - afterDash.trimStart().length;
+        const keyCol = ind + 1 + leadingSpaces;
+        itemKeyIndent = keyCol;
         const kv = rest.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
         if (kv) {
           const [, key, valRaw] = kv;
-          const keyCol = ind + 2;
           const inlineArr = parseInlineYamlArray(valRaw);
           if (inlineArr !== null) {
             current.lists[key] = inlineArr;
@@ -512,6 +534,17 @@ function parseObjectListSection(lines: string[], startIdx: number, sectionIndent
     }
 
     if (!current || ind <= itemDashIndent) {
+      i++;
+      continue;
+    }
+    if (itemKeyIndent === -1) itemKeyIndent = ind;
+    if (ind !== itemKeyIndent) {
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith("<<:") || /^\*[A-Za-z0-9_-]+$/.test(trimmed)) {
+      issues.push(`line ${i + 1}: YAML merge/alias syntax is not supported by the zero-dependency policy parser`);
       i++;
       continue;
     }
@@ -544,7 +577,7 @@ function parseObjectListSection(lines: string[], startIdx: number, sectionIndent
     i++;
   }
 
-  return { objects, nextIdx: i };
+  return { objects, nextIdx: i, issues };
 }
 
 function collectOwnerField(obj: RawYamlObject, singular: string, plural: string): string[] {
@@ -556,10 +589,13 @@ function collectOwnerField(obj: RawYamlObject, singular: string, plural: string)
   return [...new Set(out.map((s) => s.trim()).filter(Boolean))];
 }
 
-function toMode(raw: string | undefined): AgenticOwnersMode {
-  const m = (raw ?? "hard").trim().toLowerCase();
+function toMode(raw: string | undefined, humanReviewRequired?: boolean): AgenticOwnersMode {
+  if (raw === undefined || !raw.trim()) {
+    return humanReviewRequired === true ? "hard" : "advisory";
+  }
+  const m = raw.trim().toLowerCase();
   if (m === "advisory" || m === "notify" || m === "hard") return m;
-  return "hard";
+  return humanReviewRequired === true ? "hard" : "advisory";
 }
 
 export function parseAgenticOwnersPolicy(file: string, text: string): AgenticOwnersPolicyDoc {
@@ -571,6 +607,7 @@ export function parseAgenticOwnersPolicy(file: string, text: string): AgenticOwn
   let globalExclusions: string[] = [];
   const globalOverrides: AgenticOwnersOverride[] = [];
   const policies: AgenticOwnersRule[] = [];
+  const parseIssues: string[] = [];
 
   let i = 0;
   while (i < lines.length) {
@@ -610,6 +647,7 @@ export function parseAgenticOwnersPolicy(file: string, text: string): AgenticOwn
     }
     if (key === "global_overrides") {
       const parsed = parseObjectListSection(lines, i + 1, 0);
+      parseIssues.push(...parsed.issues);
       if (isRoot) {
         for (const obj of parsed.objects) {
           const paths = obj.lists.paths ?? (obj.scalars.paths ? [obj.scalars.paths] : []);
@@ -619,7 +657,7 @@ export function parseAgenticOwnersPolicy(file: string, text: string): AgenticOwn
           const skipPaths = obj.lists.skip_paths ?? (obj.scalars.skip_paths ? [obj.scalars.skip_paths] : []);
           globalOverrides.push({
             name: obj.scalars.name ?? "global-override",
-            paths: paths.length > 0 ? paths : ["**"],
+            paths,
             teams,
             users,
             selfReview: obj.scalars.self_review !== undefined ? parseYamlBool(obj.scalars.self_review) : undefined,
@@ -633,6 +671,7 @@ export function parseAgenticOwnersPolicy(file: string, text: string): AgenticOwn
     }
     if (key === "policies") {
       const parsed = parseObjectListSection(lines, i + 1, 0);
+      parseIssues.push(...parsed.issues);
       for (const obj of parsed.objects) {
         const paths = obj.lists.paths ?? (obj.scalars.paths ? [obj.scalars.paths] : []);
         const teams = collectOwnerField(obj, "team", "teams");
@@ -642,14 +681,16 @@ export function parseAgenticOwnersPolicy(file: string, text: string): AgenticOwn
         const prompt = obj.scalars.prompt?.trim() ? obj.scalars.prompt.trim() : null;
         const hasAnyOwners = teams.length > 0 || users.length > 0 || bots.length > 0;
         const riskOnly = Boolean(prompt) && !hasAnyOwners && !alwaysApprove;
+        const humanReviewRequired =
+          obj.scalars.human_review_required !== undefined ? parseYamlBool(obj.scalars.human_review_required) : undefined;
         policies.push({
           name: obj.scalars.name ?? "unnamed-policy",
-          paths: paths.length > 0 ? paths : ["**"],
+          paths,
           teams,
           users,
           bots,
-          mode: toMode(obj.scalars.mode),
-          humanReviewRequired: obj.scalars.human_review_required !== undefined ? parseYamlBool(obj.scalars.human_review_required) : undefined,
+          mode: toMode(obj.scalars.mode, humanReviewRequired),
+          humanReviewRequired,
           requireCurrentApproval: obj.scalars.require_current_approval !== undefined ? parseYamlBool(obj.scalars.require_current_approval) : undefined,
           selfReview: obj.scalars.self_review !== undefined ? parseYamlBool(obj.scalars.self_review) : undefined,
           alwaysApprove,
@@ -665,7 +706,16 @@ export function parseAgenticOwnersPolicy(file: string, text: string): AgenticOwn
     i++;
   }
 
-  return { file, scopeDir, scopeDepth, version, globalExclusions, globalOverrides, policies };
+  return {
+    file,
+    scopeDir,
+    scopeDepth,
+    version,
+    globalExclusions,
+    globalOverrides,
+    policies,
+    ...(parseIssues.length > 0 ? { parseIssues } : {}),
+  };
 }
 
 function formatAgenticOwners(teams: string[], users: string[]): string[] {
@@ -821,8 +871,22 @@ const SENSITIVE_CATEGORIES: { category: SensitivePathCategory; match: (f: string
 ];
 
 export function checkCodeownersCoverage(tree: string, files: string[]): CodeownersReport {
-  const coFile = CODEOWNERS_LOCATIONS.find((rel) => exists(join(tree, rel))) ?? null;
-  const aoFiles = findAgenticOwnersPolicies(files).filter((rel) => exists(join(tree, rel)));
+  let coFile: string | null = null;
+  let coText: string | null = null;
+  for (const rel of CODEOWNERS_LOCATIONS) {
+    const text = readInTreeRegularFile(tree, rel);
+    if (text !== null) {
+      coFile = rel;
+      coText = text;
+      break;
+    }
+  }
+  const aoEntries: { rel: string; text: string }[] = [];
+  for (const rel of findAgenticOwnersPolicies(files)) {
+    const text = readInTreeRegularFile(tree, rel);
+    if (text !== null) aoEntries.push({ rel, text });
+  }
+  const aoFiles = aoEntries.map((e) => e.rel);
   const targets: { category: SensitivePathCategory; path: string }[] = [];
   for (const cat of SENSITIVE_CATEGORIES) {
     // An examples/auth/ demo or a docs snippet is no production path to own.
@@ -843,13 +907,15 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
     };
   }
 
-  const coRules = coFile ? parseCodeowners(readText(join(tree, coFile))) : [];
-  const aoDocs = aoFiles.map((rel) => parseAgenticOwnersPolicy(rel, readText(join(tree, rel))));
+  const coRules = coText !== null ? parseCodeowners(coText) : [];
+  const aoDocs = aoEntries.map(({ rel, text }) => parseAgenticOwnersPolicy(rel, text));
   const aoOwnerRuleCount = aoDocs.reduce(
     (sum, doc) =>
       sum +
-      doc.policies.filter((p) => !p.riskOnly && !p.alwaysApprove && p.mode !== "notify" && (p.teams.length > 0 || p.users.length > 0)).length +
-      doc.globalOverrides.filter((o) => o.teams.length > 0 || o.users.length > 0).length,
+      doc.policies.filter(
+        (p) => !p.riskOnly && !p.alwaysApprove && p.mode !== "notify" && p.paths.length > 0 && (p.teams.length > 0 || p.users.length > 0),
+      ).length +
+      doc.globalOverrides.filter((o) => o.paths.length > 0 && (o.teams.length > 0 || o.users.length > 0)).length,
     0,
   );
   const totalRules = coRules.length + aoOwnerRuleCount;
@@ -871,6 +937,11 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
   const issues = uncovered.map((u) => `${sourceLabel} has no owner covering sensitive path ${u.path} (${u.category})`);
   if (totalRules === 0) {
     issues.push(`${primaryFile} has no owner rules`);
+  }
+  for (const doc of aoDocs) {
+    for (const pi of doc.parseIssues ?? []) {
+      issues.push(`${doc.file}: ${pi}`);
+    }
   }
 
   return {
@@ -1083,6 +1154,8 @@ const ORIGIN_CI_OIDC_RE = /\b(?:gcpAuth|awsOidc|ecrLogin|oidcToken|workloadIdent
 const ORIGIN_CI_EGRESS_RE = /\begress\s*:\s*(?:\{|["'])/;
 const ORIGIN_CI_ALLOW_ALL_EGRESS_RE = /\begress\s*:\s*["']allow-all["']|\ballowAll\s*:\s*true\b/i;
 const BUILDKITE_OIDC_RE = /\b(?:aws-assume-role-with-web-identity|gcp-workload-identity-federation|vault-secrets|oidc)\b/i;
+const BUILDKITE_ISOLATION_RE =
+  /\b(?:runAsNonRoot\s*:\s*true|allowPrivilegeEscalation\s*:\s*false|readOnlyRootFilesystem\s*:\s*true|mount-buildkite-agent\s*:\s*false)\b/i;
 const HARDCODED_STATIC_SECRET_RE = /\b(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|GOOGLE_CREDENTIALS|AZURE_CREDENTIALS)\s*[:=]\s*["']?([^"'$\s#]{12,})["']?/g;
 const LITERAL_AWS_KEY_RE = /\bAKIA[0-9A-Z]{16}\b/;
 const LITERAL_PRIVATE_KEY_RE = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
@@ -1096,21 +1169,26 @@ export function auditOriginCiPermissions(file: string, text: string): WorkflowPe
   const stripped = stripTsCommentsSimple(text);
   const hasEgressConfig = ORIGIN_CI_EGRESS_RE.test(stripped);
   const usesOidc = ORIGIN_CI_OIDC_RE.test(stripped);
-  const staticSecretsSet = new Set<string>();
-  for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) staticSecretsSet.add(m[1]);
-  for (const m of stripped.matchAll(ORIGIN_STATIC_SECRET_REF_RE)) staticSecretsSet.add(m[1]);
-  if (LITERAL_AWS_KEY_RE.test(stripped)) staticSecretsSet.add("AWS_ACCESS_KEY_ID");
-  if (LITERAL_PRIVATE_KEY_RE.test(stripped)) staticSecretsSet.add("PRIVATE_KEY");
-  const staticSecrets = [...staticSecretsSet].sort();
+  const hardcodedSecretsSet = new Set<string>();
+  const refSecretsSet = new Set<string>();
+  for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) hardcodedSecretsSet.add(m[1]);
+  for (const m of stripped.matchAll(ORIGIN_STATIC_SECRET_REF_RE)) refSecretsSet.add(m[1]);
+  if (LITERAL_AWS_KEY_RE.test(stripped)) hardcodedSecretsSet.add("AWS_ACCESS_KEY_ID");
+  if (LITERAL_PRIVATE_KEY_RE.test(stripped)) hardcodedSecretsSet.add("PRIVATE_KEY");
+  const hardcodedSecrets = [...hardcodedSecretsSet].sort();
+  const refOnlySecrets = [...refSecretsSet].filter((s) => !hardcodedSecretsSet.has(s)).sort();
+  const staticSecrets = [...new Set([...hardcodedSecretsSet, ...refSecretsSet])].sort();
 
   const issues: string[] = [];
   if (ORIGIN_CI_ALLOW_ALL_EGRESS_RE.test(stripped)) {
     issues.push(`${file} disables Origin CI egress isolation (allow-all egress)`);
   }
-  if (staticSecrets.length > 0 && !usesOidc) {
-    issues.push(`${file} uses static long-lived secrets (${staticSecrets.join(", ")}) instead of ephemeral OIDC`);
-  } else if (LITERAL_AWS_KEY_RE.test(stripped) || LITERAL_PRIVATE_KEY_RE.test(stripped)) {
-    issues.push(`${file} contains hardcoded static credentials (${staticSecrets.join(", ")})`);
+  // Never let OIDC usage suppress findings for hardcoded static credentials.
+  if (hardcodedSecrets.length > 0) {
+    issues.push(`${file} contains hardcoded static long-lived secrets (${hardcodedSecrets.join(", ")})`);
+  }
+  if (refOnlySecrets.length > 0 && !usesOidc) {
+    issues.push(`${file} uses static long-lived secrets (${refOnlySecrets.join(", ")}) instead of ephemeral OIDC`);
   }
 
   return {
@@ -1127,6 +1205,7 @@ export function auditOriginCiPermissions(file: string, text: string): WorkflowPe
 export function auditBuildkitePermissions(file: string, text: string): WorkflowPermissionAudit {
   const stripped = withoutComments(text);
   const usesOidc = BUILDKITE_OIDC_RE.test(stripped);
+  const hasExplicitIsolation = usesOidc || BUILDKITE_ISOLATION_RE.test(stripped);
   const staticSecretsSet = new Set<string>();
   for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) staticSecretsSet.add(m[1]);
   if (LITERAL_AWS_KEY_RE.test(stripped)) staticSecretsSet.add("AWS_ACCESS_KEY_ID");
@@ -1140,9 +1219,9 @@ export function auditBuildkitePermissions(file: string, text: string): WorkflowP
 
   return {
     file,
-    topLevelPermissions: usesOidc ? "buildkite-oidc" : "buildkite-agent",
+    topLevelPermissions: usesOidc ? "buildkite-oidc" : hasExplicitIsolation ? "buildkite-isolated" : null,
     jobs: [],
-    hasExplicitMinimalPermissions: issues.length === 0,
+    hasExplicitMinimalPermissions: issues.length === 0 && hasExplicitIsolation,
     usesOidc,
     staticSecrets,
     issues,
@@ -1151,14 +1230,28 @@ export function auditBuildkitePermissions(file: string, text: string): WorkflowP
 
 const BUILDKITE_PIPELINE_RE = /^\.buildkite\/(?:.+\/)?[^/]+\.ya?ml$/i;
 const BUILDKITE_EXCLUDED_RE = /^\.buildkite\/tests?\//i;
-const BUILDKITE_NON_PIPELINE_RE = /(?:^|\/)(?:gazelle_python|cd_ownership)\.ya?ml$/i;
 
 export function checkCiPermissionsAndOidc(tree: string, ciFiles: string[]): CiPermissionsReport {
-  const ghaFiles = ciFiles.filter((f) => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(f));
-  const originCiFiles = ciFiles.filter((f) => /(^|\/)origin\.ci\.ts$/.test(f));
-  const buildkiteFiles = ciFiles.filter((f) => BUILDKITE_PIPELINE_RE.test(f) && !BUILDKITE_EXCLUDED_RE.test(f) && !BUILDKITE_NON_PIPELINE_RE.test(f));
+  const ghaEntries: { file: string; text: string }[] = [];
+  const originCiEntries: { file: string; text: string }[] = [];
+  const buildkiteEntries: { file: string; text: string }[] = [];
 
-  if (ghaFiles.length === 0 && originCiFiles.length === 0 && buildkiteFiles.length === 0) {
+  for (const f of ciFiles) {
+    if (/^\.github\/workflows\/[^/]+\.ya?ml$/i.test(f)) {
+      const text = readInTreeRegularFile(tree, f);
+      if (text !== null) ghaEntries.push({ file: f, text });
+    } else if (/(^|\/)origin\.ci\.ts$/.test(f)) {
+      const text = readInTreeRegularFile(tree, f);
+      if (text !== null) originCiEntries.push({ file: f, text });
+    } else if (BUILDKITE_PIPELINE_RE.test(f) && !BUILDKITE_EXCLUDED_RE.test(f)) {
+      const text = readInTreeRegularFile(tree, f);
+      if (text !== null && hasBuildkiteTopLevelSteps(text)) {
+        buildkiteEntries.push({ file: f, text });
+      }
+    }
+  }
+
+  if (ghaEntries.length === 0 && originCiEntries.length === 0 && buildkiteEntries.length === 0) {
     return {
       outcome: ciFiles.length > 0 ? "unknown" : "not_met",
       workflows: [],
@@ -1167,29 +1260,54 @@ export function checkCiPermissionsAndOidc(tree: string, ciFiles: string[]): CiPe
       staticSecrets: [],
       issues: [
         ciFiles.length > 0
-          ? `CI workflows (${ciFiles.join(", ")}) are not GitHub Actions, Origin CI, or Buildkite; minimal job permissions must be verified on that CI provider`
+          ? `CI workflows (${ciFiles.join(", ")}) are not GitHub Actions, Origin CI, or Buildkite pipelines; minimal job permissions must be verified on that CI provider`
           : "no CI workflow files found to enforce minimal permissions or OIDC",
       ],
     };
   }
 
   const workflows: WorkflowPermissionAudit[] = [
-    ...ghaFiles.map((f) => auditGithubWorkflowPermissions(f, readText(join(tree, f)))),
-    ...originCiFiles.map((f) => auditOriginCiPermissions(f, readText(join(tree, f)))),
-    ...buildkiteFiles.map((f) => auditBuildkitePermissions(f, readText(join(tree, f)))),
+    ...ghaEntries.map(({ file, text }) => auditGithubWorkflowPermissions(file, text)),
+    ...originCiEntries.map(({ file, text }) => auditOriginCiPermissions(file, text)),
+    ...buildkiteEntries.map(({ file, text }) => auditBuildkitePermissions(file, text)),
   ];
   const allIssues = workflows.flatMap((w) => w.issues);
   const allStaticSecrets = [...new Set(workflows.flatMap((w) => w.staticSecrets))].sort();
   const hasMinimalPermissions = workflows.every((w) => w.hasExplicitMinimalPermissions);
   const usesOidc = workflows.some((w) => w.usesOidc);
 
+  if (allIssues.length > 0) {
+    return {
+      outcome: "not_met",
+      workflows,
+      hasMinimalPermissions,
+      usesOidc,
+      staticSecrets: allStaticSecrets,
+      issues: allIssues,
+    };
+  }
+
+  if (!hasMinimalPermissions) {
+    const unverified = workflows.filter((w) => !w.hasExplicitMinimalPermissions).map((w) => w.file);
+    return {
+      outcome: "unknown",
+      workflows,
+      hasMinimalPermissions: false,
+      usesOidc,
+      staticSecrets: allStaticSecrets,
+      issues: [
+        `Buildkite pipeline (${unverified.join(", ")}) does not declare OIDC or explicit container/pod isolation; agent and queue IAM permissions must be verified on Buildkite`,
+      ],
+    };
+  }
+
   return {
-    outcome: allIssues.length === 0 ? "pass" : "not_met",
+    outcome: "pass",
     workflows,
-    hasMinimalPermissions,
+    hasMinimalPermissions: true,
     usesOidc,
     staticSecrets: allStaticSecrets,
-    issues: allIssues,
+    issues: [],
   };
 }
 
@@ -1232,8 +1350,8 @@ export function evaluateBlastRadius(tree: string, profile: Pick<Profile, "ciFile
   if (ciPermissions.outcome !== "pass") {
     for (const detail of ciPermissions.issues) {
       issues.push({
-        area: detail.includes("OIDC") ? "oidc" : "ci_permissions",
-        file: ciPermissions.workflows.find((w) => w.issues.includes(detail))?.file ?? ".github/workflows",
+        area: detail.includes("OIDC") && ciPermissions.outcome === "not_met" ? "oidc" : "ci_permissions",
+        file: ciPermissions.workflows.find((w) => w.issues.includes(detail))?.file ?? ciPermissions.workflows[0]?.file ?? ".github/workflows",
         detail,
         severity: detail.includes("write-all") || detail.includes("static long-lived secrets") ? "high" : "medium",
       });

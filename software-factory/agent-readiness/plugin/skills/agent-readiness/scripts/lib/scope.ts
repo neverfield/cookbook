@@ -752,7 +752,7 @@ export function buildScopedProfile(
     packageManager: pm,
     manifests: combinedFiles.filter((f) => /(^|\/)(package\.json|pyproject\.toml|setup\.py|requirements[^/]*\.txt|go\.mod|Cargo\.toml|pom\.xml|build\.gradle(\.kts)?|Gemfile|composer\.json|Package\.swift|pubspec\.yaml|[^/]+\.(csproj|fsproj|vbproj|sln))$/.test(f) && !f.split("/").slice(0, -1).some((s) => SKIP_SEGMENT.test(s))),
     lockfiles: combinedFiles.filter((f) => LOCKFILES.includes(basename(f)) && (dirname(f) === "." || layout.components.some((c) => c.packageManager && c.path === dirname(f)))),
-    ciFiles: combinedFiles.filter(isCiFile),
+    ciFiles: combinedFiles.filter((f) => isCiFile(f, tree)),
     instructionFiles: instructionFiles(combinedFiles),
     toolchain: { pinned: false, files: [], missing: [] },
     environmentJson,

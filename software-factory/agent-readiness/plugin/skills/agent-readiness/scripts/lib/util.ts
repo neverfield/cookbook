@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -461,6 +461,20 @@ export function inTreePath(tree: string, file: string): string | null {
   try {
     const rel = relative(realpathSync(tree), realpathSync(join(tree, file)));
     return rel.startsWith("..") || isAbsolute(rel) ? null : rel.split(sep).join("/");
+  } catch {
+    return null;
+  }
+}
+
+// Reads a regular, non-symlink file strictly contained inside `tree`, returning null if missing,
+// a symlink, not a regular file, or resolving outside the repository root.
+export function readInTreeRegularFile(tree: string, rel: string): string | null {
+  try {
+    const full = containedPath(tree, [rel], rel);
+    if (!inTreePath(tree, rel)) return null;
+    const st = lstatSync(full);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    return readFileSync(full, "utf8");
   } catch {
     return null;
   }

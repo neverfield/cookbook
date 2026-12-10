@@ -19,10 +19,24 @@ export interface ExtendedPrRecord extends PrRecord {
   closedAt?: string | null;
 }
 
+function authorMatchesFilter(prAuthor: string, filterAuthor: string, caseInsensitive = false): boolean {
+  const rawPr = prAuthor.trim();
+  const rawFilter = filterAuthor.trim();
+  if (!rawPr || !rawFilter) return false;
+  const a = caseInsensitive ? rawPr.toLowerCase() : rawPr;
+  const f = caseInsensitive ? rawFilter.toLowerCase() : rawFilter;
+  if (a === f) return true;
+  // Service accounts may be formatted as `app/<name>`; allow matching by raw `<name>` or `app/<name>`.
+  const stripApp = (s: string) => (s.toLowerCase().startsWith("app/") ? s.slice(4) : s);
+  const aStripped = stripApp(a);
+  const fStripped = stripApp(f);
+  return aStripped === f || a === fStripped;
+}
+
 export function isAgentPr(pr: PrRecord, f: Filter): boolean {
   if (f.branchPrefixes.some((p) => pr.headRefName.startsWith(p))) return true;
   if (f.labels.some((l) => pr.labels.includes(l))) return true;
-  if (f.authors.some((a) => pr.author === a)) return true;
+  if (f.authors.some((a) => authorMatchesFilter(pr.author, a))) return true;
   if (f.coAuthorTrailers.some((t) => (pr.coAuthors ?? []).some((c) => coAuthorMatches(c, t)))) return true;
   return false;
 }
@@ -407,7 +421,7 @@ export function isBotPr(
   const lower = author.toLowerCase();
   if (lower && AUTOMATION_BOT_PATTERNS.some((p) => lower.includes(p))) return true;
   // If the team explicitly tracks an agent bot identity in filter.authors, keep it as an agent PR.
-  if (lower && filter.authors.some((a) => a.toLowerCase() === lower)) return false;
+  if (lower && filter.authors.some((a) => authorMatchesFilter(author, a, true))) return false;
   if (pr.authorKind === "service_account") return true;
   if (!author) return false;
   if (/\[bot\]$|^app\//i.test(author)) return true;

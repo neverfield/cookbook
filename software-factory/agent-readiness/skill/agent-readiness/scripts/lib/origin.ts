@@ -9,7 +9,7 @@ import { addDays, git, today } from "./util.ts";
 // Origin forge integration using ONLY first-class `origin` CLI subcommands
 // (`origin repo view`, `origin pr list`, `origin pr view`, `origin pr checks`,
 // `origin ruleset list`, `origin auth status`). Never invoke `origin api`, which
-// exits 2 on hosted agent VMs authenticated via ambient `CURSOR_AUTH_TOKEN`.
+// is unavailable in hosted environments using ambient token auth.
 
 export interface OriginCmdResult {
   ok: boolean;
@@ -297,6 +297,7 @@ export interface DetectForgeOptions {
   remoteUrl?: string | null;
   configuredEndpointHost?: string | null;
   repoView?: () => OriginRepoViewResult;
+  authStatus?: () => { authenticated: boolean; endpointHost: string | null; detail: string };
   ghAuth?: () => boolean;
 }
 
@@ -309,7 +310,22 @@ export function detectForge(repo: string, opts: DetectForgeOptions = {}): ForgeD
           return r.ok ? r.stdout.trim() : null;
         })();
   const parsedRemote = parseRemoteSlug(remoteUrl);
-  const originCandidate = parsedRemote ? isOriginRemoteHost(parsedRemote.host, opts.configuredEndpointHost) : false;
+  let configuredEndpointHost = opts.configuredEndpointHost ?? null;
+  let originCandidate = parsedRemote ? isOriginRemoteHost(parsedRemote.host, configuredEndpointHost) : false;
+  let authProbed = false;
+
+  const resolveOriginCandidate = (): boolean => {
+    if (originCandidate || !parsedRemote || authProbed || opts.configuredEndpointHost !== undefined) {
+      return originCandidate;
+    }
+    authProbed = true;
+    const status = opts.authStatus ? opts.authStatus() : originAuthStatus(repo);
+    if (status.endpointHost) {
+      configuredEndpointHost = status.endpointHost;
+      originCandidate = isOriginRemoteHost(parsedRemote.host, configuredEndpointHost);
+    }
+    return originCandidate;
+  };
 
   const view = opts.repoView ? opts.repoView() : originRepoView(repo);
   if (view.ok) {
@@ -333,19 +349,30 @@ export function detectForge(repo: string, opts: DetectForgeOptions = {}): ForgeD
         authenticated: hasGh,
       };
     }
+    // Unknown mirrorStatus: avoid blindly routing non-Origin remotes to Origin.
+    if (resolveOriginCandidate()) {
+      return {
+        forge: "origin",
+        slug,
+        defaultBranch: view.repo.defaultBranch,
+        mirrorStatus: view.repo.mirrorStatus,
+        authenticated: true,
+      };
+    }
+    const hasGh = opts.ghAuth ? opts.ghAuth() : ghAvailable();
     return {
-      forge: "origin",
+      forge: "github",
       slug,
       defaultBranch: view.repo.defaultBranch,
       mirrorStatus: view.repo.mirrorStatus,
-      authenticated: true,
+      authenticated: hasGh,
     };
   }
 
   const hasGh = opts.ghAuth ? opts.ghAuth() : ghAvailable();
   switch (view.reason) {
     case "not_authenticated":
-      if (originCandidate || !hasGh) {
+      if (resolveOriginCandidate()) {
         return {
           forge: "origin",
           slug: parsedRemote?.slug ?? null,
@@ -373,7 +400,7 @@ export function detectForge(repo: string, opts: DetectForgeOptions = {}): ForgeD
       };
     case "network":
     case "error":
-      if (originCandidate) {
+      if (resolveOriginCandidate()) {
         return {
           forge: "origin",
           slug: parsedRemote?.slug ?? null,
