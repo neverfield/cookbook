@@ -7,11 +7,11 @@
     "rubric": "2027-01"
   },
   "binding": {
-    "commit": "ec8df6cfd1eb82d54bd3e58cca3b1e37fbc24f08",
-    "scriptsDigest": "c30e8b8ebf3d3ea8d13965376165e2f58639df8e4e72f6f4988bec22346a3b7f",
+    "commit": "1896d3553827966a918437f908afdab191edec4c",
+    "scriptsDigest": "262b1913622a7dacd739ee6e1a5daded73e632afc8343ba6ccb75869f2c7e3fa",
     "scoringDigest": "daffbf1c8b552d20c1b14f735def1523eb5dfe845eb0a326885c325512284427",
     "rubricDigest": "13f2fa84fa4b394e9deb50e76bba07b3c80f6bd016a6924f6c31fb5a226c1b6c",
-    "scripts": "cab235e526fa7004",
+    "scripts": "b535aac3f96965bb",
     "rubric": "476fa624e4b8236f",
     "evals": "aa90d58ee4e16a66",
     "dirty": false
@@ -27,13 +27,13 @@
     "releaseManifestAndParity": {
       "status": "pass",
       "command": "npm run release-manifest -- --check && diff -qr skill/agent-readiness plugin/skills/agent-readiness",
-      "summary": "RELEASE.json version (0.3.1), tag (agent-readiness-v0.3.1), candidate (true), scriptsDigest (c30e8b8ebf3d3ea8d13965376165e2f58639df8e4e72f6f4988bec22346a3b7f), plugin manifests, and byte-for-byte skill/plugin mirror parity all verified clean."
+      "summary": "RELEASE.json version (0.3.1), tag (agent-readiness-v0.3.1), candidate (true), scriptsDigest (262b1913622a7dacd739ee6e1a5daded73e632afc8343ba6ccb75869f2c7e3fa), plugin manifests, and byte-for-byte skill/plugin mirror parity all verified clean."
     },
     "examples": {
       "status": "pass",
       "command": "npm run sample && SA_READINESS_VM_DETECT=off node --test tests/citations.test.ts",
       "files": 16,
-      "summary": "All 16 examples/sample-report* files regenerated against 0.3.1 candidate (scriptsDigest c30e8b8e...); tests/citations.test.ts 4/4 PASS."
+      "summary": "All 16 examples/sample-report* files regenerated against 0.3.1 candidate (scriptsDigest 262b1913...); tests/citations.test.ts 4/4 PASS."
     },
     "goldens": {
       "status": "pass",
@@ -45,12 +45,12 @@
     "unitTests": {
       "status": "pass",
       "command": "SA_READINESS_VM_DETECT=off SA_TEST_SHARD=k/5 npm test",
-      "dockerCommit": "ec8df6cfd1eb82d54bd3e58cca3b1e37fbc24f08",
+      "dockerCommit": "1896d3553827966a918437f908afdab191edec4c",
       "dockerPassed": 2243,
       "dockerTotal": 2243,
       "files": 127,
       "suites": 515,
-      "summary": "Full 5-shard offline Docker unit test suite at ec8df6cf: 2,243/2,243 passed (127 test files, 515 suites, 0 fail, 0 skipped, 0 todo; no-skips.sh 5/5 PASS; test-shards.ts --expect-shards 5 PASS)."
+      "summary": "Full 5-shard offline Docker unit test suite at 1896d355: 2,243/2,243 passed (127 test files, 515 suites, 0 fail, 0 skipped, 0 todo; no-skips.sh 5/5 PASS; test-shards.ts --expect-shards 5 PASS)."
     },
     "instrumentFreeze": {
       "status": "pass",
@@ -62,15 +62,15 @@
       "status": "pass",
       "command": "npm run evals -- --arm scripted --tag smoke --repeats 1 --concurrency 4",
       "cases": 4,
-      "attestedCommit": "ec8df6cfd1eb82d54bd3e58cca3b1e37fbc24f08",
-      "summary": "4/4 Docker scripted smoke cases passed at ec8df6cf (fixtures/agents-md-drift, fixtures/healthy-node, fixtures/hidden-service, fixtures/tautological-tests; 95% CI 0.51 to 1, exit 0)."
+      "attestedCommit": "1896d3553827966a918437f908afdab191edec4c",
+      "summary": "4/4 Docker scripted smoke cases passed at 1896d355 (fixtures/agents-md-drift, fixtures/healthy-node, fixtures/hidden-service, fixtures/tautological-tests; 95% CI 0.51 to 1, exit 0)."
     },
     "scriptedNegativeEvals": {
       "status": "pass",
       "command": "npm run evals -- --arm scripted --tag negative --repeats 1 --concurrency 4",
       "cases": 43,
-      "attestedCommit": "ec8df6cfd1eb82d54bd3e58cca3b1e37fbc24f08",
-      "summary": "43/43 Docker scripted negative and honest-path eval cases passed at ec8df6cf (keyless, 95% CI 0.918 to 1, exit 0)."
+      "attestedCommit": "1896d3553827966a918437f908afdab191edec4c",
+      "summary": "43/43 Docker scripted negative and honest-path eval cases passed at 1896d355 (keyless, 95% CI 0.918 to 1, exit 0)."
     },
     "keyedSmokeEvals": {
       "status": "pending_allowlisted_host",
