@@ -17,7 +17,7 @@ import { materialize, readiness } from "../support/tools/fixture.ts";
 import { makeAudit } from "./helpers.ts";
 
 const rubric = loadRubric();
-const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup", "CURSOR_AGENT with a minimal container init (tini) as process 1"] };
+const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] };
 
 const one = (ex: Executor): Executors => ({ groups: [{ ex, components: ["app"], repoWide: true }], forComponent: () => ex, repo: ex, close: () => ex.close() });
 
@@ -66,7 +66,6 @@ describe("proof environments", () => {
   test("detected: any one clear sign of a Cursor VM, a container or an ephemeral CI runner, and the detection names it", () => {
     const one: [string, VmDetection["kind"], MachineProbe][] = [
       ["a cloud agent pod cgroup", "cursor_cloud_agent", machine({ env: { CURSOR_AGENT: "1" }, texts: { "/proc/1/cgroup": "0::/pod-abc123\n" } })],
-      ["CURSOR_AGENT with a minimal container init (tini) as process 1", "cursor_cloud_agent", machine({ env: { CURSOR_AGENT: "1" }, texts: { "/proc/1/cmdline": "/usr/bin/tini\0--\0/bin/sh\0" } })],
       ["CURSOR_CLOUD_AGENT environment variable", "cursor_cloud_agent", machine({ env: { CURSOR_CLOUD_AGENT: "1" } })],
       ["/.dockerenv", "container", machine({ files: ["/.dockerenv"] })],
       ["/run/.containerenv", "container", machine({ files: ["/run/.containerenv"] })],
@@ -78,8 +77,16 @@ describe("proof environments", () => {
       assert.equal(unclearMachineNote(m), null, sign);
     }
     assert.equal(detectDisposableVm(machine({ env: { CURSOR_AGENT: "1" } })), null, "CURSOR_AGENT alone on plain Linux isn't enough");
-    assert.equal(detectDisposableVm(machine({ env: { CURSOR_AGENT: "1" }, texts: { "/proc/1/cmdline": "/bin/sh\0-c\0echo /tini\0" } })), null, "process 1 must be tini itself, not mention it");
     assert.equal(detectDisposableVm(machine({ env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" } })), null, "a self-hosted runner isn't known to be ephemeral");
+
+    // Docker devcontainer with tini PID 1 + CURSOR_AGENT=1 must stay `container` (never `cursor_cloud_agent` with allowSudo).
+    const devcontainer = machine({ env: { CURSOR_AGENT: "1" }, files: ["/.dockerenv"], texts: { "/proc/1/cmdline": "/usr/bin/tini\0--\0/bin/sh\0", "/proc/1/cgroup": "0::/\n" } });
+    assert.deepEqual(classifyMachine(devcontainer), { outcome: "detected", vm: { kind: "container", label: "a container", signals: ["/.dockerenv"] } }, "Docker devcontainer with tini stays container");
+
+    // Kubernetes/containerd dev workspace with private cgroup namespace, tini PID 1, no /.dockerenv, and CURSOR_AGENT=1 must stay `unclear` (never auto-trusted `cursor_cloud_agent`).
+    const k8sWorkspace = machine({ env: { CURSOR_AGENT: "1" }, texts: { "/proc/1/cmdline": "/usr/bin/tini\0--\0/bin/sh\0", "/proc/1/cgroup": "0::/\n", "/proc/self/cgroup": "0::/\n" } });
+    assert.deepEqual(classifyMachine(k8sWorkspace), { outcome: "unclear", hints: [] }, "Kubernetes dev workspace with tini and private cgroup stays unclear");
+    assert.equal(detectDisposableVm(k8sWorkspace), null, "Kubernetes dev workspace with tini is not auto-trusted as disposable");
   });
 
   test("unclear: a hypervisor flag, WSL or a plain Linux box asks the user once, and a yes is declared by the user", () => {

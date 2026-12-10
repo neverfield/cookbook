@@ -79,11 +79,17 @@ describe("compare() matches the instrument and misses nothing", () => {
     assert.deepEqual(compare(base, base).regressions, []);
   });
 
-  test("an old-schema baseline must be re-recorded", () => {
+  test("an old-schema baseline must be re-recorded, and redacted historical baseline trips instrument-mismatch guard against public defaults", () => {
     const old = { schema: "agent-readiness/eval-baseline@1", model: "claude-opus-4-6", driver: "sdk", repeats: 3, cases: {}, totals: {} } as unknown as Baseline;
     assert.match(compare(base, old).regressions.join(), /re-record it with --write-baseline/);
     const committed = JSON.parse(readFileSync(join(LABELS_DIR, "..", "baseline.json"), "utf8")) as Baseline;
     assert.equal(committed.schema, "agent-readiness/eval-baseline@2", "the committed baseline is recorded at the current schema");
+    assert.equal(committed.instrument.driverModel, "redacted-driver", "historical baseline uses redacted driver placeholder");
+    assert.equal(committed.instrument.judgeModel, "redacted-judge-a,redacted-judge-b", "historical baseline uses redacted judge placeholders");
+    const publicRun = summarize(healthyBaseline().map((r) => ({ ...r, model: "claude-opus-4-6", judgeModel: "gemini-2.5-pro,gpt-5", rubric: committed.instrument.rubric })), { model: "claude-opus-4-6", driver: "sdk", repeats: 3, judgePrompt: committed.instrument.judgePrompt, judgeSamples: committed.instrument.judgeSamples });
+    const diff = compare(publicRun, committed);
+    assert.ok(diff.regressions.some((x) => /driver model differs.*redacted-driver.*claude-opus-4-6/.test(x)), `expected driver mismatch: ${diff.regressions.join("; ")}`);
+    assert.ok(diff.regressions.some((x) => /judge model differs.*redacted-judge-a,redacted-judge-b.*gemini-2\.5-pro,gpt-5/.test(x)), `expected judge mismatch: ${diff.regressions.join("; ")}`);
   });
 
   test("missing cases and renamed gates are regressions; new ones, and one judge short, are flags", () => {

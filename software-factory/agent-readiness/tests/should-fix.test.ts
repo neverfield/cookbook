@@ -321,7 +321,7 @@ describe("S9: a maintainer corrects a wrong discovered command in a committed co
 });
 
 describe("S10: proof on a cloud VM says what it proves, and a missing signal shows", () => {
-  const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup", "CURSOR_AGENT with a minimal container init (tini) as process 1"] };
+  const CLOUD_VM: VmDetection = { kind: "cursor_cloud_agent", label: "a Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] };
   const DECLARED_VM: VmDetection = { kind: "declared", label: "a machine the user declared disposable", signals: ['declared by the user ("throwaway VM")'] };
 
   test("auto-detected cloud VM runs cleanly without host_mode finding, while a user-declared VM keeps host_mode", { timeout: 5 * 60 * 1000 }, async () => {
