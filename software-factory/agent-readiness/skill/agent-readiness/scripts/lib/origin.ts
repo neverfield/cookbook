@@ -236,7 +236,7 @@ export function originCmdAsync(args: string[], cwd?: string, timeoutMs = 15000):
         const codeStr = typeof e.code === "string" ? e.code : undefined;
         const notInstalled = codeStr === "ENOENT";
         const timedOut = codeStr === "ETIMEDOUT" || Boolean(e.killed);
-        const overflowed = codeStr === "ENOBUFS";
+        const overflowed = codeStr === "ENOBUFS" || codeStr === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
         const exitCode = typeof e.code === "number" ? e.code : null;
         const errText =
           stderr ||
@@ -616,7 +616,10 @@ export function mapOriginPr(pr: OriginPrJson): ExtendedPrRecord {
   const reviews = [...(pr.reviews ?? []), ...(pr.latestReviews ?? [])];
   const changesRequested =
     (pr.reviewDecision ?? "").toUpperCase() === "CHANGES_REQUESTED" ||
-    reviews.some((r) => (r.verdict ?? "").toLowerCase() === "request_changes");
+    reviews.some((r) => {
+      const verdict = (r.verdict ?? "").toLowerCase();
+      return verdict === "request_changes" || verdict === "changes_requested";
+    });
 
   const checkRuns = flattenOriginCheckRuns(pr.ciState);
   const firstCheck =
@@ -633,7 +636,9 @@ export function mapOriginPr(pr: OriginPrJson): ExtendedPrRecord {
     [...(c.message ?? "").matchAll(/Co-authored-by:\s*([^\n<]+)/gi)].map((m) => m[1].trim()),
   );
 
-  const rawState = (pr.status ?? pr.state ?? "open").toUpperCase();
+  const rawStatus = (pr.status ?? pr.state ?? "open").toUpperCase();
+  const isDraft = pr.isDraft === true || rawStatus === "DRAFT";
+  const rawState = rawStatus === "DRAFT" ? "OPEN" : rawStatus;
 
   return {
     number: pr.number,
@@ -645,7 +650,7 @@ export function mapOriginPr(pr: OriginPrJson): ExtendedPrRecord {
     createdAt: pr.createdAt,
     mergedAt: pr.mergedAt ?? null,
     ...(pr.closedAt !== undefined ? { closedAt: pr.closedAt } : {}),
-    ...(typeof pr.isDraft === "boolean" ? { isDraft: pr.isDraft } : {}),
+    ...(isDraft ? { isDraft: true } : typeof pr.isDraft === "boolean" ? { isDraft: pr.isDraft } : {}),
     ...(typeof pr.additions === "number" ? { additions: pr.additions } : {}),
     ...(typeof pr.deletions === "number" ? { deletions: pr.deletions } : {}),
     ...(typeof pr.changedFiles === "number" ? { changedFiles: pr.changedFiles } : {}),
@@ -672,8 +677,9 @@ function localFirstParentCommits(cwd: string, sinceDate: string, maxCommits = 10
 }
 
 // Non-search `origin pr list` field set: omits `files` (inline unified patch bloat), `labels`
-// (rejected by non-search `origin pr list`), and heavy per-PR N+1 fields (`reviews`,
-// `latestReviews`, `commits`) while keeping `reviewDecision`, `mergeCommitSha`, and `ciState`.
+// (rejected by non-search `origin pr list`), and heavy per-PR N+1 fields (`latestReviews`,
+// `commits` unless `--co-author` opts in) while keeping `reviews` (historical changes-requested),
+// `reviewDecision`, `mergeCommitSha`, and `ciState`.
 export const ORIGIN_PR_LIST_FIELDS = [
   "number",
   "title",
@@ -695,6 +701,7 @@ export const ORIGIN_PR_LIST_FIELDS = [
   "headSha",
   "baseSha",
   "url",
+  "reviews",
   "reviewDecision",
   "ciState",
 ].join(",");
@@ -784,46 +791,50 @@ export async function hydrateOriginAgentPrFiles(
         skippedByBudget++;
         continue;
       }
-      const remainingMs = Math.max(2000, Math.min(15_000, budgetMs - elapsed));
-      const diffRes = await run(
-        ["pr", "diff", String(pr.number), "--name-only", "--color", "never"],
-        cwd,
-        remainingMs,
-      );
-      if (diffRes.ok) {
-        const paths = parseOriginNameOnlyFiles(diffRes.stdout);
-        if (paths.length > 0 || (pr.changedFiles ?? 0) === 0) {
-          pr.files = paths;
-          pr.filesIncomplete = false;
-          hydrated++;
-          continue;
-        }
-      }
-      const elapsedAfterDiff = Date.now() - started;
-      if (elapsedAfterDiff >= budgetMs) {
-        skippedByBudget++;
-        continue;
-      }
-      const viewRemainingMs = Math.max(2000, Math.min(15_000, budgetMs - elapsedAfterDiff));
-      const viewRes = await run(
-        ["pr", "view", String(pr.number), "--json", "files"],
-        cwd,
-        viewRemainingMs,
-      );
-      if (viewRes.ok && viewRes.stdout.trim()) {
-        try {
-          const parsed = JSON.parse(viewRes.stdout) as { files?: OriginPrFile[] };
-          if (Array.isArray(parsed?.files)) {
-            pr.files = parsed.files.map((f) => f?.path ?? "").filter(Boolean);
+      try {
+        const remainingMs = Math.max(2000, Math.min(15_000, budgetMs - elapsed));
+        const diffRes = await run(
+          ["pr", "diff", String(pr.number), "--name-only", "--color", "never"],
+          cwd,
+          remainingMs,
+        );
+        if (diffRes.ok) {
+          const paths = parseOriginNameOnlyFiles(diffRes.stdout);
+          if (paths.length > 0 || (pr.changedFiles ?? 0) === 0) {
+            pr.files = paths;
             pr.filesIncomplete = false;
             hydrated++;
             continue;
           }
-        } catch {
-          // Leave filesIncomplete set when view payload cannot be parsed.
         }
+        const elapsedAfterDiff = Date.now() - started;
+        if (elapsedAfterDiff >= budgetMs) {
+          skippedByBudget++;
+          continue;
+        }
+        const viewRemainingMs = Math.max(2000, Math.min(15_000, budgetMs - elapsedAfterDiff));
+        const viewRes = await run(
+          ["pr", "view", String(pr.number), "--json", "files"],
+          cwd,
+          viewRemainingMs,
+        );
+        if (viewRes.ok && viewRes.stdout.trim()) {
+          try {
+            const parsed = JSON.parse(viewRes.stdout) as { files?: OriginPrFile[] };
+            if (Array.isArray(parsed?.files)) {
+              pr.files = parsed.files.map((f) => f?.path ?? "").filter(Boolean);
+              pr.filesIncomplete = false;
+              hydrated++;
+              continue;
+            }
+          } catch {
+            // Leave filesIncomplete set when view payload cannot be parsed.
+          }
+        }
+        failed++;
+      } catch {
+        failed++;
       }
-      failed++;
     }
   };
 
@@ -831,13 +842,43 @@ export async function hydrateOriginAgentPrFiles(
   return { hydrated, skipped: skippedByBudget + failed, skippedByBudget, failed };
 }
 
+export function originSearchWarnings(opts: {
+  usedSearch?: boolean;
+  usedSearchFallback?: boolean;
+  hasLabelFilter?: boolean;
+  hasCoAuthorFilter?: boolean;
+}): string[] {
+  const usedSearch = Boolean(opts.usedSearch || opts.usedSearchFallback);
+  if (!usedSearch) return [];
+  const reason = opts.usedSearchFallback
+    ? "Origin `pr list` timed out and fell back to `--search`"
+    : opts.hasLabelFilter
+      ? "Origin `--label` filtering used `--search`"
+      : "Origin PR lookup used `--search`";
+  const warnings = [
+    `Warning: ${reason}, which omits ciState, mergeCommitSha, and reviews history; first-time CI, SHA-based revert matching, and historical changes-requested metrics are unavailable from search.`,
+  ];
+  if (opts.hasCoAuthorFilter) {
+    warnings.push(
+      "Warning: Origin `--search` also omits commits, so `--co-author` trailer matching is unavailable on the search path.",
+    );
+  }
+  return warnings;
+}
+
 export function fetchOriginPrs(
   cwd: string,
   repoSlug: string,
   windowDays: number,
   maxPrs = 500,
-  opts: { reverts?: boolean; useSearch?: boolean; runCmd?: OriginCmdRunner } = {},
-): { prs: ExtendedPrRecord[]; truncated: boolean; usedSearchFallback?: boolean; reverts?: { unavailable?: string; limited?: string } } {
+  opts: { reverts?: boolean; useSearch?: boolean; includeCommits?: boolean; runCmd?: OriginCmdRunner } = {},
+): {
+  prs: ExtendedPrRecord[];
+  truncated: boolean;
+  usedSearch?: boolean;
+  usedSearchFallback?: boolean;
+  reverts?: { unavailable?: string; limited?: string };
+} {
   const run = opts.runCmd ?? originCmd;
   const since = addDays(today(), -windowDays);
   const runSearch = () =>
@@ -847,13 +888,16 @@ export function fetchOriginPrs(
       60000,
     );
 
+  let usedSearch = false;
   let usedSearchFallback = false;
   let res: OriginCmdResult;
   if (opts.useSearch) {
+    usedSearch = true;
     res = runSearch();
   } else {
+    const listFields = opts.includeCommits ? `${ORIGIN_PR_LIST_FIELDS},commits` : ORIGIN_PR_LIST_FIELDS;
     res = run(
-      ["pr", "list", "--state", "all", "--limit", String(maxPrs + 1), "--json", ORIGIN_PR_LIST_FIELDS],
+      ["pr", "list", "--state", "all", "--limit", String(maxPrs + 1), "--json", listFields],
       cwd,
       90000,
     );
@@ -863,6 +907,7 @@ export function fetchOriginPrs(
         const fallbackRes = runSearch();
         if (fallbackRes.ok) {
           res = fallbackRes;
+          usedSearch = true;
           usedSearchFallback = true;
         }
       }
@@ -881,8 +926,12 @@ export function fetchOriginPrs(
   const truncated = inWindow.length > maxPrs || (list.length > maxPrs && lastCreated >= since);
   const bounded = inWindow.slice(0, maxPrs);
   const prs = bounded.map(mapOriginPr);
+  const searchFlags = {
+    ...(usedSearch ? { usedSearch: true } : {}),
+    ...(usedSearchFallback ? { usedSearchFallback: true } : {}),
+  };
 
-  if (!opts.reverts) return { prs, truncated, ...(usedSearchFallback ? { usedSearchFallback: true } : {}) };
+  if (!opts.reverts) return { prs, truncated, ...searchFlags };
   try {
     const revRes = run(
       ["pr", "list", "--state", "merged", "--limit", "200", "--search", `created:>=${since} Revert`, "--json", "number,title,description,mergedAt"],
@@ -916,14 +965,14 @@ export function fetchOriginPrs(
     return {
       prs,
       truncated,
-      ...(usedSearchFallback ? { usedSearchFallback: true } : {}),
+      ...searchFlags,
       reverts: limited ? { limited } : {},
     };
   } catch (e) {
     return {
       prs,
       truncated,
-      ...(usedSearchFallback ? { usedSearchFallback: true } : {}),
+      ...searchFlags,
       reverts: { unavailable: `the revert search failed (${(e as Error).message.split("\n")[0].slice(0, 160)})` },
     };
   }
@@ -1058,7 +1107,14 @@ export function fetchOriginCiAtHead(
 
 export interface OriginCollectionResult {
   prs:
-    | { ok: true; prs: ExtendedPrRecord[]; truncated: boolean; usedSearchFallback?: boolean; reverts?: { unavailable?: string; limited?: string } }
+    | {
+        ok: true;
+        prs: ExtendedPrRecord[];
+        truncated: boolean;
+        usedSearch?: boolean;
+        usedSearchFallback?: boolean;
+        reverts?: { unavailable?: string; limited?: string };
+      }
     | { ok: false; error: string };
   ciAtHead: CiAtHeadSnapshot | null;
   branchProtection: BranchProtectionSnapshot | null;
@@ -1075,6 +1131,7 @@ export function collectOriginOutcomesData(
     maxPrs: number;
     reverts: boolean;
     useSearch?: boolean;
+    includeCommits?: boolean;
     commit: string;
     defaultBranch: string;
     includeCiAndBp: boolean;
@@ -1095,6 +1152,7 @@ export function collectOriginOutcomesData(
     const res = runPrs(cwd, opts.repoSlug, opts.windowDays, opts.maxPrs, {
       reverts: opts.reverts,
       ...(opts.useSearch ? { useSearch: true } : {}),
+      ...(opts.includeCommits ? { includeCommits: true } : {}),
     });
     prs = { ok: true, ...res };
   } catch (e) {

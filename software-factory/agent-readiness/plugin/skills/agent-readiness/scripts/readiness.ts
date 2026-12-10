@@ -11,7 +11,7 @@ import { addEvidence, recordObservation } from "./lib/evidence.ts";
 import { levelResult, truncateSummary } from "./lib/format.ts";
 import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
 import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
-import { ORIGIN_AUTH_HINT, collectOriginOutcomesData, detectForge, hydrateOriginAgentPrFiles } from "./lib/origin.ts";
+import { ORIGIN_AUTH_HINT, collectOriginOutcomesData, detectForge, hydrateOriginAgentPrFiles, originSearchWarnings } from "./lib/origin.ts";
 import type { OriginCollectionResult } from "./lib/origin.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
 import { loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
@@ -800,6 +800,7 @@ async function cmdOutcomes(a: Args): Promise<void> {
         maxPrs: MAX_PRS,
         reverts: rubric.outcomes.revertDays !== undefined,
         useSearch: filter.labels.length > 0,
+        includeCommits: filter.coAuthorTrailers.length > 0,
         commit: audit.repo.commit,
         defaultBranch: defaultBranch ?? "main",
         includeCiAndBp: rubric.level3.rule === "scored-0.3",
@@ -955,6 +956,16 @@ async function cmdOutcomes(a: Args): Promise<void> {
   const defaulted = ["branch-prefix", "co-author", "label", "author"].every((k) => opt(a, k) === undefined);
   const otherAgents = defaulted && o.agent.opened < rubric.outcomes.minRateN ? agentHistory(repo) : null;
   if (otherAgents) log(`The default filter (${filter.branchPrefixes.join(", ") || "no branch prefixes"}) found ${o.agent.opened} agent PRs, while the history shows ${otherAgents}. To count every agent's PRs, rerun with --branch-prefix cursor/,claude/,codex/,copilot/,devin/ --co-author cursor,claude,codex,copilot,devin.`);
+  if (source === "origin" && originData?.prs.ok) {
+    for (const warning of originSearchWarnings({
+      usedSearch: originData.prs.usedSearch,
+      usedSearchFallback: originData.prs.usedSearchFallback,
+      hasLabelFilter: filter.labels.length > 0,
+      hasCoAuthorFilter: filter.coAuthorTrailers.length > 0,
+    })) {
+      log(warning);
+    }
+  }
   if (windowTruncated) log(`${forgeName} returned at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
   if (o.filesIncomplete) {
     if (source === "origin" && hydrationStats && hydrationStats.skipped > 0) {
