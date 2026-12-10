@@ -18,8 +18,9 @@ import type { OriginCmdResult, OriginCmdRunner, OriginMaybeAsyncCmdRunner } from
 import { computeOutcomes } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
 import type { Filter } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { addDays, today } from "../skill/agent-readiness/scripts/lib/util.ts";
-import { makeAudit } from "./helpers.ts";
+import { makeAudit, reportFor } from "./helpers.ts";
 
 const rubric = loadRubric("2027-01");
 
@@ -405,5 +406,28 @@ describe("Wave 7f: bounded concurrency in hydrateOriginAgentPrFiles and Origin r
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("report.json preserves result: not_run for exempt service/API evidence rows so audit.json and report.json agree", () => {
+    const audit = makeAudit({ components: [{ id: "svc", share: 1 }] });
+    audit.evidence.push({
+      id: "ev-901",
+      checkId: "api.external_fidelity",
+      condition: "api.external_fidelity",
+      component: "svc",
+      strength: "static",
+      where: "static",
+      result: "not_run",
+      exempt: "no_external_apis",
+      summary: "svc calls no external vendor APIs",
+      at: "2026-12-10T00:00:00Z",
+    });
+    const states = componentStates(audit, rubric, "svc");
+    assert.equal(states["api.external_fidelity"].state, "met", "scoring still marks exempt check met");
+    const report = reportFor(audit);
+    const row = report.details.evidence.find((e) => e.id === "ev-901");
+    assert.ok(row, "report.json includes the exempt evidence row");
+    assert.equal(row.result, "not_run", "report.json matches audit.json result: not_run");
+    assert.equal(row.where, "not run", "not_run row carries where: not run");
   });
 });
