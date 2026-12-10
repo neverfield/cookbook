@@ -15,7 +15,7 @@ import { newBudget, declaredInstallMissingArtifacts, declaredScriptEscape, runCo
 import type { Executor } from "../skill/agent-readiness/scripts/lib/replay.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { narrowRunnerCommand } from "../skill/agent-readiness/scripts/lib/runners.ts";
-import { detectMigrationCommand } from "../skill/agent-readiness/scripts/lib/service-checks.ts";
+import { checkMigrationsAndContracts, detectMigrationCommand } from "../skill/agent-readiness/scripts/lib/service-checks.ts";
 import { extractFromMarkdown } from "../skill/agent-readiness/scripts/lib/static.ts";
 import type { Component, ContractCommand, Profile } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { refreshTree } from "../skill/agent-readiness/scripts/lib/workspace.ts";
@@ -312,9 +312,15 @@ describe("Wave 7c item 5: exclude evals/ harness files from Q3 mutants and Q6 pr
     assert.equal(isTestFile("evals/grading.ts"), false);
     assert.equal(isTestFile("src/agent/router.eval.ts"), false);
 
-    assert.equal(plantable("evals/grading.ts", ".ts"), false);
-    assert.equal(plantable("src/router.eval.ts", ".ts"), false);
-    assert.equal(plantable("src/router.ts", ".ts"), true);
+    assert.equal(plantable("evals/grading.ts", "."), false);
+    assert.equal(plantable("src/router.eval.ts", "."), false);
+    assert.equal(plantable("src/router.ts", "."), true);
+    assert.equal(plantable("evals/src/grader.ts", "evals"), true, "component rooted inside evals/ must stay plantable");
+    assert.equal(plantable("benchmarks/core/src/main.ts", "benchmarks/core"), true, "component rooted inside benchmarks/ must stay plantable");
+    assert.equal(plantable("src/benchmark/timer.ts", "."), true, "product module under src/benchmark/ must stay plantable");
+    assert.equal(isNonProductPath("evals/src/grader.ts", "evals"), false);
+    assert.equal(isNonProductPath("benchmarks/core/src/main.ts", "benchmarks/core"), false);
+    assert.equal(isNonProductPath("src/benchmark/timer.ts", "."), false);
 
     const rubric = loadRubric("2027-01");
     const comp: Component = { id: "app", path: ".", language: "ts", manifest: "package.json", assessed: true, changes: 2, changeShare: 1, scripts: {} };
@@ -542,5 +548,154 @@ describe("Wave 7c item 8: runners.ts narrowDirect empty targets and cargo --excl
 
     const withoutExclude = narrowRunnerCommand("cargo test --workspace", ".", ["crates/core/tests/smoke.rs"], { crateForFile: () => "core-crate" });
     assert.equal(withoutExclude?.command, "cargo test -p core-crate --test smoke");
+  });
+});
+
+describe("Wave 7c R2 review fixes", () => {
+  test("P1-1: detectMigrationCommand detects custom JS migration runners when migration files exist while rejecting non-DB migrations", async () => {
+    const dir = makeTempDir("mig-custom");
+    try {
+      writeTree(dir, {
+        "package.json": JSON.stringify({ name: "orders-api", scripts: { migrate: "node scripts/migrate.js" } }),
+        "package-lock.json": "{}",
+        "migrations/001_init.sql": "CREATE TABLE orders (id INT PRIMARY KEY);\n",
+        "scripts/migrate.js": "console.log('ok');\n",
+      });
+
+      assert.equal(detectMigrationCommand(dir, ".", { migrate: "node scripts/migrate.js" }), "npm run migrate");
+      assert.equal(detectMigrationCommand(dir, ".", { migrate: "tsx src/db/migrate.ts" }), "npm run migrate");
+      assert.equal(detectMigrationCommand(dir, ".", { "migrate:prod": "node scripts/migrate.js" }), "npm run migrate:prod");
+      assert.equal(detectMigrationCommand(dir, ".", { "migrate-up": "node db/up.js" }), "npm run migrate-up");
+      assert.equal(detectMigrationCommand(dir, ".", { "migrate:media": "node scripts/migrate-media.js" }), null);
+      assert.equal(detectMigrationCommand(dir, ".", { "migrate:v1-to-v2": "node scripts/migrate.js" }), null);
+      assert.equal(detectMigrationCommand(dir, ".", { migrate: "ng update --migrate-only" }), null);
+
+      const migCmd = detectMigrationCommand(dir, ".", { migrate: "node scripts/migrate.js" });
+      const report = await checkMigrationsAndContracts({
+        classification: {
+          component: "orders-api",
+          path: ".",
+          archetype: "service",
+          source: "structural",
+          exempt: null,
+          requiresServiceGates: true,
+          signals: ["postgresql"],
+          backingStores: ["postgres"],
+          externalApis: [],
+          settleBy: null,
+        },
+        tree: dir,
+        files: ["package.json", "package-lock.json", "migrations/001_init.sql", "scripts/migrate.js"],
+        migrationCommand: migCmd,
+        runMigration: async () => ({ exitCode: 0, output: "applied", durationMs: 10, timedOut: false }),
+      });
+      assert.equal(report.outcome, "pass", report.summary);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("P2-1: declaredScriptEscape allows /opt and /usr/local tool installs and heredoc bodies, while catching git -C, --prefix, and live checkout ancestors", () => {
+    const liveParent = makeTempDir("live-parent");
+    const liveRepo = join(liveParent, "app");
+    const replayWork = makeTempDir("replay-r2");
+    try {
+      mkdirSync(liveRepo, { recursive: true });
+      writeTree(replayWork, {
+        ".cursor/setup.sh": [
+          "#!/usr/bin/env bash",
+          "cd /opt/protoc && make install",
+          "cd /usr/local/src && true",
+          "bash /usr/local/bin/bootstrap.sh",
+          "cat <<EOF > /tmp/note.txt",
+          `cd ${liveRepo}`,
+          "EOF",
+        ].join("\n"),
+      });
+      const makeInstallCmd = (command: string): ContractCommand => ({
+        id: "cmd-repo-install",
+        kind: "install",
+        component: "*",
+        cwd: ".",
+        command,
+        source: ".cursor/environment.json install",
+        reason: "declared install",
+        timeoutSec: 60,
+      });
+
+      assert.equal(declaredScriptEscape(replayWork, makeInstallCmd("bash .cursor/setup.sh"), liveRepo, { where: "disposable_vm" }), null);
+      assert.equal(declaredScriptEscape(replayWork, makeInstallCmd("bash .cursor/setup.sh"), liveRepo, { where: "host" }), null);
+      assert.equal(declaredScriptEscape(replayWork, makeInstallCmd("cd /srv/tools && make"), liveRepo, { where: "disposable_vm" }), null);
+
+      assert.ok(declaredScriptEscape(replayWork, makeInstallCmd(`git -C ${liveRepo} pull`), liveRepo, { where: "disposable_vm" }));
+      assert.ok(declaredScriptEscape(replayWork, makeInstallCmd(`npm --prefix ${liveRepo} ci`), liveRepo, { where: "disposable_vm" }));
+      assert.ok(declaredScriptEscape(replayWork, makeInstallCmd(`npm --prefix=${liveRepo} ci`), liveRepo, { where: "host" }));
+      assert.ok(declaredScriptEscape(replayWork, makeInstallCmd(`cd ${liveParent} && ls`), liveRepo, { where: "disposable_vm" }));
+    } finally {
+      rmSync(liveParent, { recursive: true, force: true });
+      rmSync(replayWork, { recursive: true, force: true });
+    }
+  });
+
+  test("P2-2: declaredInstallMissingArtifacts honors XDG_CACHE_HOME poetry virtualenvs and system-installed Python packages", () => {
+    const replayWork = makeTempDir("py-artifacts");
+    const homeDir = makeTempDir("py-home");
+    try {
+      writeTree(replayWork, {
+        "services/poetry-api/pyproject.toml": '[project]\nname = "poetry-api"\ndependencies = ["nonexistent-pkg-9999>=1.0"]\n',
+        "services/sys-api/requirements.txt": "pip\n",
+      });
+      mkdirSync(join(homeDir, "cache", "pypoetry", "virtualenvs", "poetry-api-py312"), { recursive: true });
+      const profile: Profile = {
+        repoType: "monorepo",
+        packageManager: null,
+        manifests: ["services/poetry-api/pyproject.toml", "services/sys-api/requirements.txt"],
+        lockfiles: [],
+        ciFiles: [],
+        instructionFiles: [],
+        toolchain: { pinned: false, files: [], missing: [] },
+        environmentJson: { path: ".cursor/environment.json", install: "poetry install && pip install -r requirements.txt" },
+        components: [
+          { id: "poetry-api", path: "services/poetry-api", language: "py", manifest: "services/poetry-api/pyproject.toml", assessed: true, changes: 5, changeShare: 0.5, scripts: {} },
+          { id: "sys-api", path: "services/sys-api", language: "py", manifest: "services/sys-api/requirements.txt", assessed: true, changes: 5, changeShare: 0.5, scripts: {} },
+        ],
+        satellites: [],
+        historyDays: 90,
+        totalChanges: 10,
+      };
+      const cmd: ContractCommand = {
+        id: "cmd-repo-install",
+        kind: "install",
+        component: "*",
+        cwd: ".",
+        command: "poetry install && pip install -r requirements.txt",
+        source: ".cursor/environment.json install",
+        reason: "declared",
+        timeoutSec: 60,
+      };
+      const ex = { ...fakeExecutor(replayWork), homeDir };
+      assert.equal(declaredInstallMissingArtifacts(ex, cmd, profile, new Set(["poetry-api"]), new Set()), null);
+      // Without homeDir poetry cache, system-installed `pip` in sys-api still counts as installed.
+      assert.equal(declaredInstallMissingArtifacts(fakeExecutor(replayWork), cmd, profile, new Set(["sys-api"]), new Set()), null);
+    } finally {
+      rmSync(replayWork, { recursive: true, force: true });
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P2-3: diagnose does not let warning: <tool> not installed override TS/compiler errors", () => {
+    const out = [
+      "warning: fsevents not installed",
+      "src/a.ts(3,1): error TS2304: Cannot find name 'x'.",
+    ].join("\n");
+    const d = diagnose(out, false, "build");
+    assert.equal(d.cause, "compile");
+
+    const warnOnly = [
+      "warning: optional-cli not installed",
+      "Error: schema validation failed",
+    ].join("\n");
+    const d2 = diagnose(warnOnly, false, "build");
+    assert.notEqual(d2.cause, "missing_tool");
   });
 });
