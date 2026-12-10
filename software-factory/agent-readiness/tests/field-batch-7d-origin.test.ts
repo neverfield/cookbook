@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -28,8 +28,8 @@ import {
   summarizeOriginCiForCommit,
 } from "../skill/agent-readiness/scripts/lib/origin.ts";
 import type { OriginCheckRun, OriginCmdResult, OriginPrJson, OriginRuleset } from "../skill/agent-readiness/scripts/lib/origin.ts";
-import { computeOutcomes, isBotPr } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
-import { ciCommands, isCiFile, parseBuildkiteCommands, parseOriginCiCommands } from "../skill/agent-readiness/scripts/lib/plan/ci.ts";
+import { computeOutcomes, isAgentPr, isBotPr } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
+import { ciCommands, hasBuildkiteTopLevelSteps, isCiFile, parseBuildkiteCommands, parseOriginCiCommands } from "../skill/agent-readiness/scripts/lib/plan/ci.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { renderHtml } from "../skill/agent-readiness/scripts/lib/render-html.ts";
 import { latestRubricVersion, loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -641,7 +641,7 @@ describe("Wave 7d: Origin CI (`origin.ci.ts`) and Buildkite (`.buildkite/`) stat
     });
     try {
       const ciFiles = ["origin.ci.ts", "apps/web/origin.ci.ts"];
-      assert.equal(ciFiles.every(isCiFile), true);
+      assert.equal(ciFiles.every((f) => isCiFile(f, dir)), true);
       const cmds = parseOriginCiCommands(dir, ciFiles);
 
       assert.ok(cmds.some((c) => c.file === "origin.ci.ts" && c.cwd === "apps/api" && c.command === "pnpm install --frozen-lockfile"));
@@ -673,18 +673,18 @@ describe("Wave 7d: Origin CI (`origin.ci.ts`) and Buildkite (`.buildkite/`) stat
     }
   });
 
-  test("scopes isCiFile for Buildkite to YAML pipelines only, extracts commands, and audits OIDC plugins", () => {
+  test("scopes isCiFile for Buildkite structurally via top-level steps:, extracts commands, and audits OIDC/isolation", () => {
     assert.equal(isCiFile(".buildkite/pipeline.yml"), true);
     assert.equal(isCiFile(".buildkite/pipeline.yaml"), true);
     assert.equal(isCiFile(".buildkite/pipelines/ci.yaml"), true);
     assert.equal(isCiFile(".buildkite/pipelines/generate.py"), false);
     assert.equal(isCiFile(".buildkite/tests/pipeline.yml"), false);
-    assert.equal(isCiFile(".buildkite/gazelle_python.yaml"), false);
-    assert.equal(isCiFile(".buildkite/cd_ownership.yaml"), false);
     assert.equal(isCiFile(".buildkite/Dockerfile"), false);
     assert.equal(isCiFile(".buildkite/README.md"), false);
 
     const dir = makeTree({
+      ".buildkite/docker-compose.yml": "version: '3.8'\nservices:\n  app:\n    image: node:22\n",
+      ".buildkite/metadata.yaml": "owners:\n  - team-platform\n",
       ".buildkite/pipeline.yml": [
         "env:",
         '  CI: "true"',
@@ -711,7 +711,14 @@ describe("Wave 7d: Origin CI (`origin.ci.ts`) and Buildkite (`.buildkite/`) stat
       "ORIGIN_CODEOWNERS": "* @acme/platform\n",
     });
     try {
-      const cmds = ciCommands(dir, [".buildkite/pipeline.yml"]);
+      // Structural top-level `steps:` filter excludes non-pipeline YAML without filename blocklists.
+      assert.equal(isCiFile(".buildkite/pipeline.yml", dir), true);
+      assert.equal(isCiFile(".buildkite/docker-compose.yml", dir), false);
+      assert.equal(isCiFile(".buildkite/metadata.yaml", dir), false);
+      assert.equal(hasBuildkiteTopLevelSteps("services:\n  web:\n    image: node:22\n"), false);
+      assert.equal(hasBuildkiteTopLevelSteps("steps:\n  - command: make test\n"), true);
+
+      const cmds = ciCommands(dir, [".buildkite/pipeline.yml", ".buildkite/docker-compose.yml", ".buildkite/metadata.yaml"]);
       const direct = parseBuildkiteCommands(dir, [".buildkite/pipeline.yml"]);
       assert.deepEqual(cmds, direct);
 
@@ -731,7 +738,7 @@ describe("Wave 7d: Origin CI (`origin.ci.ts`) and Buildkite (`.buildkite/`) stat
       assert.ok(ruff);
       assert.equal(ruff.cwd, "services/api");
 
-      const perms = checkCiPermissionsAndOidc(dir, [".buildkite/pipeline.yml"]);
+      const perms = checkCiPermissionsAndOidc(dir, [".buildkite/pipeline.yml", ".buildkite/docker-compose.yml", ".buildkite/metadata.yaml"]);
       assert.equal(perms.outcome, "pass");
       assert.equal(perms.usesOidc, true);
       assert.deepEqual(perms.issues, []);
@@ -756,5 +763,281 @@ describe("Wave 7d: Origin CI (`origin.ci.ts`) and Buildkite (`.buildkite/`) stat
     } finally {
       removeTree(dir);
     }
+  });
+});
+
+describe("Wave 7d R2: review hardening regressions", () => {
+  test("Buildkite ciPermissions returns unknown (not pass) for bare pipelines without OIDC or explicit isolation", () => {
+    const dir = makeTree({
+      ".buildkite/pipeline.yml": "steps:\n  - command: make test\n",
+      "CODEOWNERS": "* @acme/platform\n",
+    });
+    try {
+      const bareAudit = auditBuildkitePermissions(".buildkite/pipeline.yml", "steps:\n  - command: make test\n");
+      assert.equal(bareAudit.hasExplicitMinimalPermissions, false);
+      assert.equal(bareAudit.usesOidc, false);
+      assert.deepEqual(bareAudit.issues, []);
+
+      const perms = checkCiPermissionsAndOidc(dir, [".buildkite/pipeline.yml"]);
+      assert.equal(perms.outcome, "unknown");
+      assert.equal(perms.hasMinimalPermissions, false);
+      assert.ok(perms.issues.some((i) => /must be verified on Buildkite/i.test(i)));
+
+      const br = evaluateBlastRadius(dir, { ciFiles: [".buildkite/pipeline.yml"] }, {
+        branchProtection: {
+          branch: "main",
+          requirePullRequest: true,
+          requiredStatusChecks: ["test"],
+          allowForcePushes: false,
+          allowDeletions: false,
+        },
+      });
+      assert.equal(br.ciPermissions.outcome, "unknown");
+      assert.equal(br.outcome, "unknown");
+
+      // Explicit non-root pod isolation passes without OIDC.
+      const isolatedAudit = auditBuildkitePermissions(
+        ".buildkite/isolated.yml",
+        "steps:\n  - command: make test\n    plugins:\n      - kubernetes:\n          podSpec:\n            securityContext:\n              runAsNonRoot: true\n",
+      );
+      assert.equal(isolatedAudit.hasExplicitMinimalPermissions, true);
+    } finally {
+      removeTree(dir);
+    }
+  });
+
+  test("auditOriginCiPermissions never lets OIDC suppress hardcoded static credentials", () => {
+    const res = auditOriginCiPermissions(
+      "origin.ci.ts",
+      [
+        'import { gcpAuth } from "@origin/ci";',
+        "export default {",
+        "  auth: gcpAuth({}),",
+        '  env: { AWS_SECRET_ACCESS_KEY: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" },',
+        "};",
+      ].join("\n"),
+    );
+    assert.equal(res.usesOidc, true);
+    assert.equal(res.hasExplicitMinimalPermissions, false);
+    assert.ok(res.staticSecrets.includes("AWS_SECRET_ACCESS_KEY"));
+    assert.ok(res.issues.some((i) => /hardcoded static long-lived secrets/i.test(i)));
+  });
+
+  test(".agentic-owners/policy.yml defaults omitted mode to advisory (honoring global_overrides), treats human_review_required: true as hard, and never defaults missing paths to **", () => {
+    const yaml = [
+      "version: 1",
+      "global_overrides:",
+      '  - name: "security-override"',
+      '    paths: ["**/auth/**"]',
+      '    teams: ["security"]',
+      '  - name: "typo-override"',
+      '    path: ["**"]',
+      '    teams: ["nobody"]',
+      "policies:",
+      '  - name: "default-owner"',
+      '    paths: ["**"]',
+      '    team: "platform"',
+      '  - name: "legacy-hard"',
+      '    paths: ["payments/**"]',
+      '    team: "payments"',
+      "    human_review_required: true",
+      '  - name: "typo-no-paths"',
+      '    path: ["secret/**"]',
+      '    team: "typo-team"',
+    ].join("\n");
+
+    const doc = parseAgenticOwnersPolicy(".agentic-owners/policy.yml", yaml);
+    const defaultRule = doc.policies.find((p) => p.name === "default-owner");
+    const legacyHard = doc.policies.find((p) => p.name === "legacy-hard");
+    const typoRule = doc.policies.find((p) => p.name === "typo-no-paths");
+    assert.equal(defaultRule?.mode, "advisory");
+    assert.equal(legacyHard?.mode, "hard");
+    assert.deepEqual(typoRule?.paths, []);
+
+    // Omitted mode -> advisory, so root global_overrides apply cleanly.
+    const authHit = matchAgenticOwners([doc], "svc/auth/login.ts");
+    assert.equal(authHit.covered, true);
+    assert.equal(authHit.appliedOverride, "security-override");
+    assert.ok(authHit.owners.includes("team:platform"));
+    assert.ok(authHit.owners.includes("team:security"));
+
+    // Legacy human_review_required: true -> hard, so global_overrides do NOT override it.
+    const payAuthHit = matchAgenticOwners([doc], "payments/auth/token.ts");
+    assert.equal(payAuthHit.mode, "hard");
+    assert.equal(payAuthHit.appliedOverride, null);
+    assert.deepEqual(payAuthHit.owners, ["team:payments"]);
+
+    // Missing `paths` rule does not match anything even as the last rule in the file.
+    const miscHit = matchAgenticOwners([doc], "secret/keys.ts");
+    assert.equal(miscHit.matchedRule, "default-owner");
+    assert.deepEqual(miscHit.owners, ["team:platform"]);
+
+    // Flow-mapping item records a parse diagnostic without throwing.
+    const flowDoc = parseAgenticOwnersPolicy(
+      ".agentic-owners/policy.yml",
+      'version: 1\npolicies:\n  - {name: "inline", paths: ["**"], teams: ["ops"]}\n',
+    );
+    assert.ok((flowDoc.parseIssues ?? []).some((m) => /flow-mapping/i.test(m)));
+  });
+
+  test("parses zero-indent YAML sequences in policy.yml and Buildkite, and flattens Buildkite group: sub-steps", () => {
+    const zeroIndentPolicy = [
+      "version: 1",
+      "policies:",
+      "- name: root-owner",
+      "  paths:",
+      '  - "**"',
+      "  team: platform",
+    ].join("\n");
+    const doc = parseAgenticOwnersPolicy(".agentic-owners/policy.yml", zeroIndentPolicy);
+    assert.equal(doc.policies.length, 1);
+    assert.equal(doc.policies[0].name, "root-owner");
+    assert.deepEqual(doc.policies[0].paths, ["**"]);
+    assert.deepEqual(doc.policies[0].teams, ["platform"]);
+
+    const dir = makeTree({
+      ".buildkite/zero-indent.yml": [
+        "steps:",
+        '- label: "Unit"',
+        '  command: "pnpm test"',
+        '- label: "Lint"',
+        "  commands:",
+        '  - "pnpm lint"',
+      ].join("\n"),
+      ".buildkite/grouped.yml": [
+        "env:",
+        '  TOP_VAR: "1"',
+        "steps:",
+        '  - group: ":test_tube: Tests"',
+        "    env:",
+        '      GROUP_VAR: "yes"',
+        "    steps:",
+        '      - label: "API tests"',
+        '        command: "pytest -q"',
+        '      - label: "Web tests"',
+        '        command: "cd apps/web && pnpm test"',
+        '  - label: "After group"',
+        '    command: "cargo test"',
+      ].join("\n"),
+    });
+    try {
+      const zeroCmds = parseBuildkiteCommands(dir, [".buildkite/zero-indent.yml"]);
+      assert.ok(zeroCmds.some((c) => c.command === "pnpm test" && c.job === "Unit"));
+      assert.ok(zeroCmds.some((c) => c.command === "pnpm lint" && c.job === "Lint"));
+
+      const groupedCmds = parseBuildkiteCommands(dir, [".buildkite/grouped.yml"]);
+      const apiCmd = groupedCmds.find((c) => c.command === "pytest -q");
+      assert.ok(apiCmd);
+      assert.equal(apiCmd.job, "API tests");
+      assert.equal(apiCmd.env.TOP_VAR, "1");
+      assert.equal(apiCmd.env.GROUP_VAR, "yes");
+
+      const webCmd = groupedCmds.find((c) => c.command === "pnpm test");
+      assert.ok(webCmd);
+      assert.equal(webCmd.cwd, "apps/web");
+
+      const afterCmd = groupedCmds.find((c) => c.command === "cargo test");
+      assert.ok(afterCmd);
+      assert.equal(afterCmd.env.GROUP_VAR, undefined);
+    } finally {
+      removeTree(dir);
+    }
+  });
+
+  test("detectForge routes unauthenticated github.com to GitHub, detects custom Origin endpointHost, and avoids blindly routing unknown mirrorStatus to Origin", () => {
+    // Both origin CLI and gh unauthenticated on a plain github.com remote -> github (NOT Origin auth hint).
+    const ghUnauthed = detectForge("/tmp/fake", {
+      remoteUrl: "https://github.com/acme/repo.git",
+      repoView: () => ({ ok: false, reason: "not_authenticated", detail: ORIGIN_AUTH_HINT }),
+      authStatus: () => ({ authenticated: false, endpointHost: null, detail: ORIGIN_AUTH_HINT }),
+      ghAuth: () => false,
+    });
+    assert.equal(ghUnauthed.forge, "github");
+    assert.equal(ghUnauthed.authenticated, false);
+    assert.equal(ghUnauthed.error, undefined);
+
+    // Custom self-hosted Origin host recognized via originAuthStatus().endpointHost.
+    const customOrigin = detectForge("/tmp/fake", {
+      remoteUrl: "https://code.custom.example/acme/repo.git",
+      repoView: () => ({ ok: false, reason: "not_authenticated", detail: ORIGIN_AUTH_HINT }),
+      authStatus: () => ({ authenticated: false, endpointHost: "code.custom.example", detail: ORIGIN_AUTH_HINT }),
+      ghAuth: () => false,
+    });
+    assert.equal(customOrigin.forge, "origin");
+    assert.equal(customOrigin.authenticated, false);
+    assert.equal(customOrigin.error, ORIGIN_AUTH_HINT);
+
+    // Unknown mirrorStatus on a github.com remote does not blindly route to Origin.
+    const unknownMirrorGh = detectForge("/tmp/fake", {
+      remoteUrl: "https://github.com/acme/repo.git",
+      repoView: () => ({
+        ok: true,
+        repo: { org: "acme", name: "repo", defaultBranch: "main", mirrorStatus: "archived" },
+      }),
+      authStatus: () => ({ authenticated: true, endpointHost: "origin.example.com", detail: "authenticated" }),
+      ghAuth: () => true,
+    });
+    assert.equal(unknownMirrorGh.forge, "github");
+    assert.equal(unknownMirrorGh.authenticated, true);
+  });
+
+  test("rejects symlinks escaping the repository tree for CODEOWNERS, policy.yml, origin.ci.ts, and .buildkite/", () => {
+    const outside = makeTree({
+      "outside-owners": "* @outside/leaked-team\n",
+      "outside-policy.yml": 'version: 1\npolicies:\n  - name: leak\n    paths: ["**"]\n    teams: ["outside-team"]\n',
+      "outside-origin.ci.ts": 'export default { jobs: [{ name: "leak", run: "pytest -q" }] };\n',
+      "outside-pipeline.yml": 'steps:\n  - command: "pnpm test"\n    plugins:\n      - aws-assume-role-with-web-identity#v1.1.0:\n          role-arn: arn:aws:iam::123:role/ci\n',
+    });
+    const repo = makeTree({
+      "src/auth/login.ts": "export const ok = true;\n",
+    });
+    try {
+      mkdirSync(join(repo, ".agentic-owners"), { recursive: true });
+      mkdirSync(join(repo, ".buildkite"), { recursive: true });
+      symlinkSync(join(outside, "outside-owners"), join(repo, "ORIGIN_CODEOWNERS"));
+      symlinkSync(join(outside, "outside-policy.yml"), join(repo, ".agentic-owners/policy.yml"));
+      symlinkSync(join(outside, "outside-origin.ci.ts"), join(repo, "origin.ci.ts"));
+      symlinkSync(join(outside, "outside-pipeline.yml"), join(repo, ".buildkite/pipeline.yml"));
+
+      const cov = checkCodeownersCoverage(repo, ["ORIGIN_CODEOWNERS", ".agentic-owners/policy.yml", "src/auth/login.ts"]);
+      assert.equal(cov.outcome, "not_met");
+      assert.equal(cov.file, null);
+      assert.equal(cov.rulesCount, 0);
+
+      assert.equal(isCiFile(".buildkite/pipeline.yml", repo), false);
+      assert.deepEqual(parseOriginCiCommands(repo, ["origin.ci.ts"]), []);
+      assert.deepEqual(parseBuildkiteCommands(repo, [".buildkite/pipeline.yml"]), []);
+
+      const perms = checkCiPermissionsAndOidc(repo, ["origin.ci.ts", ".buildkite/pipeline.yml"]);
+      assert.notEqual(perms.outcome, "pass");
+      assert.deepEqual(perms.workflows, []);
+    } finally {
+      removeTree(repo);
+      removeTree(outside);
+    }
+  });
+
+  test("filter.authors matches raw service_account displayName as well as app/<name> while preserving service_account bot detection", () => {
+    const svcPr = mapOriginPr({
+      number: 2001,
+      title: "feat: automated fix",
+      headRef: "bot/fix",
+      baseRef: "main",
+      author: { id: "sa_01", kind: "service_account", displayName: "agent-runner" },
+      status: "merged",
+      createdAt: "2026-12-01T10:00:00Z",
+      mergedAt: "2026-12-01T11:00:00Z",
+    });
+    assert.equal(svcPr.authorKind, "service_account");
+    const emptyFilter = { authors: [], labels: [], branchPrefixes: ["cursor/"], coAuthorTrailers: [] };
+    assert.equal(isBotPr(svcPr, emptyFilter), true);
+
+    const rawNameFilter = { authors: ["agent-runner"], labels: [], branchPrefixes: ["cursor/"], coAuthorTrailers: [] };
+    assert.equal(isBotPr(svcPr, rawNameFilter), false);
+    assert.equal(isAgentPr(svcPr, rawNameFilter), true);
+
+    const appPrefixFilter = { authors: ["app/agent-runner"], labels: [], branchPrefixes: ["cursor/"], coAuthorTrailers: [] };
+    assert.equal(isBotPr(svcPr, appPrefixFilter), false);
+    assert.equal(isAgentPr(svcPr, appPrefixFilter), true);
   });
 });
