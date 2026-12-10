@@ -134,7 +134,7 @@ export function verdictOf(ev: Evidence, rubric: Rubric, check = ev.checkId): Ver
   return judge(ev, rubric, check).verdict;
 }
 
-// Single-owner verdict mapping for structured Wave 3B service & API checks (`service.*`, `api.*`).
+// Single-owner verdict mapping for structured service & API checks (`service.*`, `api.*`).
 export function judgeServiceCheck(report: Pick<AuditServiceCheckRecord, "outcome" | "summary" | "blockedReason">): Judgement {
   switch (report.outcome) {
     case "pass":

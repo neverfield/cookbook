@@ -8,8 +8,8 @@ import { addDays, git, today } from "./util.ts";
 
 // Origin forge integration using ONLY first-class `origin` CLI subcommands
 // (`origin repo view`, `origin pr list`, `origin pr view`, `origin pr checks`,
-// `origin ruleset list`, `origin auth status`). Never invoke `origin api`, which
-// is unavailable in hosted environments using ambient token auth.
+// `origin ruleset list`, `origin auth status`). Avoids `origin api`, which may
+// not be available across all CLI authentication modes.
 
 export interface OriginCmdResult {
   ok: boolean;

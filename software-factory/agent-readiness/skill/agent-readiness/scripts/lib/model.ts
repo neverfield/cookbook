@@ -2085,7 +2085,7 @@ function missingList(assets: Asset[]): string[] {
   return missing;
 }
 
-// Reads optional source-file fault reach recorded on the faults evidence row (from Wave 2B's
+// Reads optional source-file fault reach recorded on the faults evidence row (from
 // FaultEstimate/Evidence reach fields or summary text) without tightly coupling to FaultEstimate.
 export function faultReachOf(ev: Evidence): FaultReach | null {
   const rec = ev as unknown as Record<string, unknown>;

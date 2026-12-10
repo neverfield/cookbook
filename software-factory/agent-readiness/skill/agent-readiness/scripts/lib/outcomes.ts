@@ -184,7 +184,7 @@ export function describeRate(r: RateValue): string {
   return `${Math.round(r.rate * 100)}% (${r.count} of ${r.n})`;
 }
 
-// --- Level 4 statistical PR cohort comparison (Wave 3A) ---
+// --- Level 4 statistical PR cohort comparison ---
 
 export const ADAPTIVE_LOOKBACK = {
   primaryDays: 90,
