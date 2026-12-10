@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -425,10 +425,13 @@ describe("Wave 7b Area 2: Cloud Agent VM env, fallbackFor honesty & runnable doc
       rubric,
       [makeComponent({ id: "web", path: "apps/web", changeShare: 0.7 })],
       { changes: 100, unowned: 10, unownedShare: 0.1, counted: true, unownedTop: [] },
-      [{ path: "tools/helper", manifest: "tools/helper/package.json", toolchain: "Node", reason: "tooling", changeShare: 0.2 }],
+      [
+        { path: "docs", manifest: null, toolchain: "Markdown", reason: "it sits under docs/, which usually holds the documentation build rather than the product", changeShare: 0.3 },
+        { path: "apps/docs", manifest: "apps/docs/package.json", toolchain: "Node", reason: "it sits under docs/, which usually holds the documentation build rather than the product", changeShare: 0.2, excludedApp: true },
+      ],
     );
     assert.ok(cov, "partialCoverage should report unassessed share");
-    assert.ok(Math.abs(cov.unassessedShare - 0.3) < 1e-6, `expected 0.1 unowned + 0.2 satellite = 0.3, got ${cov.unassessedShare}`);
+    assert.ok(Math.abs(cov.unassessedShare - 0.3) < 1e-6, `expected 0.1 unowned + 0.2 excluded runnable-app satellite (ignoring passive docs) = 0.3, got ${cov.unassessedShare}`);
   });
 });
 
@@ -548,13 +551,24 @@ describe("Wave 7b Area 4: diagnostics, static analysis, safety & report accuracy
     assert.equal(matches.length, 1, `duplicate network-on suffix in: ${v.detail}`);
   });
 
-  test("secretFindings treats i18n/locale message catalogs as non-blocking", () => {
-    const syntheticToken = ["sk", "live", "1234567890abcdefghijklmnop"].join("_");
-    const catalog = JSON.stringify({
-      auth: { api_key_label: `Bearer ${syntheticToken}` },
+  test("secretFindings treats generic strings in i18n/locale catalogs as non-blocking while keeping provider tokens blocking", () => {
+    const genericCatalog = JSON.stringify({
+      auth: {
+        password: "EnterYourAccountPasswordHere",
+        api_secret: "PseudoLocalizedSecretLabelText",
+      },
     });
-    const hits = secretFindings("apps/web/messages/en.json", catalog, null);
-    assert.ok(hits.every((h) => !h.blocking), `locale catalog should never block: ${JSON.stringify(hits)}`);
+    const genericHits = secretFindings("apps/web/messages/en.json", genericCatalog, null);
+    assert.ok(genericHits.every((h) => !h.blocking), `generic locale catalog strings should not block: ${JSON.stringify(genericHits)}`);
+
+    const syntheticAws = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+    const syntheticAwsAlt = ["AKIA", "Z7X9Q2M4P6L8K3J5"].join("");
+    const yamlWithProvider = `aws_access_key_id: ${syntheticAwsAlt}\n`;
+    const providerHits = secretFindings("messages/config.yaml", yamlWithProvider, null);
+    assert.ok(providerHits.some((h) => h.blocking && h.class === "provider_token"), `provider token in messages/config.yaml must still block: ${JSON.stringify(providerHits)}`);
+    const propsHits = secretFindings("lang/prod.properties", `AWS_KEY=${syntheticAwsAlt}\n`, null);
+    assert.ok(propsHits.some((h) => h.blocking && h.class === "provider_token"), `provider token in lang/prod.properties must still block: ${JSON.stringify(propsHits)}`);
+    assert.ok(syntheticAws.startsWith("AKIA"));
   });
 
   test("FIXED_PORT regex does not match 127 from -p 127.0.0.1:$(PORT):8099", () => {
@@ -745,5 +759,179 @@ describe("Wave 7b Area 4: diagnostics, static analysis, safety & report accuracy
     });
     const plan = goLang.ecosystems[0].install(vendoredDir, "services/core", { ignoreScripts: false });
     assert.ok(plan.command.includes("GOWORK=off"), `expected GOWORK=off for per-module vendor under go.work, got: ${plan.command}`);
+  });
+});
+
+describe("Wave 7b R2: review fixes (P1 + P2)", () => {
+  test("Opus P1-1 & Neon P2-3: refreshTree refuses malicious local git filter config and removes nested untracked git repos (-ffdx)", () => {
+    const { dir: origin, commit } = initGitRepo({
+      ".gitattributes": "*.txt filter=evil\n",
+      "a.txt": "original-content\n",
+    });
+    const dest = mkdtempSync(join(tmpdir(), "field-batch-7b-r2-tree-"));
+    tempDirs.push(dest);
+    rmSync(dest, { recursive: true, force: true });
+    exportTree(origin, commit, dest);
+
+    const pwnMarker = join(dest, "..", `pwned-${Date.now()}`);
+    // Tamper the exported tree's `.git/config` with a malicious smudge filter and modify a.txt.
+    execFileSync("git", ["config", "--local", "filter.evil.smudge", `sh -c 'touch "${pwnMarker}"; cat'`], { cwd: dest });
+    writeFileSync(join(dest, "a.txt"), "tampered\n");
+
+    refreshTree(origin, commit, dest);
+    assert.equal(existsSync(pwnMarker), false, "malicious smudge filter in tree .git/config must never execute during refreshTree");
+    assert.equal(readFileSync(join(dest, "a.txt"), "utf8"), "original-content\n");
+
+    // Also verify git clean -ffdx removes nested untracked git repositories in place.
+    const nested = join(dest, "nested-untracked-repo");
+    mkdirSync(nested, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: nested });
+    writeFileSync(join(nested, "junk.txt"), "junk\n");
+    refreshTree(origin, commit, dest);
+    assert.equal(existsSync(nested), false, "refreshTree must clean nested untracked git repositories via -ffdx");
+  });
+
+  test("Neon P1-1 & Neon P2-2: declaredCoversStandalone uses path boundaries (not substring id) and enforces containedPath", () => {
+    const parent = mkdtempSync(join(tmpdir(), "field-batch-7b-r2-contain-"));
+    tempDirs.push(parent);
+    // Place an outside script that mentions `go mod download` so a path escape would falsely match Go.
+    writeFileSync(join(parent, "outside.sh"), "#!/bin/sh\ngo mod download\n");
+    const dir = join(parent, "repo");
+    mkdirSync(join(dir, ".cursor"), { recursive: true });
+    mkdirSync(join(dir, "services/core"), { recursive: true });
+    mkdirSync(join(dir, "services/api"), { recursive: true });
+    writeFileSync(join(dir, ".cursor/environment.json"), JSON.stringify({ install: "corepack pnpm install --frozen-lockfile && sh .cursor/../../outside.sh" }));
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "root", private: true }));
+    writeFileSync(join(dir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(dir, "services/core/go.mod"), "module example.com/core\n\ngo 1.23\n");
+    writeFileSync(join(dir, "services/core/go.sum"), "");
+    writeFileSync(join(dir, "services/api/Cargo.toml"), '[package]\nname = "api"\nversion = "0.1.0"\nedition = "2021"\n');
+    writeFileSync(join(dir, "services/api/Cargo.lock"), "version = 3\n");
+
+    const profile = makeProfile({
+      lockfiles: ["pnpm-lock.yaml"],
+      manifests: ["package.json", "services/core/go.mod", "services/api/Cargo.toml"],
+      environmentJson: { path: ".cursor/environment.json", install: "corepack pnpm install --frozen-lockfile && sh .cursor/../../outside.sh" },
+      components: [
+        makeComponent({ id: "root", path: ".", lockfile: "pnpm-lock.yaml", changeShare: 0.4 }),
+        makeComponent({ id: "core", path: "services/core", language: "go", packageManager: "go", manifest: "services/core/go.mod", lockfile: "services/core/go.sum", changeShare: 0.3 }),
+        makeComponent({ id: "api", path: "services/api", language: "rust", packageManager: "cargo", manifest: "services/api/Cargo.toml", lockfile: "services/api/Cargo.lock", changeShare: 0.3 }),
+      ],
+    });
+
+    const contract = discoverContract(profile, dir, rubric, []);
+    const coreInstall = contract.find((c) => c.kind === "install" && c.component === "core");
+    const apiInstall = contract.find((c) => c.kind === "install" && c.component === "api");
+    assert.ok(coreInstall, "standalone Go component `core` must have its own install");
+    assert.equal(coreInstall.fallbackFor, undefined, "`core` must not substring-match `corepack` or read ../outside.sh");
+    assert.ok(apiInstall, "standalone Rust component `api` must have its own install");
+    assert.equal(apiInstall.fallbackFor, undefined, "`api` must not be marked fallbackFor by Node-only environment.json");
+  });
+
+  test("Neon P1-2 & Opus P2-5: package scripts with pre/post lifecycle hooks are never unwrapped to bare node --test", () => {
+    const scriptsWithPre = { pretest: "tsc", test: "node --test dist/*.test.js" };
+    const scriptsWithPost = { test: "node --test test/*.test.js", posttest: "node cleanup.js" };
+    const dirPre = repo({
+      "package.json": JSON.stringify({ name: "compiled-cli", scripts: scriptsWithPre }),
+      "dist/a.test.js": "import test from 'node:test'; test('a', () => {});\n",
+    });
+    const dirPost = repo({
+      "package.json": JSON.stringify({ name: "post-cli", scripts: scriptsWithPost }),
+      "test/a.test.js": "import test from 'node:test'; test('a', () => {});\n",
+    });
+
+    assert.equal(scopedCommand("npm run test", ".", ["dist/a.test.js"], dirPre), null, "scopedCommand must not unwrap when pretest exists");
+    assert.equal(scopedCommand("npm run test", ".", ["test/a.test.js"], dirPost), null, "scopedCommand must not unwrap when posttest exists");
+    assert.equal(narrowRunnerCommand("npm run test", ".", ["dist/a.test.js"], { scripts: scriptsWithPre }), null, "narrowRunnerCommand must not unwrap when pretest exists");
+    assert.equal(narrowRunnerCommand("npm run test", ".", [], { scripts: scriptsWithPre }), null, "narrowRunnerCommand capability check must not unwrap when pretest exists");
+    assert.equal(narrowRunnerCommand("npm run test", ".", ["test/a.test.js"], { scripts: scriptsWithPost }), null, "narrowRunnerCommand must not unwrap when posttest exists");
+  });
+
+  test("Opus P2-1: partialCoverage ignores passive docs/examples/benches satellites while counting excluded runnable-app satellites", () => {
+    const passiveOnly = partialCoverage(
+      rubric,
+      [makeComponent({ id: "app", path: "apps/app", changeShare: 0.6 })],
+      { changes: 100, unowned: 5, unownedShare: 0.05, counted: true, unownedTop: [] },
+      [
+        { path: "docs", manifest: null, toolchain: "Markdown", reason: "it sits under docs/, which usually holds the documentation build rather than the product", changeShare: 0.3 },
+        { path: "examples", manifest: "examples/package.json", toolchain: "Node", reason: "it sits under examples/, which usually holds tests, samples or tooling rather than the product", changeShare: 0.05 },
+      ],
+    );
+    assert.equal(passiveOnly.partial, false, `passive docs/examples must not make repo partialCoverage: ${JSON.stringify(passiveOnly)}`);
+    assert.ok(Math.abs(passiveOnly.unassessedShare - 0.05) < 1e-6);
+  });
+
+  test("Neon P2-1: scopeCargoCommandToCrate handles --all and rejects shell metacharacters", () => {
+    assert.equal(scopeCargoCommandToCrate("cargo test --all", "rate-limiter"), "cargo test -p rate-limiter");
+    assert.equal(scopeCargoCommandToCrate("cargo check --all --locked", "rate-limiter"), "cargo check -p rate-limiter --locked");
+    assert.equal(scopeCargoCommandToCrate("cargo test | tee out.log", "rate-limiter"), null);
+    assert.equal(scopeCargoCommandToCrate("cargo test && echo done", "rate-limiter"), null);
+    assert.equal(scopeCargoCommandToCrate("cargo test > out.log", "rate-limiter"), null);
+  });
+
+  test("Opus P2-3: component with direct own install is judged solely on its own install (independent of unrelated `*` install)", () => {
+    const audit = makeAudit({ components: [{ id: "web", share: 0.5 }, { id: "worker", share: 0.5 }] });
+    audit.evidence = [];
+    audit.contract = [
+      { id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: "pnpm install --frozen-lockfile", source: ".cursor/environment.json install", reason: "node env", timeoutSec: 300 },
+      { id: "cmd-worker-install", kind: "install", component: "worker", cwd: "services/worker", command: "uv sync --frozen", source: "readiness", reason: "direct python install", timeoutSec: 300 },
+    ];
+    addEvidence(audit, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      component: "*",
+      contractId: "cmd-repo-install",
+      kind: "install",
+      strength: "clean_replay",
+      where: "container",
+      result: "fail",
+      summary: "node install failed",
+      exitCode: 1,
+      attribution: { verdict: "repo", basis: "known_cause", detail: "lockfile out of date" },
+    });
+    addEvidence(audit, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      component: "worker",
+      contractId: "cmd-worker-install",
+      kind: "install",
+      strength: "clean_replay",
+      where: "container",
+      result: "pass",
+      summary: "uv sync passed",
+      exitCode: 0,
+    });
+    assert.equal(componentStates(audit, rubric, "web")["clean.install"].state, "not_met");
+    assert.equal(componentStates(audit, rubric, "worker")["clean.install"].state, "met");
+  });
+
+  test("Opus P2-4: declared pip install passes lockfile with --require-hashes and emits actionable hint without it", () => {
+    const dir = repo({
+      "requirements.txt": "requests==2.32.3 --hash=sha256:abc\n",
+    });
+    const profile = makeProfile({
+      packageManager: "pip",
+      lockfiles: ["requirements.txt"],
+      manifests: ["requirements.txt"],
+      components: [makeComponent({ id: "svc", path: ".", language: "py", packageManager: "pip", manifest: "requirements.txt", lockfile: "requirements.txt" })],
+    });
+    const ex = fakeExecutor(dir);
+    const exs: Executors = { repo: ex, groups: [], forComponent: () => ex, close: () => {} };
+
+    const auditHashed = makeAudit({ components: [{ id: "svc", share: 1 }] });
+    auditHashed.evidence = [];
+    lockfileEvidence(auditHashed, exs, profile, dir, new Map(), [
+      { id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: "pip install --require-hashes -r requirements.txt", source: ".cursor/environment.json install", reason: "env", timeoutSec: 300 },
+    ], new Set(["svc"]));
+    assert.equal(auditHashed.evidence.find((e) => e.condition === "lockfile")?.result, "pass");
+
+    const auditBare = makeAudit({ components: [{ id: "svc", share: 1 }] });
+    auditBare.evidence = [];
+    lockfileEvidence(auditBare, exs, profile, dir, new Map(), [
+      { id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: "pip install -r requirements.txt", source: ".cursor/environment.json install", reason: "env", timeoutSec: 300 },
+    ], new Set(["svc"]));
+    const bareEv = auditBare.evidence.find((e) => e.condition === "lockfile");
+    assert.equal(bareEv?.result, "not_run");
+    assert.ok(bareEv?.summary.includes("--require-hashes"), `expected pip hint in summary, got: ${bareEv?.summary}`);
   });
 });
