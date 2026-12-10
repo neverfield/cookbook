@@ -52,7 +52,7 @@
       "why": "pinned trial: audited by npm run trials in CI, and in the Nov 14 reviews"
     },
     {
-      "repo": "neverfield/cookbook",
+      "repo": "cursor/cookbook",
       "commit": "0695c7896dca31d95adfca8aeecaebcf98b59265",
       "date": "2026-11-14",
       "by": "ci:trials",
@@ -111,22 +111,22 @@
       "repo": "umami-software/umami",
       "commit": "dbb8d606fbd4e99220fb83bcb4abad3e0f97f42a",
       "date": "2026-11-24",
-      "by": "bc-ea29f187-3967-5a13-bc80-7e7fc913c148",
-      "why": "pinned trial: audited by npm run trials in CI; recorded on the PR A worker's VM, and audited in the Nov 24 first-run sims"
+      "by": "ci:trials",
+      "why": "pinned trial: audited by npm run trials in CI; recorded on a disposable Linux VM"
     },
     {
       "repo": "uber-go/zap",
       "commit": "4892335e05f14bce8a98a69a577fcf3844a42623",
       "date": "2026-11-24",
-      "by": "bc-ea29f187-3967-5a13-bc80-7e7fc913c148",
-      "why": "pinned trial: audited by npm run trials in CI; recorded on the PR A worker's VM, audited in the Nov 24 first-run sims, and re-audited in field:batch-4 (2026-12-09)"
+      "by": "ci:trials",
+      "why": "pinned trial: audited by npm run trials in CI; recorded on a disposable Linux VM and re-audited in field:batch-4 (2026-12-09)"
     },
     {
       "repo": "Flexget/Flexget",
       "commit": "881fc079ba0f47eaa67ab7a34ec44477278c9bb9",
       "date": "2026-11-24",
-      "by": "bc-ea29f187-3967-5a13-bc80-7e7fc913c148",
-      "why": "pinned trial: audited by npm run trials in CI; recorded on the PR A worker's VM, and audited in the Nov 24 first-run sims"
+      "by": "ci:trials",
+      "why": "pinned trial: audited by npm run trials in CI; recorded on a disposable Linux VM"
     },
     {
       "repo": "sindresorhus/slugify",
