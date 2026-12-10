@@ -14,6 +14,7 @@ export interface BranchProtectionSnapshot {
   allowForcePushes: boolean;
   allowDeletions?: boolean;
   enforceAdmins?: boolean;
+  sourceLabel?: string;
 }
 
 export interface BranchProtectionReport {
@@ -1331,7 +1332,7 @@ export function evaluateBlastRadius(tree: string, profile: Pick<Profile, "ciFile
     for (const detail of branchProtection.issues) {
       issues.push({
         area: "branch_protection",
-        file: branchProtection.sourceFile ?? ".github/rulesets",
+        file: branchProtection.sourceFile ?? opts.branchProtection?.sourceLabel ?? ".github/rulesets",
         detail,
         severity: branchProtection.outcome === "not_met" ? "high" : "medium",
       });

@@ -773,6 +773,7 @@ async function cmdOutcomes(a: Args): Promise<void> {
   let defaultBranch: string | null = null;
   let inputCiAtHead: { repoSlug?: string; checkRuns?: RawCheckRun[]; commitStatuses?: RawCommitStatus[] } | null = null;
   let originData: OriginCollectionResult | null = null;
+  let hydrationStats: { hydrated: number; skipped: number; skippedByBudget: number; failed: number } | null = null;
   const input = opt(a, "input");
   if (input) {
     const inputPath = resolve(input);
@@ -798,6 +799,7 @@ async function cmdOutcomes(a: Args): Promise<void> {
         windowDays: fetchDays,
         maxPrs: MAX_PRS,
         reverts: rubric.outcomes.revertDays !== undefined,
+        useSearch: filter.labels.length > 0,
         commit: audit.repo.commit,
         defaultBranch: defaultBranch ?? "main",
         includeCiAndBp: rubric.level3.rule === "scored-0.3",
@@ -807,7 +809,7 @@ async function cmdOutcomes(a: Args): Promise<void> {
         const comps = audit.profile.components;
         const singleRoot = comps.length === 1 && comps[0].path === ".";
         if (!singleRoot && prs.length > 0) {
-          hydrateOriginAgentPrFiles(repo, prs, filter);
+          hydrationStats = await hydrateOriginAgentPrFiles(repo, prs, filter);
         }
       } else {
         prFetchError = originData.prs.error;
@@ -954,7 +956,20 @@ async function cmdOutcomes(a: Args): Promise<void> {
   const otherAgents = defaulted && o.agent.opened < rubric.outcomes.minRateN ? agentHistory(repo) : null;
   if (otherAgents) log(`The default filter (${filter.branchPrefixes.join(", ") || "no branch prefixes"}) found ${o.agent.opened} agent PRs, while the history shows ${otherAgents}. To count every agent's PRs, rerun with --branch-prefix cursor/,claude/,codex/,copilot/,devin/ --co-author cursor,claude,codex,copilot,devin.`);
   if (windowTruncated) log(`${forgeName} returned at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
-  if (o.filesIncomplete) log(`${o.filesIncomplete} agent ${o.filesIncomplete === 1 ? "PR changes" : "PRs change"} more files than ${forgeName} lists, so ${o.filesIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
+  if (o.filesIncomplete) {
+    if (source === "origin" && hydrationStats && hydrationStats.skipped > 0) {
+      const budgetSkipped = Math.min(o.filesIncomplete, hydrationStats.skippedByBudget);
+      const otherIncomplete = o.filesIncomplete - budgetSkipped;
+      if (budgetSkipped > 0) {
+        log(`${budgetSkipped} agent ${budgetSkipped === 1 ? "PR was" : "PRs were"} skipped by the file-hydration budget (${hydrationStats.hydrated} hydrated), so ${budgetSkipped === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
+      }
+      if (otherIncomplete > 0) {
+        log(`${otherIncomplete} agent ${otherIncomplete === 1 ? "PR didn't have its" : "PRs didn't have their"} changed file list hydrated from Origin, so ${otherIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
+      }
+    } else {
+      log(`${o.filesIncomplete} agent ${o.filesIncomplete === 1 ? "PR changes" : "PRs change"} more files than ${forgeName} lists, so ${o.filesIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
+    }
+  }
 }
 
 const SLOTS_HINT = "Narration picks ids from the report model, and the report writes the words from the audit's own records. Run `readiness status` for the choices, and say anything else in your reply.";
