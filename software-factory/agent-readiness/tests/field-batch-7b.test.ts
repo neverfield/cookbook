@@ -359,15 +359,19 @@ describe("Wave 7b Area 2: Cloud Agent VM env, fallbackFor honesty & runnable doc
     assert.equal(auditUnfrozen.evidence.find((e) => e.condition === "lockfile")?.result, "fail");
   });
 
-  test("K2 preserved: blocked primary repo install is never masked by a passing fallback repo install, while standalone own install still passes", () => {
-    const audit = makeAudit({ components: [{ id: "web", share: 0.5 }, { id: "worker", share: 0.5 }] });
-    audit.evidence = [];
-    audit.contract = [
-      { id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: "./init.sh", source: ".cursor/environment.json install", reason: "env", timeoutSec: 300 },
-      { id: "cmd-repo-frozen-install", kind: "install", component: "*", cwd: ".", command: "corepack pnpm install --frozen-lockfile", source: "readiness", reason: "fallback", timeoutSec: 300, fallbackFor: "cmd-repo-install" },
-      { id: "cmd-worker-install", kind: "install", component: "worker", cwd: "services/worker", command: "uv sync --frozen", source: "readiness", reason: "standalone python install", timeoutSec: 300 },
+  test("K2 preserved: real failing primary repo install is never masked by a passing fallback repo install, while blocked primary is rescued and standalone own install still passes", () => {
+    const baseContract = [
+      { id: "cmd-repo-install", kind: "install" as const, component: "*", cwd: ".", command: "./init.sh", source: ".cursor/environment.json install", reason: "env", timeoutSec: 300 },
+      { id: "cmd-repo-frozen-install", kind: "install" as const, component: "*", cwd: ".", command: "corepack pnpm install --frozen-lockfile", source: "readiness", reason: "fallback", timeoutSec: 300, fallbackFor: "cmd-repo-install" },
+      { id: "cmd-worker-install", kind: "install" as const, component: "worker", cwd: "services/worker", command: "uv sync --frozen", source: "readiness", reason: "standalone python install", timeoutSec: 300 },
     ];
-    addEvidence(audit, {
+
+    // Real primary repo install failure (not blocked) must fail `web` even if fallback passed,
+    // while standalone `worker` is judged solely on its own install.
+    const auditFail = makeAudit({ components: [{ id: "web", share: 0.5 }, { id: "worker", share: 0.5 }] });
+    auditFail.evidence = [];
+    auditFail.contract = baseContract;
+    addEvidence(auditFail, {
       checkId: "bootstrap.cold_replay",
       condition: "clean.install",
       component: "*",
@@ -379,7 +383,7 @@ describe("Wave 7b Area 2: Cloud Agent VM env, fallbackFor honesty & runnable doc
       summary: "pnpm install passed",
       exitCode: 0,
     });
-    addEvidence(audit, {
+    addEvidence(auditFail, {
       checkId: "bootstrap.cold_replay",
       condition: "clean.install",
       component: "*",
@@ -387,11 +391,17 @@ describe("Wave 7b Area 2: Cloud Agent VM env, fallbackFor honesty & runnable doc
       kind: "install",
       strength: "clean_replay",
       where: "disposable_vm",
-      result: "not_run",
-      blocked: "registry credentials not provided",
-      summary: "blocked",
+      result: "fail",
+      summary: "declared install failed",
+      exitCode: 1,
+      attribution: {
+        verdict: "repo",
+        basis: "faithful_run",
+        detail: "declared install exited 1 in clean replay",
+        grounds: [{ kind: "faithful_run", place: "disposable_vm", toolchain: "node 22", command: "unknown", signature: "exit 1" }],
+      },
     });
-    addEvidence(audit, {
+    addEvidence(auditFail, {
       checkId: "bootstrap.cold_replay",
       condition: "clean.install",
       component: "worker",
@@ -403,8 +413,38 @@ describe("Wave 7b Area 2: Cloud Agent VM env, fallbackFor honesty & runnable doc
       summary: "uv sync passed",
       exitCode: 0,
     });
-    assert.equal(componentStates(audit, rubric, "web")["clean.install"].state, "blocked");
-    assert.equal(componentStates(audit, rubric, "worker")["clean.install"].state, "met");
+    assert.equal(componentStates(auditFail, rubric, "web")["clean.install"].state, "not_met");
+    assert.equal(componentStates(auditFail, rubric, "worker")["clean.install"].state, "met");
+
+    // Blocked/not_run primary repo install IS rescued by a passing fallback repo install.
+    const auditBlocked = makeAudit({ components: [{ id: "web", share: 0.5 }, { id: "worker", share: 0.5 }] });
+    auditBlocked.evidence = [];
+    auditBlocked.contract = baseContract;
+    addEvidence(auditBlocked, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      component: "*",
+      contractId: "cmd-repo-frozen-install",
+      kind: "install",
+      strength: "clean_replay",
+      where: "disposable_vm",
+      result: "pass",
+      summary: "pnpm install passed",
+      exitCode: 0,
+    });
+    addEvidence(auditBlocked, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      component: "*",
+      contractId: "cmd-repo-install",
+      kind: "install",
+      strength: "clean_replay",
+      where: "disposable_vm",
+      result: "not_run",
+      blocked: "registry credentials not provided",
+      summary: "blocked",
+    });
+    assert.equal(componentStates(auditBlocked, rubric, "web")["clean.install"].state, "met");
   });
 
   test("active runnable app under apps/docs is not dropped as non-overridable and satellite share counts in partialCoverage", () => {
