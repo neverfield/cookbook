@@ -5,7 +5,7 @@ import { POETRY_ENV, VENV, poetryVersion, testGroups, venvBinOf } from "./langua
 import { bundleGemfileOfCommand, rubyLockfileFor } from "./languages/ruby.ts";
 import type { Rubric } from "./rubric.ts";
 import type { CommandKind, Component, ContractCommand, PackageManager, Profile, SafetyFinding } from "./types.ts";
-import { exists, fail, readText } from "./util.ts";
+import { containedPath, exists, fail, readText } from "./util.ts";
 import { ciCommands, ciEnvFor, ciTestScript, scriptCalled } from "./plan/ci.ts";
 import type { CiCommand } from "./plan/ci.ts";
 import { DELEGATES, readPackageJson } from "./profile.ts";
@@ -202,16 +202,26 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   const expandDeclaredText = (cmd: string): string => {
     const parts = [cmd];
     for (const m of cmd.matchAll(/(?:^|[\s;&|])(?:\.\/)?((?:\.cursor|scripts?)\/[\w./-]+\.(?:sh|bash|zsh))/g)) {
-      const p = join(tree, m[1]);
-      if (exists(p)) parts.push(readText(p));
+      try {
+        const p = containedPath(tree, [m[1]], ".cursor/environment.json");
+        if (exists(p)) parts.push(readText(p));
+      } catch {
+        continue;
+      }
     }
     return parts.join("\n");
+  };
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mentionsPath = (text: string, p: string): boolean => {
+    const norm = p.replace(/^\.\/|\/+$/g, "");
+    if (!norm || norm === ".") return false;
+    return new RegExp(`(?:^|[\\s/"'=:(\`])(?:\\./)?${escapeRe(norm)}(?:$|[\\s/"'=;)\`])`).test(text);
   };
   const declaredText = declared ? expandDeclaredText(declared) : "";
   const declaredCoversStandalone = (c: Component): boolean => {
     if (!declared) return false;
     if (c.path === ".") return true;
-    if (declaredText.includes(c.path) || declaredText.includes(c.id)) return true;
+    if (mentionsPath(declaredText, c.path)) return true;
     const pmOf = c.packageManager ?? null;
     if (c.language === "ts" || c.language === "js" || ["npm", "pnpm", "yarn", "bun"].includes(pmOf ?? "")) {
       return /\b(?:npm|pnpm|yarn|bun|corepack)\b/.test(declaredText);

@@ -136,8 +136,14 @@ export function repoLevel(levels: Map<string, LevelResult>, active: Set<string>)
   return { level: min, couldBe, setBy, ...(unproven ? { unproven } : {}), ...(undetermined ? { undetermined } : {}) };
 }
 
-// Under a rubric that counts them, changes no component holds (and excluded non-root satellites)
-// aren't assessed either.
+// Intrinsic non-product satellite reasons (plain docs, examples, samples, benchmarks, tooling,
+// shared configs, packaging shells). These are intentionally outside product coverage; only
+// excluded runnable-app satellites (or satellites excluded for scope/support reasons) count toward
+// unassessed coverage share.
+const PASSIVE_SATELLITE_REASON = /(?:documentation build|tests, samples or tooling|sample, demo or benchmark|shared config package|holds only tooling|packaging or a mobile platform shell|repo tooling)/i;
+
+// Under a rubric that counts them, changes no component holds (and excluded runnable-app
+// satellites, not intrinsic passive docs/examples/benchmarks) aren't assessed either.
 export function partialCoverage(
   rubric: Rubric,
   components: Component[],
@@ -148,7 +154,7 @@ export function partialCoverage(
   const unowned = counted ? (ownership?.unownedShare ?? 0) : 0;
   const satelliteShare = counted
     ? (satellites ?? [])
-        .filter((s) => s.path !== "." && (s.changeShare ?? 0) > 0)
+        .filter((s) => s.path !== "." && (s.changeShare ?? 0) > 0 && (s.excludedApp === true || !PASSIVE_SATELLITE_REASON.test(s.reason)))
         .reduce((sum, s) => sum + (s.changeShare ?? 0), 0)
     : 0;
   const unassessedShare = Math.min(1, Math.round((components.filter((c) => !c.assessed).reduce((s, c) => s + c.changeShare, 0) + unowned + satelliteShare) * 1000) / 1000);

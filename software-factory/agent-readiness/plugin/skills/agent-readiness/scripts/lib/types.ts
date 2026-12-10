@@ -98,7 +98,7 @@ export interface Profile {
   components: Component[];
   // Nested manifests deferred as tests, samples or tooling; never components while the repo has others.
   // changeShare is the satellite's own share, of changes no component holds.
-  satellites: { path: string; manifest: string | null; toolchain: string; reason: string; changeShare?: number }[];
+  satellites: { path: string; manifest: string | null; toolchain: string; reason: string; changeShare?: number; excludedApp?: boolean }[];
   // Workspace members built and tested only through another component's commands, such as packages
   // with no test script of their own that the workspace root's test runner covers.
   members?: { path: string; manifest: string; of: string; reason: string }[];

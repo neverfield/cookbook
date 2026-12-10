@@ -367,9 +367,10 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   const preferReplay = (list: Evidence[]) => latest(list.filter(replayed)) ?? latest(list);
   const repoInstall = preferReplay(evs.filter((e) => e.kind === "install" && (e.component === "*" || !e.component)));
   const ownInstall = preferReplay(evs.filter((e) => e.kind === "install" && e.component === componentId));
-  // A repo-wide install this machine blocked, such as another language's registry or python3-venv,
-  // doesn't shadow a component's own install result (pass, fail, or its own block); a repo-wide
-  // install that failed in the repo still holds.
+  // Components with their own direct (non-fallback) install are judged solely on their own install
+  // so an unrelated repo-wide `*` install (passing or failing for another ecosystem) neither masks
+  // nor shadows them. Otherwise, a repo-wide install this machine blocked doesn't shadow a fallback
+  // install, while a failing or blocked primary repo-wide install still holds (preserving K2).
   const repoBlocked = Boolean(repoInstall && (repoInstall.result === "blocked" || blockedBy(repoInstall)));
   const hasDirectOwnInstall = contract.some((c) => c.kind === "install" && c.component === componentId && !c.fallbackFor);
   const install = hasDirectOwnInstall

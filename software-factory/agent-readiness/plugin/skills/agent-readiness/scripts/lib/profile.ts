@@ -266,6 +266,7 @@ interface Hint {
   reason: string;
   folder: string;
   overridable: boolean;
+  excludedApp?: boolean;
 }
 
 interface HintContext extends LayoutOptions {
@@ -290,9 +291,9 @@ function satelliteHint(tree: string, m: FoundManifest, ctx: HintContext = {}): H
     const isRunnableDocsApp = Boolean(
       m.kind === "js"
         ? hasTestScript(docsPkg?.scripts) || Boolean(docsPkg?.scripts?.build)
-        : m.manifest,
+        : m.kind === "py",
     );
-    return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: isRunnableDocsApp };
+    return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: isRunnableDocsApp, ...(isRunnableDocsApp ? { excludedApp: true } : {}) };
   }
   const last = parts[parts.length - 1];
   if (last && SATELLITE_SUFFIX.test(last)) return { reason: `${last} looks like a sample, demo or benchmark rather than the product`, folder: m.dir, overridable: false };
@@ -316,11 +317,11 @@ export interface LayoutOptions {
 
 // A hint demotes a project to a satellite; ambiguous folder names such as plugins/ stay components
 // when the folder holds enough of the changes.
-function satelliteReason(tree: string, m: FoundManifest, opts: HintContext = {}): string | null {
+function satelliteDecision(tree: string, m: FoundManifest, opts: HintContext = {}): { reason: string; excludedApp?: boolean } | null {
   const hint = satelliteHint(tree, m, opts);
   if (!hint) return null;
   if (hint.overridable && opts.shareOf && opts.hintShare !== undefined && opts.shareOf(hint.folder) >= opts.hintShare) return null;
-  return hint.reason;
+  return { reason: hint.reason, ...(hint.excludedApp ? { excludedApp: true } : {}) };
 }
 
 // A manifest that only lists other projects, such as a Dart workspace's root pubspec.yaml.
@@ -349,14 +350,14 @@ function pickManifest(names: string[], preferred: string): string {
 // is still its own component, and so is a nested project the language builds apart, such as a nested
 // go.mod. Next to a root package of the same language, only nested packages with their own lockfile
 // count; a Python service next to a Node root can't be part of it.
-function discoverManifests(tree: string, files: string[], claimed: Claim[], hasRoot: boolean, rootPy: boolean, repoName: string, opts: LayoutOptions, seeds: FoundManifest[] = []): { found: FoundManifest[]; satellites: (FoundManifest & { reason: string })[] } {
+function discoverManifests(tree: string, files: string[], claimed: Claim[], hasRoot: boolean, rootPy: boolean, repoName: string, opts: LayoutOptions, seeds: FoundManifest[] = []): { found: FoundManifest[]; satellites: (FoundManifest & { reason: string; excludedApp?: boolean })[] } {
   const byDir = new Map<string, string[]>();
   for (const [dir, names] of namesByDir(files)) if (!skipSegment(dir, LOCKFILES.some((l) => names.includes(l)))) byDir.set(dir, names);
   const found: FoundManifest[] = [];
-  const satellites: (FoundManifest & { reason: string })[] = [];
+  const satellites: (FoundManifest & { reason: string; excludedApp?: boolean })[] = [];
   const add = (m: FoundManifest, ctx: HintContext) => {
-    const reason = m.dir === "." ? null : satelliteReason(tree, m, ctx);
-    if (reason) satellites.push({ ...m, reason });
+    const decision = m.dir === "." ? null : satelliteDecision(tree, m, ctx);
+    if (decision) satellites.push({ ...m, ...decision });
     else found.push(m);
   };
   for (const dir of [...byDir.keys()].sort((a, b) => (a === "." ? -1 : b === "." ? 1 : a.split("/").length - b.split("/").length || a.localeCompare(b)))) {
@@ -375,9 +376,9 @@ function discoverManifests(tree: string, files: string[], claimed: Claim[], hasR
     const free = (kind: "js" | "py") => !outer || (outer.kind !== "other" && outer.kind !== kind && (kind === "js" ? NODE_LOCKFILES : PY_LOCKFILES).some(has));
     if (dir !== "." && has("package.json") && free("js")) {
       const m: FoundManifest = { dir, kind: "js", manifest: `${dir}/package.json` };
-      const reason = satelliteReason(tree, m, ctx);
-      if (reason) {
-        satellites.push({ ...m, reason });
+      const decision = satelliteDecision(tree, m, ctx);
+      if (decision) {
+        satellites.push({ ...m, ...decision });
         continue;
       }
       if (!hasAnyRoot || NODE_LOCKFILES.some(has)) {
@@ -388,9 +389,9 @@ function discoverManifests(tree: string, files: string[], claimed: Claim[], hasR
     const py = pythonManifest(names);
     if (dir !== "." && py && free("py")) {
       const m: FoundManifest = { dir, kind: "py", manifest: `${dir}/${py}` };
-      const reason = satelliteReason(tree, m, ctx);
-      if (reason) {
-        satellites.push({ ...m, reason });
+      const decision = satelliteDecision(tree, m, ctx);
+      if (decision) {
+        satellites.push({ ...m, ...decision });
         continue;
       }
       if (!hasRoot || !rootPy || PY_LOCKFILES.some(has)) {
@@ -614,10 +615,13 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     const rootProject = Boolean(rootPkg) && !all.includes(".") && (rootRunsTests(rootPkg?.scripts) || rootTests(files, [...all, ...excludedDirs]));
     const wsCtx: HintContext = { ...opts, hasRoot: rootProject || all.includes("."), files };
     // Workspace members under tooling/ or examples/ are satellites too, unless nothing else exists.
-    const reasons = new Map(all.map((d) => [d, d === "." ? null : satelliteReason(tree, { dir: d, kind: "js", manifest: `${d}/package.json` }, wsCtx)]));
+    const reasons = new Map(all.map((d) => [d, d === "." ? null : satelliteDecision(tree, { dir: d, kind: "js", manifest: `${d}/package.json` }, wsCtx)]));
     const product = all.filter((d) => !reasons.get(d));
     const dirs = product.length ? product : all;
-    if (product.length) for (const d of all.filter((x) => reasons.get(x))) memberSatellites.push({ path: d, manifest: `${d}/package.json`, toolchain: "Node", reason: reasons.get(d)! });
+    if (product.length) for (const d of all.filter((x) => reasons.get(x))) {
+      const dec = reasons.get(d)!;
+      memberSatellites.push({ path: d, manifest: `${d}/package.json`, toolchain: "Node", ...dec });
+    }
     // The workspace root is a project of its own beside its members when it runs a test runner itself,
     // as an app at the root of a pnpm workspace does, or has tests of its own. Members with no test
     // script of their own are then built and tested through the root's test run.
@@ -660,12 +664,13 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     if (uvMembers.length && !/^\[project\]/m.test(pyproject(tree))) comps.pop();
     // Members under dev/, scripts/ or docs/ are tooling, as in a Node workspace, unless nothing else is.
     const uvCtx: HintContext = { ...opts, hasRoot: comps.some((c) => c.path === "."), files };
-    const uvReasons = new Map(uvMembers.map((d) => [d, satelliteReason(tree, { dir: d, kind: "py", manifest: `${d}/pyproject.toml` }, uvCtx)]));
+    const uvReasons = new Map(uvMembers.map((d) => [d, satelliteDecision(tree, { dir: d, kind: "py", manifest: `${d}/pyproject.toml` }, uvCtx)]));
     const uvProduct = uvMembers.some((d) => !uvReasons.get(d));
     for (const dir of uvMembers) {
       members.add(dir);
-      if (uvProduct && uvReasons.get(dir)) {
-        memberSatellites.push({ path: dir, manifest: `${dir}/pyproject.toml`, toolchain: "Python", reason: uvReasons.get(dir)! });
+      const dec = uvReasons.get(dir);
+      if (uvProduct && dec) {
+        memberSatellites.push({ path: dir, manifest: `${dir}/pyproject.toml`, toolchain: "Python", ...dec });
         continue;
       }
       const name = pyproject(join(tree, dir)).match(/^name\s*=\s*["']([^"']+)["']/m)?.[1];
@@ -745,7 +750,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     c.stack = stackOf(tree, c, rootPm, members.has(c.path) && c.path !== ".");
     if (!supported(c.stack) && !c.notAssessedReason) c.notAssessedReason = notSupportedReason(c.stack);
   }
-  const satelliteList: Profile["satellites"] = [...memberSatellites, ...(deferred ? [] : satellites.map((s) => ({ path: s.dir, manifest: s.manifest, toolchain: s.kind === "js" ? "Node" : s.kind === "py" ? "Python" : stack(s.stack!).label, reason: s.reason })))];
+  const satelliteList: Profile["satellites"] = [...memberSatellites, ...(deferred ? [] : satellites.map((s) => ({ path: s.dir, manifest: s.manifest, toolchain: s.kind === "js" ? "Node" : s.kind === "py" ? "Python" : stack(s.stack!).label, reason: s.reason, ...(s.excludedApp ? { excludedApp: true } : {}) })))];
   // Unsupported source with no manifest, such as infra/*.tf, is listed by its top-level folder,
   // next to a root package too, so the root doesn't take its share of changes.
   const rootOnly = comps.length > 0 && comps.every((c) => c.path === ".");

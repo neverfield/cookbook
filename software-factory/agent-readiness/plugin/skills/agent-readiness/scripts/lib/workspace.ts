@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { readdirSync, realpathSync, statSync, statfsSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync, statfsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { showFromBranch } from "./history.ts";
 import { removeTree, tempDir, tryRemoveTree } from "./teardown.ts";
@@ -605,34 +605,84 @@ export function exportTree(repo: string, commit: string, dest: string): TreeInfo
   return exportTreeInternal(repo, commit, dest, seen);
 }
 
-// The audit tree's path is printed and anything can write to it, so every step that reads or
-// runs the repo starts again from the recorded commit. When `dest` is already an exported git
-// checkout at `commit` (with no submodules or remotes), reset and clean it in place instead of
-// wiping and re-cloning a multi-GB tree.
-export function refreshTree(repo: string, commit: string, dest: string): string {
+// Local `.git/config` keys that `git init` / `cloneCommit` legitimately writes. Any other key
+// (such as `filter.*`, `include.*`, `includeIf.*`, `core.hooksPath`, `core.fsmonitor`,
+// `core.sshCommand`, `core.attributesFile`, `diff.*`, `remote.*`) disqualifies in-place refresh
+// so untrusted audit-tree git configuration can never execute code during `refreshTree`.
+const SAFE_LOCAL_GIT_CONFIG_KEYS = new Set([
+  "core.repositoryformatversion",
+  "core.filemode",
+  "core.bare",
+  "core.logallrefupdates",
+  "core.ignorecase",
+  "core.precomposeunicode",
+  "core.symlinks",
+  "core.autocrlf",
+  "core.hidedotfiles",
+  "extensions.objectformat",
+]);
+
+function isSafeExportedGitDir(repo: string, commit: string, dest: string, hooks: string): boolean {
   const destGit = join(dest, ".git");
-  if (exists(destGit) && !exists(join(dest, ".gitmodules"))) {
-    let distinctRepo = true;
-    try {
-      const repoGit = join(repo, ".git");
-      if (exists(repoGit) && realpathSync(destGit) === realpathSync(repoGit)) distinctRepo = false;
-    } catch {
-      distinctRepo = false;
-    }
-    if (distinctRepo) {
-      const hooksDir = tempDir(cleanTempPrefix("nohooks", commit.slice(0, 7)));
-      try {
-        const hooks = hooksDir.path;
-        const head = treeGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], dest, hooks);
-        const remotes = treeGit(["remote"], dest, hooks);
-        if (head.ok && head.stdout.trim() === commit && remotes.ok && remotes.stdout.trim() === "") {
-          const resetOk = treeGit(["reset", "--hard", "-q", commit], dest, hooks).ok;
-          const cleanOk = resetOk && treeGit(["clean", "-fdx", "-q"], dest, hooks).ok;
-          if (cleanOk) return dest;
-        }
-      } finally {
-        hooksDir.dispose();
+  if (!exists(destGit) || exists(join(dest, ".gitmodules"))) return false;
+  try {
+    if (!lstatSync(destGit).isDirectory()) return false;
+    const repoGit = join(repo, ".git");
+    if (exists(repoGit) && realpathSync(destGit) === realpathSync(repoGit)) return false;
+    if (exists(join(destGit, "info", "attributes"))) return false;
+    const hooksPath = join(destGit, "hooks");
+    if (exists(hooksPath)) {
+      if (!lstatSync(hooksPath).isDirectory()) return false;
+      for (const entry of readdirSync(hooksPath)) {
+        if (!entry.endsWith(".sample")) return false;
+        if (lstatSync(join(hooksPath, entry)).isSymbolicLink()) return false;
       }
+    }
+    const cfgPath = join(destGit, "config");
+    if (!exists(cfgPath) || !lstatSync(cfgPath).isFile()) return false;
+  } catch {
+    return false;
+  }
+  const keys = treeGit(["config", "--local", "--no-includes", "--name-only", "--list"], dest, hooks);
+  if (!keys.ok) return false;
+  for (const raw of keys.stdout.split("\n")) {
+    const key = raw.trim().toLowerCase();
+    if (!key) continue;
+    if (!SAFE_LOCAL_GIT_CONFIG_KEYS.has(key)) return false;
+  }
+  const bare = treeGit(["config", "--local", "--no-includes", "--get", "core.bare"], dest, hooks);
+  if (bare.ok && bare.stdout.trim().toLowerCase() === "true") return false;
+  const head = treeGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], dest, hooks);
+  const headTree = treeGit(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"], dest, hooks);
+  const srcTree = git(["rev-parse", "--verify", "--quiet", `${commit}^{tree}`], repo);
+  const remotes = treeGit(["remote"], dest, hooks);
+  return (
+    head.ok &&
+    head.stdout.trim() === commit &&
+    headTree.ok &&
+    srcTree.ok &&
+    headTree.stdout.trim() === srcTree.stdout.trim() &&
+    remotes.ok &&
+    remotes.stdout.trim() === ""
+  );
+}
+
+// The audit tree's path is printed and anything can write to it, so every step that reads or
+// runs the repo starts again from the recorded commit. When `dest` is already a verified clean
+// exported git checkout at `commit` (safe local config only, no attributes/hooks/remotes/submodules),
+// reset and clean it in place instead of wiping and re-cloning a multi-GB tree.
+export function refreshTree(repo: string, commit: string, dest: string): string {
+  if (exists(join(dest, ".git"))) {
+    const hooksDir = tempDir(cleanTempPrefix("nohooks", commit.slice(0, 7)));
+    try {
+      const hooks = hooksDir.path;
+      if (isSafeExportedGitDir(repo, commit, dest, hooks)) {
+        const resetOk = treeGit(["reset", "--hard", "-q", commit], dest, hooks).ok;
+        const cleanOk = resetOk && treeGit(["clean", "-ffdx", "-q"], dest, hooks).ok;
+        if (cleanOk) return dest;
+      }
+    } finally {
+      hooksDir.dispose();
     }
   }
   removeTree(dest);

@@ -1577,8 +1577,12 @@ const UNFROZEN_DECLARED_FLAG = /--no-frozen-lockfile\b|--frozen-lockfile\s*=\s*f
 function expandDeclaredInstallText(tree: string, cmd: ContractCommand): string {
   const parts = [cmd.command];
   for (const m of cmd.command.matchAll(/(?:^|[\s;&|])(?:\.\/)?((?:\.cursor|scripts?)\/[\w./-]+\.(?:sh|bash|zsh))/g)) {
-    const p = join(tree, m[1]);
-    if (exists(p)) parts.push(readText(p));
+    try {
+      const p = containedPath(tree, [m[1]], ".cursor/environment.json");
+      if (exists(p)) parts.push(readText(p));
+    } catch {
+      continue;
+    }
   }
   return parts.join("\n");
 }
@@ -1598,6 +1602,12 @@ function declaredInstallRunsFrozen(text: string, ecoId: string | undefined): boo
       return /\buv\s+sync\b[^\n]*(?:--frozen|--locked)\b/.test(text);
     case "poetry":
       return /\bpoetry\s+install\b/.test(text);
+    case "pip":
+      return /\b(?:pip3?|python3?\s+-m\s+pip)\s+install\b[^\n]*--require-hashes\b|\b(?:uv\s+pip\s+sync|pip-sync)\b/.test(text);
+    case "pipenv":
+      return /\bpipenv\s+(?:install\b[^\n]*--deploy\b|sync\b)/.test(text);
+    case "pdm":
+      return /\bpdm\s+(?:install\b[^\n]*--frozen-lockfile\b|sync\b)/.test(text);
     case "cargo":
       return /\bcargo\s+(?:fetch|build|test|check)\b[^\n]*--locked\b/.test(text);
     case "go":
@@ -1640,7 +1650,8 @@ export function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile,
           failWith("the declared install disables frozen lockfile enforcement");
         } else if (!declaredTexts.some((t) => declaredInstallRunsFrozen(t, compEco?.id))) {
           result = "not_run";
-          summary = "declared install ran without a verified frozen lockfile check for this component";
+          const pipHint = compEco?.id === "pip" ? " (for pip, pass --require-hashes with a hashed requirements file or use uv sync --frozen)" : "";
+          summary = `declared install ran without a verified frozen lockfile check for this component${pipHint}`;
         }
       }
     }

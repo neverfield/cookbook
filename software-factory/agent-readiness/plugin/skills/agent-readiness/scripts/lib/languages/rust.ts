@@ -533,10 +533,11 @@ export function crateNameForFile(tree: string, file: string): string | null {
 // (`-p <crate>`) so each fault doesn't rebuild/retest unrelated workspace members.
 export function scopeCargoCommandToCrate(command: string, crateName: string): string | null {
   if (!/^[\w.-]+$/.test(crateName)) return null;
+  if (/[|&;<>]/.test(command)) return null;
   if (!/\bcargo\s+(?:check|test)\b/.test(command)) return null;
   if (/(?:^|\s)(?:-p|--package)(?:\s|=)/.test(command)) return null;
-  if (/(?:^|\s)--workspace(?:\s|$)/.test(command)) {
-    return command.replace(/--workspace\b/, `-p ${crateName}`);
+  if (/(?:^|\s)(?:--workspace|--all)(?:\s|$)/.test(command)) {
+    return command.replace(/(?:--workspace|--all)\b/, `-p ${crateName}`);
   }
   const sepIdx = command.indexOf(" -- ");
   if (sepIdx >= 0) {

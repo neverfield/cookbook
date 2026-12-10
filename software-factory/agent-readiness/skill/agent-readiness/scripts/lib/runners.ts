@@ -588,21 +588,21 @@ function baseName(path: string): string {
   return idx < 0 ? path : path.slice(idx + 1);
 }
 
-function unwrapPackageScript(command: string, scripts?: Record<string, string>): { pm: "npm" | "pnpm" | "yarn" | "bun"; script: string } | null {
+function unwrapPackageScript(command: string, scripts?: Record<string, string>): { pm: "npm" | "pnpm" | "yarn" | "bun"; name: string; script: string } | null {
   if (!scripts) return null;
   const trimmed = command.trim();
   const npmMatch = trimmed.match(/^(?:corepack\s+)?npm\s+(?:test|t|run\s+([\w:.-]+)|run-script\s+([\w:.-]+))$/);
   if (npmMatch) {
     const name = npmMatch[1] ?? npmMatch[2] ?? "test";
     const script = scripts[name];
-    return script ? { pm: "npm", script: script.trim() } : null;
+    return script ? { pm: "npm", name, script: script.trim() } : null;
   }
   const otherMatch = trimmed.match(/^(?:corepack\s+)?(pnpm|yarn|bun)\s+(?:run\s+)?([\w:.-]+)$/);
   if (otherMatch) {
     const pm = otherMatch[1] as "pnpm" | "yarn" | "bun";
     const name = otherMatch[2];
     const script = scripts[name];
-    return script ? { pm, script: script.trim() } : null;
+    return script ? { pm, name, script: script.trim() } : null;
   }
   return null;
 }
@@ -705,7 +705,7 @@ function narrowDirect(command: string, cwd: string, tests: string[], opts: Narro
       const base = kept.join(" ");
       return {
         runner: "node-test",
-        command: relTests.length ? `${base} ${relTests.join(" ")}` : trimmed,
+        command: relTests.length ? `${base} ${relTests.join(" ")}` : base,
         targets: relTests,
       };
     }
@@ -815,6 +815,9 @@ export function narrowRunnerCommand(
     const scoped = narrowDirect(unwrapped.script, cwd, tests, opts);
     if (!scoped) return null;
     if (!scoped.command.startsWith(unwrapped.script)) {
+      // Replacing the package script with a direct runner invocation skips npm lifecycle hooks
+      // (`pre`/`post`, such as `pretest: tsc`). Refuse to unwrap when either hook is defined.
+      if (opts.scripts?.[`pre${unwrapped.name}`] || opts.scripts?.[`post${unwrapped.name}`]) return null;
       return scoped;
     }
     const trimmed = command.trim();

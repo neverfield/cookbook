@@ -128,16 +128,20 @@ const VENV_EXPORT_PREFIX = /^(export\s+(?:(?:PATH|VIRTUAL_ENV|PYTHONPATH)=[^\s;]
 
 const DIRECT_VITEST_SCRIPT = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:(?:npx|pnpm\s+exec|yarn|bunx)\s+)?(?:(?:\.\/)?node_modules\/\.bin\/)?vitest(?:\s+run)?(?:\s+-[-\w=.:]+)*$/;
 
-function readPackageScript(root: string | undefined, cwd: string, scriptName: string): string | null {
+function readPackageScripts(root: string | undefined, cwd: string): Record<string, string> | null {
   if (!root) return null;
   const pkgPath = join(root, cwd, "package.json");
   if (!exists(pkgPath)) return null;
   try {
     const pkg = JSON.parse(readText(pkgPath)) as { scripts?: Record<string, string> };
-    return pkg.scripts?.[scriptName]?.trim() || null;
+    return pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : null;
   } catch {
     return null;
   }
+}
+
+function readPackageScript(root: string | undefined, cwd: string, scriptName: string): string | null {
+  return readPackageScripts(root, cwd)?.[scriptName]?.trim() || null;
 }
 
 function isVitestPackageScript(root: string | undefined, cwd: string, scriptName: string): boolean {
@@ -171,8 +175,11 @@ export function scopedCommand(command: string, cwd: string, tests: string[], roo
     if (isVitestPackageScript(root, cwd, script)) {
       return pm === "npm" ? `${prefix}${body} -- ${rel.join(" ")}` : `${prefix}${body} ${rel.join(" ")}`;
     }
-    const scriptBody = readPackageScript(root, cwd, script);
-    if (scriptBody && /^(?:[\w./-]*\/)?node\s+[^\n]*--test\b/.test(scriptBody)) {
+    const scripts = readPackageScripts(root, cwd);
+    const scriptBody = scripts?.[script]?.trim() || null;
+    // Unwrapping `npm run <script>` to bare `node --test` skips npm lifecycle hooks (`pre`/`post`)
+    // and npm's injected env, so refuse when `pre<script>` or `post<script>` is defined (e.g. `pretest: tsc`).
+    if (scriptBody && !scripts?.[`pre${script}`] && !scripts?.[`post${script}`] && /^(?:[\w./-]*\/)?node\s+[^\n]*--test\b/.test(scriptBody)) {
       const narrowedNode = scopedCommand(scriptBody, cwd, tests);
       if (narrowedNode) return `${prefix}${narrowedNode}`;
     }

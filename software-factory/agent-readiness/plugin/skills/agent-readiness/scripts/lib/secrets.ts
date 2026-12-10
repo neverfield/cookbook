@@ -428,15 +428,20 @@ function isSyntheticServiceAccountJson(file: string, text: string): boolean {
 }
 
 export function secretFindings(file: string, text: string, notShipped: string | null, blockingClasses?: readonly SecretClass[], reviewClasses?: readonly SecretClass[]): SecretFinding[] {
-  const effectiveNotShipped = notShipped ?? (LOCALE_CATALOG_FILE.test(file) ? "locale catalog" : null);
+  const isLocaleCatalog = !notShipped && LOCALE_CATALOG_FILE.test(file);
   const lines = text.split("\n");
-  const inlineTests = !effectiveNotShipped && file.endsWith(".rs") ? rustTestLines(text) : null;
-  const inlineDocExamples = !effectiveNotShipped ? inlineDocExampleLines(file, lines) : null;
+  const inlineTests = !notShipped && file.endsWith(".rs") ? rustTestLines(text) : null;
+  const inlineDocExamples = !notShipped ? inlineDocExampleLines(file, lines) : null;
   const isConfigFile = CONFIG_FILE_EXT.test(file);
-  const syntheticSaJson = !effectiveNotShipped && isSyntheticServiceAccountJson(file, text);
+  const syntheticSaJson = !notShipped && isSyntheticServiceAccountJson(file, text);
   return scanText(text).map((hit) => {
     const line = lines[hit.line - 1] ?? "";
-    const where = effectiveNotShipped ?? (inlineTests?.has(hit.line - 1) ? "test" : inlineDocExamples?.has(hit.line - 1) ? "docs or example" : null);
+    // Locale catalogs only suppress generic_assignment labels (e.g. "Password", pseudo-localized UI
+    // strings); provider-shaped tokens, private keys, and URL credentials still block.
+    const where =
+      notShipped ??
+      (inlineTests?.has(hit.line - 1) ? "test" : inlineDocExamples?.has(hit.line - 1) ? "docs or example" : null) ??
+      (isLocaleCatalog && hit.class === "generic_assignment" ? "locale catalog" : null);
     const masked = hit.name ? `${hit.name} = "…" (${hit.length} characters)` : "";
     const base = { class: hit.class, type: hit.type, file, line: hit.line, masked, tracked: true as const, notShipped: where, ...(hit.name ? { name: hit.name } : {}) };
     if (where) return { ...base, blocking: false, rule: "secret-not-shipped" as const, detail: `${hit.type} in a ${where} file, listed for review` };
