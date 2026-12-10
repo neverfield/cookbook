@@ -1605,7 +1605,7 @@ export function buildReport(raw: ModelInput): ReportJson {
           component: e.component && e.component !== "*" ? e.component : null,
           ran: e.command ?? e.summary,
           where: e.result === "not_run" && !ranSomeFaults ? "not run" : evidenceLabel(rubric, e),
-          result: RECORD_WORD[verdictOf(e, rubric)],
+          result: e.result === "not_run" && e.exempt ? "not_run" : RECORD_WORD[verdictOf(e, rubric)],
           summary: blocked && e.result === "fail" ? `${e.kind ?? "step"} blocked: ${blocked}` : blocked && !e.summary.includes(blocked) ? `${e.summary}; blocked: ${blocked}` : e.summary,
           durationMs: e.result === "not_run" && !ranSomeFaults ? null : (e.durationMs ?? null),
           repro: reproOf(raw.audit, e),
