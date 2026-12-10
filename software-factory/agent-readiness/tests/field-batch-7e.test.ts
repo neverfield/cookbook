@@ -12,10 +12,11 @@ import {
   collectOriginOutcomesData,
   fetchOriginCiAtHead,
   fetchOriginPrs,
+  hydrateOriginAgentPrFiles,
   mapOriginPr,
 } from "../skill/agent-readiness/scripts/lib/origin.ts";
 import type { OriginCmdResult, OriginCmdRunner } from "../skill/agent-readiness/scripts/lib/origin.ts";
-import { isAgentPr, isBotPr, summarizeCohort } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
+import { computeOutcomes, isAgentPr, isBotPr, summarizeCohort } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
 import type { Filter } from "../skill/agent-readiness/scripts/lib/outcomes.ts";
 import { isBuildkitePipelineFile, isCiFile } from "../skill/agent-readiness/scripts/lib/plan/ci.ts";
 import { componentLevel } from "../skill/agent-readiness/scripts/lib/levels.ts";
@@ -74,6 +75,7 @@ describe("Wave 7e P0-1: Origin PR list schema, CI-at-HEAD search-safe fields, er
       assert.ok(jsonIdx >= 0, "main origin pr list must pass --json");
       const fields = args[jsonIdx + 1].split(",");
       assert.ok(!fields.includes("files"), "main origin pr list must omit files to avoid unified patch bloat");
+      assert.ok(!fields.includes("labels"), "non-search origin pr list rejects labels and must omit it");
       assert.ok(fields.includes("changedFiles"), "main origin pr list keeps changedFiles");
       assert.ok(fields.includes("ciState"), "non-search origin pr list keeps ciState");
       assert.ok(fields.includes("mergeCommitSha"), "non-search origin pr list keeps mergeCommitSha");
@@ -122,12 +124,113 @@ describe("Wave 7e P0-1: Origin PR list schema, CI-at-HEAD search-safe fields, er
     assert.equal(summary.medianFilesChanged, 4, "summarizeCohort uses changedFiles when files list is omitted");
     assert.equal(summary.medianDiffSize, 50);
     assert.ok(!ORIGIN_PR_LIST_FIELDS.split(",").includes("files"));
+    assert.ok(!ORIGIN_PR_LIST_FIELDS.split(",").includes("labels"));
   });
 
-  test("fetchOriginPrs computes truncated accurately when limit is exceeded inside vs outside window", () => {
+  test("Origin outcomes attribute byComponent for both single-root and multi-component repos", () => {
+    const recentDate = `${addDays(today(), -3)}T12:00:00Z`;
+    const filter: Filter = { branchPrefixes: ["cursor/"], labels: [], authors: [], coAuthorTrailers: [] };
+
+    // 1. Single-component root (".") repo: attributes directly without extra CLI calls.
+    const singlePrs = [
+      mapOriginPr({
+        number: 11,
+        headRef: "cursor/fix-a",
+        author: { id: "u1", kind: "user", displayName: "alice" },
+        status: "merged",
+        createdAt: recentDate,
+        mergedAt: recentDate,
+        changedFiles: 3,
+      }),
+      mapOriginPr({
+        number: 12,
+        headRef: "cursor/fix-b",
+        author: { id: "u2", kind: "user", displayName: "bob" },
+        status: "merged",
+        createdAt: recentDate,
+        mergedAt: recentDate,
+        changedFiles: 2,
+      }),
+    ];
+    const singleAudit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    singleAudit.profile!.components[0].path = ".";
+    const singleSnap = computeOutcomes(singlePrs, singleAudit.profile!.components, rubric, filter, 30, "origin");
+    assert.equal(singleSnap.agent.opened, 2);
+    assert.equal(singleSnap.byComponent.app.opened, 2, "single root component attributes filesIncomplete agent PRs directly");
+    assert.equal(singleSnap.filesIncomplete, undefined);
+
+    // 2. Multi-component repo: hydrateOriginAgentPrFiles hydrates ONLY agent PRs via `pr diff --name-only`
+    // (with fallback to `pr view --json files`) and produces non-zero byComponent counts.
+    const multiPrs = [
+      mapOriginPr({
+        number: 21,
+        headRef: "cursor/web-feature",
+        author: { id: "u1", kind: "user", displayName: "alice" },
+        status: "merged",
+        createdAt: recentDate,
+        mergedAt: recentDate,
+        changedFiles: 2,
+      }),
+      mapOriginPr({
+        number: 22,
+        headRef: "cursor/api-feature",
+        author: { id: "u2", kind: "user", displayName: "bob" },
+        status: "merged",
+        createdAt: recentDate,
+        mergedAt: recentDate,
+        changedFiles: 1,
+      }),
+      mapOriginPr({
+        number: 23,
+        headRef: "main/human-change",
+        author: { id: "u3", kind: "user", displayName: "carol" },
+        status: "merged",
+        createdAt: recentDate,
+        mergedAt: recentDate,
+        changedFiles: 5,
+      }),
+    ];
+    const seenCalls: string[][] = [];
+    const runCmd: OriginCmdRunner = (args) => {
+      seenCalls.push(args);
+      if (args[1] === "diff" && args[2] === "21") {
+        assert.ok(args.includes("--name-only"), "hydration prefers --name-only over full patch");
+        return fakeOk("apps/web/src/index.ts\napps/web/package.json\n");
+      }
+      if (args[1] === "diff" && args[2] === "22") {
+        return { ok: false, exitCode: 1, stdout: "", stderr: "transient diff error", notInstalled: false };
+      }
+      if (args[1] === "view" && args[2] === "22") {
+        assert.equal(args[args.indexOf("--json") + 1], "files");
+        return fakeOk(JSON.stringify({ files: [{ path: "services/api/src/server.ts" }] }));
+      }
+      throw new Error(`unexpected origin call: ${args.join(" ")}`);
+    };
+
+    const hydrated = hydrateOriginAgentPrFiles("/tmp", multiPrs, filter, { runCmd });
+    assert.equal(hydrated.hydrated, 2);
+    assert.equal(hydrated.skipped, 0);
+    assert.ok(!seenCalls.some((c) => c.includes("23")), "control PRs must not be hydrated");
+
+    const multiAudit = makeAudit({
+      components: [
+        { id: "web", share: 0.5 },
+        { id: "api", share: 0.5 },
+      ],
+    });
+    multiAudit.profile!.components[0].path = "apps/web";
+    multiAudit.profile!.components[1].path = "services/api";
+    const multiSnap = computeOutcomes(multiPrs, multiAudit.profile!.components, rubric, filter, 30, "origin");
+    assert.equal(multiSnap.byComponent.web.opened, 1);
+    assert.equal(multiSnap.byComponent.api.opened, 1);
+    assert.equal(multiSnap.filesIncomplete, undefined);
+  });
+
+  test("fetchOriginPrs computes truncated accurately across full, exact-boundary, and out-of-order batches", () => {
     const recentDate = `${addDays(today(), -2)}T12:00:00Z`;
     const oldDate = `${addDays(today(), -90)}T12:00:00Z`;
 
+    // All maxPrs+1 inside window -> truncated
     const allRecent: OriginCmdRunner = () =>
       fakeOk(
         JSON.stringify([
@@ -140,6 +243,33 @@ describe("Wave 7e P0-1: Origin PR list schema, CI-at-HEAD search-safe fields, er
     assert.equal(rTrunc.truncated, true);
     assert.equal(rTrunc.prs.length, 2);
 
+    // Exactly maxPrs inside window and the (maxPrs+1)-th PR is older than since -> NOT truncated
+    const exactBoundary: OriginCmdRunner = () =>
+      fakeOk(
+        JSON.stringify([
+          { number: 3, headRef: "a", status: "open", createdAt: recentDate },
+          { number: 2, headRef: "b", status: "open", createdAt: recentDate },
+          { number: 1, headRef: "c", status: "open", createdAt: oldDate },
+        ]),
+      );
+    const rExact = fetchOriginPrs("/tmp", "acme/app", 30, 2, { reverts: false, runCmd: exactBoundary });
+    assert.equal(rExact.truncated, false);
+    assert.equal(rExact.prs.length, 2);
+
+    // Out-of-order updatedAt list: older PR appears first while list[maxPrs] is still in window -> truncated
+    const outOfOrder: OriginCmdRunner = () =>
+      fakeOk(
+        JSON.stringify([
+          { number: 3, headRef: "a", status: "open", createdAt: oldDate },
+          { number: 2, headRef: "b", status: "open", createdAt: recentDate },
+          { number: 1, headRef: "c", status: "open", createdAt: recentDate },
+        ]),
+      );
+    const rOutOfOrder = fetchOriginPrs("/tmp", "acme/app", 30, 2, { reverts: false, runCmd: outOfOrder });
+    assert.equal(rOutOfOrder.truncated, true);
+    assert.equal(rOutOfOrder.prs.length, 2);
+
+    // Crosses boundary with fewer than maxPrs in window -> NOT truncated
     const crossesBoundary: OriginCmdRunner = () =>
       fakeOk(
         JSON.stringify([
@@ -391,6 +521,47 @@ describe("Wave 7e P0-2: fallback-install and sibling blocked install scoring inv
     const states = componentStates(audit, rubric, "pkg");
     assert.equal(states["clean.install"].state, "met");
   });
+
+  test("undetermined sibling install in the same scope is not masked by a passing install", () => {
+    const audit = makeAudit({ components: [{ id: "pkg", share: 1 }] });
+    audit.evidence = [];
+    audit.contract = [
+      { id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: "./init.sh", source: ".cursor/environment.json install", reason: "declared install", timeoutSec: 300 },
+      { id: "cmd-repo-frozen-install", kind: "install", component: "*", cwd: ".", command: "pnpm install --frozen-lockfile", source: "readiness", reason: "fallback", timeoutSec: 300, fallbackFor: "cmd-repo-install" },
+    ];
+    addEvidence(audit, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      component: "*",
+      contractId: "cmd-repo-frozen-install",
+      kind: "install",
+      strength: "clean_replay",
+      where: "disposable_vm",
+      result: "pass",
+      summary: "pnpm install passed",
+      exitCode: 0,
+    });
+    addEvidence(audit, {
+      checkId: "bootstrap.cold_replay",
+      condition: "clean.install",
+      component: "*",
+      contractId: "cmd-repo-install",
+      kind: "install",
+      strength: "clean_replay",
+      where: "disposable_vm",
+      result: "fail",
+      summary: "ambiguous install failure",
+      exitCode: 1,
+      attribution: {
+        verdict: "undetermined",
+        basis: "faithful_run",
+        detail: "install failed with undetermined cause",
+      },
+    });
+
+    const states = componentStates(audit, rubric, "pkg");
+    assert.equal(states["clean.install"].state, "unknown");
+  });
 });
 
 describe("Wave 7e P2-1: Buildkite test/fixture subdirectories excluded under .buildkite/", () => {
@@ -474,6 +645,18 @@ describe("Wave 7e P2-2: declaredScriptEscape preserves shell-fed heredoc bodies"
         "\tcd /var/live-repo && npm ci",
         "\tEOF",
       ].join("\n"),
+      "scripts/inline-env-bash-heredoc.sh": [
+        "#!/usr/bin/env bash",
+        "FOO=1 BAR=two bash <<EOF",
+        "cd /var/live-repo && npm ci",
+        "EOF",
+      ].join("\n"),
+      "scripts/piped-inline-env-heredoc.sh": [
+        "#!/usr/bin/env bash",
+        "cat <<EOF | FOO=1 bash",
+        "cd /var/live-repo && npm ci",
+        "EOF",
+      ].join("\n"),
       "scripts/cat-doc-heredoc.sh": [
         "#!/usr/bin/env bash",
         "cat > notes.txt <<EOF",
@@ -499,6 +682,8 @@ describe("Wave 7e P2-2: declaredScriptEscape preserves shell-fed heredoc bodies"
       assert.ok(declaredScriptEscape(dir, mk("scripts/sh-quoted-heredoc.sh"), "/var/live-repo"), "sh -eu <<'END' body must be inspected");
       assert.ok(declaredScriptEscape(dir, mk("scripts/piped-heredoc.sh"), "/var/live-repo"), "cat <<EOF | bash body must be inspected");
       assert.ok(declaredScriptEscape(dir, mk("scripts/env-zsh-heredoc.sh"), "/var/live-repo"), "env /bin/zsh <<-EOF body must be inspected");
+      assert.ok(declaredScriptEscape(dir, mk("scripts/inline-env-bash-heredoc.sh"), "/var/live-repo"), "FOO=1 bash <<EOF body must be inspected");
+      assert.ok(declaredScriptEscape(dir, mk("scripts/piped-inline-env-heredoc.sh"), "/var/live-repo"), "cat <<EOF | FOO=1 bash body must be inspected");
       assert.equal(declaredScriptEscape(dir, mk("scripts/cat-doc-heredoc.sh"), "/var/live-repo"), null, "non-shell cat <<EOF body stays stripped");
       assert.equal(declaredScriptEscape(dir, mk("scripts/python-heredoc.sh"), "/var/live-repo"), null, "non-shell python3 <<EOF body stays stripped");
     } finally {
