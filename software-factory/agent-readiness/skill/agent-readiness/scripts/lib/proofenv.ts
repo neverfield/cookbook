@@ -85,7 +85,6 @@ export const thisMachine = (): MachineProbe => ({
 type Sign = { kind: VmDetection["kind"]; name: string; seen: (m: MachineProbe) => boolean };
 const CLEAR_SIGNS: Sign[] = [
   { kind: "cursor_cloud_agent", name: "a cloud agent pod cgroup", seen: (m) => m.env.CURSOR_AGENT === "1" && (/(?:^|\/)pod-[a-z0-9-]+\b/i.test(m.read("/proc/1/cgroup")) || /(?:^|\/)cursor-agent(?:\/|$)/i.test(m.read("/proc/self/cgroup"))) },
-  { kind: "cursor_cloud_agent", name: "CURSOR_AGENT with a minimal container init (tini) as process 1", seen: (m) => m.env.CURSOR_AGENT === "1" && (m.read("/proc/1/cmdline").split("\0")[0]?.endsWith("/tini") ?? false) },
   { kind: "cursor_cloud_agent", name: "CURSOR_CLOUD_AGENT environment variable", seen: (m) => m.env.CURSOR_CLOUD_AGENT === "1" || m.env.CURSOR_CLOUD_AGENT === "true" },
   { kind: "container", name: "/.dockerenv", seen: (m) => m.isFile("/.dockerenv") },
   { kind: "container", name: "/run/.containerenv", seen: (m) => m.isFile("/run/.containerenv") },
