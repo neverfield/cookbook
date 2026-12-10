@@ -219,7 +219,7 @@ function repoName(repo: string): string {
   const remote = git(["config", "--get", "remote.origin.url"], repo);
   if (remote.ok && remote.stdout.trim()) {
     const raw = remote.stdout.trim().replace(/\/+$/, "");
-    // Local filesystem clone remote (e.g. /agent/repos/everysphere or file:///...): use the repo slug.
+    // Local filesystem clone remote (e.g. /repos/acme-monorepo or file:///...): use the repo slug.
     if (raw.startsWith("/") || raw.startsWith("file://")) {
       const slug = raw.replace(/^file:\/\//, "").replace(/\.git$/, "").split("/").filter(Boolean).pop();
       if (slug) return slug;
