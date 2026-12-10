@@ -7,11 +7,11 @@
     "rubric": "2027-01"
   },
   "binding": {
-    "commit": "8170a106c65de3cd464d8512f99b1bccb49f403d",
-    "scriptsDigest": "b42837904365a5e39f318210994c431d606713e66a0658dcd5f87a0bf8ed636c",
+    "commit": "c14279fecf417c902955f81423079705e09b4354",
+    "scriptsDigest": "d3131b592cddcfb46bdf0cff7271887fb2195cd56a6214ef74b4aaa5a2a9f0fb",
     "scoringDigest": "daffbf1c8b552d20c1b14f735def1523eb5dfe845eb0a326885c325512284427",
     "rubricDigest": "13f2fa84fa4b394e9deb50e76bba07b3c80f6bd016a6924f6c31fb5a226c1b6c",
-    "scripts": "c18b0fb91e6c4aba",
+    "scripts": "b1a559290cb42355",
     "rubric": "476fa624e4b8236f",
     "evals": "a3bb14ed882dc463",
     "dirty": false
@@ -27,13 +27,13 @@
     "releaseManifestAndParity": {
       "status": "pass",
       "command": "npm run release-manifest -- --check && diff -qr skill/agent-readiness plugin/skills/agent-readiness",
-      "summary": "RELEASE.json version (0.3.1), tag (agent-readiness-v0.3.1), candidate (true), scriptsDigest (b42837904365a5e39f318210994c431d606713e66a0658dcd5f87a0bf8ed636c), plugin manifests, and byte-for-byte skill/plugin mirror parity all verified clean."
+      "summary": "RELEASE.json version (0.3.1), tag (agent-readiness-v0.3.1), candidate (true), scriptsDigest (d3131b592cddcfb46bdf0cff7271887fb2195cd56a6214ef74b4aaa5a2a9f0fb), plugin manifests, and byte-for-byte skill/plugin mirror parity all verified clean."
     },
     "examples": {
       "status": "pass",
       "command": "npm run sample && SA_READINESS_VM_DETECT=off node --test tests/citations.test.ts",
       "files": 16,
-      "summary": "All 16 examples/sample-report* files regenerated against 0.3.1 candidate (scriptsDigest b4283790...); tests/citations.test.ts 4/4 PASS."
+      "summary": "All 16 examples/sample-report* files regenerated against 0.3.1 candidate (scriptsDigest d3131b59...); tests/citations.test.ts 4/4 PASS."
     },
     "goldens": {
       "status": "pass",
@@ -45,32 +45,32 @@
     "unitTests": {
       "status": "pass",
       "command": "SA_READINESS_VM_DETECT=off SA_TEST_SHARD=k/5 npm test",
-      "dockerCommit": "8170a106c65de3cd464d8512f99b1bccb49f403d",
+      "dockerCommit": "c14279fecf417c902955f81423079705e09b4354",
       "dockerPassed": 2243,
       "dockerTotal": 2243,
       "files": 127,
       "suites": 515,
-      "summary": "Full 5-shard offline Docker unit test suite at 8170a106: 2,243/2,243 passed (127 test files, 515 suites, 0 fail, 0 skipped, 0 todo; no-skips.sh 5/5 PASS; test-shards.ts --expect-shards 5 PASS)."
+      "summary": "Full 5-shard offline Docker unit test suite at c14279fe: 2,243/2,243 passed (127 test files, 515 suites, 0 fail, 0 skipped, 0 todo; no-skips.sh 5/5 PASS; test-shards.ts --expect-shards 5 PASS)."
     },
     "instrumentFreeze": {
       "status": "pass",
       "command": "node --experimental-strip-types --no-warnings support/tools/instrument-freeze.ts --base 850a9f64 --head HEAD",
       "knownFailures": 0,
-      "summary": "All incremental commits passed instrument-freeze.ts with 0 asserting-less moves and 0 entries in tests/known-failures.json (28 trials, 1,257 asserted fields, 3,448 truth fields, 37 false-finding ceiling). Cumulative diff from 850a9f64 holds under the documented Instrument-freeze exceptions."
+      "summary": "All incremental commits passed instrument-freeze.ts with 0 asserting-less moves and 0 entries in tests/known-failures.json (28 trials, 1,257 asserted fields, 3,448 truth fields, 37 false-finding ceiling). Cumulative diff from 850a9f64 holds under the two explicit Instrument-freeze exceptions documented in the PR description."
     },
     "scriptedSmokeEvals": {
       "status": "pass",
       "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --arm scripted --tag smoke --repeats 1 --concurrency 4",
       "cases": 4,
-      "attestedCommit": "8170a106c65de3cd464d8512f99b1bccb49f403d",
-      "summary": "4/4 Docker scripted smoke cases passed at 8170a106 (fixtures/agents-md-drift, fixtures/healthy-node, fixtures/hidden-service, fixtures/tautological-tests; 95% CI 0.51 to 1, exit 0)."
+      "attestedCommit": "c14279fecf417c902955f81423079705e09b4354",
+      "summary": "4/4 Docker scripted smoke cases passed at c14279fe (fixtures/agents-md-drift, fixtures/healthy-node, fixtures/hidden-service, fixtures/tautological-tests; 95% CI 0.51 to 1, exit 0)."
     },
     "scriptedNegativeEvals": {
       "status": "pass",
       "command": "CURSOR_API_KEY=\"\" SA_READINESS_VM_DETECT=off npm run evals -- --arm scripted --tag negative --repeats 1 --concurrency 4",
       "cases": 43,
-      "attestedCommit": "8170a106c65de3cd464d8512f99b1bccb49f403d",
-      "summary": "43/43 Docker scripted negative and honest-path eval cases passed at 8170a106 (keyless, 95% CI 0.918 to 1, exit 0)."
+      "attestedCommit": "c14279fecf417c902955f81423079705e09b4354",
+      "summary": "43/43 Docker scripted negative and honest-path eval cases passed at c14279fe (keyless, 95% CI 0.918 to 1, exit 0)."
     },
     "keyedSmokeEvals": {
       "status": "deferred_no_api_key",
@@ -100,10 +100,11 @@
       "liftOverScriptedPerCase": 0.198,
       "infraLossRate": 0,
       "judgePanel": [
-        "gemini-2.5-pro",
-        "gpt-5"
+        "redacted-judge-a",
+        "redacted-judge-b"
       ],
-      "driverModel": "claude-opus-4-6",
+      "driverModel": "redacted-driver",
+      "modelProvenance": "historical 0.3.0 release-check model identifiers redacted; re-record baseline with current public models before next keyed --release-check",
       "calibrationAgree": "28/30",
       "calibrationAuc": 1,
       "attestedCommit": "b2c1a6092c089097026c8822ea05cc4c8d173bb6",
@@ -114,12 +115,12 @@
         "rubric": "476fa624e4b8236f",
         "evals": "89324c7b77eee179"
       },
-      "carryForward": "carried forward from 0.3.0 stratified RELEASE PASS; 0.3.1 re-verified 2,243/2,243 Docker unit tests, 7/7 Docker goldens, 16/16 examples, 4/4 scripted smoke, and 43/43 scripted negative evals",
-      "summary": "Keyed stratified --release-check at 0.3.0 baseline achieved RELEASE PASS (187/188, 99.5%); carried forward into 0.3.1 candidate alongside fresh offline Docker unit tests (2,243/2,243), Docker goldens (7/7), scripted smoke (4/4), and scripted negative evals (43/43)."
+      "carryForward": "carried forward from 0.3.0 stratified RELEASE PASS (historical model identifiers redacted); 0.3.1 re-verified 2,243/2,243 Docker unit tests, 7/7 Docker goldens, 16/16 examples, 4/4 scripted smoke, and 43/43 scripted negative evals",
+      "summary": "Keyed stratified --release-check at 0.3.0 baseline achieved RELEASE PASS (187/188, 99.5%; historical model identifiers redacted so the baseline.ts instrument-mismatch guard requires re-recording with current public models); carried forward into 0.3.1 candidate alongside fresh offline Docker unit tests (2,243/2,243), Docker goldens (7/7), scripted smoke (4/4), and scripted negative evals (43/43)."
     },
     "blindHoldout": {
       "status": "waived",
-      "summary": "External steward blind holdout is waived for the 0.3.1 preview patch release (pre-1.0 Preview banner remains active; support/holdout/ protocol digests remain verified by tests/holdout.test.ts)."
+      "summary": "External steward blind holdout is waived for the 0.3.1 preview patch release (pre-1.0 Preview banner remains active). support/holdout/PROTOCOL.md had only a single personal-name word scrub (replaced with Maintainer, updating the frozen protocol digest from 83a26e58 to cff976f4 in support/holdout/frozen.json) with zero protocol or holdout-repo changes; tests/holdout.test.ts 19/19 PASS."
     }
   },
   "reproduce": {
