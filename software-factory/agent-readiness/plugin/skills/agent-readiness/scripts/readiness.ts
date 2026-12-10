@@ -11,7 +11,8 @@ import { addEvidence, recordObservation } from "./lib/evidence.ts";
 import { levelResult, truncateSummary } from "./lib/format.ts";
 import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
 import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
-import { ORIGIN_AUTH_HINT, detectForge, fetchOriginBranchProtection, fetchOriginCiAtHead, fetchOriginPrs } from "./lib/origin.ts";
+import { ORIGIN_AUTH_HINT, collectOriginOutcomesData, detectForge } from "./lib/origin.ts";
+import type { OriginCollectionResult } from "./lib/origin.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
 import { loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
 import { foreignLockfiles } from "./lib/languages/index.ts";
@@ -763,13 +764,15 @@ async function cmdOutcomes(a: Args): Promise<void> {
   const primaryLookback = policyOutcomes?.lookbackDays ?? lookbackPair[0];
   const maxLookback = Math.max(days, primaryLookback, lookbackPair[1]);
 
-  let prs;
+  let prs: Awaited<ReturnType<typeof fetchPrs>>["prs"] | null = null;
+  let prFetchError: string | null = null;
   let source: "gh" | "origin" | "file";
   let truncated = false;
   let reverts: { unavailable?: string; limited?: string } | undefined;
   let slug: string | null = null;
   let defaultBranch: string | null = null;
   let inputCiAtHead: { repoSlug?: string; checkRuns?: RawCheckRun[]; commitStatuses?: RawCommitStatus[] } | null = null;
+  let originData: OriginCollectionResult | null = null;
   const input = opt(a, "input");
   if (input) {
     const inputPath = resolve(input);
@@ -790,7 +793,20 @@ async function cmdOutcomes(a: Args): Promise<void> {
       if (!forge.authenticated) fail(forge.error ?? ORIGIN_AUTH_HINT);
       slug = opt(a, "repo-slug") ?? forge.slug ?? audit.repo.name;
       const fetchDays = isStatisticalL4 ? maxLookback : days;
-      ({ prs, truncated, reverts } = fetchOriginPrs(repo, slug, fetchDays, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
+      originData = collectOriginOutcomesData(repo, {
+        repoSlug: slug,
+        windowDays: fetchDays,
+        maxPrs: MAX_PRS,
+        reverts: rubric.outcomes.revertDays !== undefined,
+        commit: audit.repo.commit,
+        defaultBranch: defaultBranch ?? "main",
+        includeCiAndBp: rubric.level3.rule === "scored-0.3",
+      });
+      if (originData.prs.ok) {
+        ({ prs, truncated, reverts } = originData.prs);
+      } else {
+        prFetchError = originData.prs.error;
+      }
       source = "origin";
     } else {
       requireTier(audit, "external-systems", "Reading pull requests from GitHub");
@@ -801,11 +817,15 @@ async function cmdOutcomes(a: Args): Promise<void> {
       source = "gh";
     }
   }
-  const windowFrom = addDays(today(), -days);
-  const oldestFetched = prs.length > 0 ? prs[prs.length - 1].createdAt.slice(0, 10) : null;
-  const windowTruncated = isStatisticalL4 && truncated && oldestFetched !== null && oldestFetched <= windowFrom ? false : truncated;
-  audit.outcomes = computeOutcomes(prs, audit.profile.components, rubric, filter, days, source, lockPatterns(audit), windowTruncated, reverts);
+  let windowTruncated = false;
+  if (prs !== null) {
+    const windowFrom = addDays(today(), -days);
+    const oldestFetched = prs.length > 0 ? prs[prs.length - 1].createdAt.slice(0, 10) : null;
+    windowTruncated = isStatisticalL4 && truncated && oldestFetched !== null && oldestFetched <= windowFrom ? false : truncated;
+    audit.outcomes = computeOutcomes(prs, audit.profile.components, rubric, filter, days, source, lockPatterns(audit), windowTruncated, reverts);
+  }
 
+  let recordedCiOrBp = false;
   if (rubric.level3.rule === "scored-0.3") {
     const assessedComps = audit.profile.components.filter((c) => c.assessed);
     const localPassed =
@@ -815,9 +835,26 @@ async function cmdOutcomes(a: Args): Promise<void> {
         return st["clean.install"].state === "met" && st["clean.build"].state === "met" && st["clean.test"].state === "met" && st.commands.state !== "not_met";
       });
     if ((source === "gh" || source === "origin") && slug) {
-      const ciSnap = source === "origin" ? fetchOriginCiAtHead(repo, slug, audit.repo.commit) : await fetchCiAtHead(slug, audit.repo.commit);
-      audit.ciAtHead = evaluateCiAtHeadGround(ciSnap, localPassed);
-      const liveBp = source === "origin" ? fetchOriginBranchProtection(repo, defaultBranch ?? "main") : fetchBranchProtection(slug);
+      let ciSnap = originData?.ciAtHead ?? null;
+      if (source === "gh") {
+        try {
+          ciSnap = await fetchCiAtHead(slug, audit.repo.commit);
+        } catch (e) {
+          log(`Warning: CI-at-HEAD lookup failed (${(e as Error).message.split("\n")[0].slice(0, 180)}).`);
+        }
+      }
+      if (ciSnap) {
+        audit.ciAtHead = evaluateCiAtHeadGround(ciSnap, localPassed);
+        if (ciSnap.ciStatus !== "unavailable") recordedCiOrBp = true;
+      }
+      let liveBp = originData?.branchProtection ?? null;
+      if (source === "gh") {
+        try {
+          liveBp = fetchBranchProtection(slug);
+        } catch (e) {
+          log(`Warning: branch protection lookup failed (${(e as Error).message.split("\n")[0].slice(0, 180)}).`);
+        }
+      }
       if (liveBp && exists(local.tree)) {
         const br = evaluateBlastRadius(local.tree, audit.profile, { branchProtection: liveBp });
         audit.blastRadius = {
@@ -829,6 +866,7 @@ async function cmdOutcomes(a: Args): Promise<void> {
           codeowners: br.codeowners,
           ciPermissions: br.ciPermissions,
         };
+        recordedCiOrBp = true;
       }
     } else if (inputCiAtHead) {
       const ciSnap = summarizeCiAtHead(
@@ -841,7 +879,7 @@ async function cmdOutcomes(a: Args): Promise<void> {
     }
   }
 
-  if (isStatisticalL4) {
+  if (isStatisticalL4 && prs !== null) {
     const existingRoadmap = readRoadmap(p);
     const resolvedTargets = resolveSealedTeamTargets({
       rubric,
@@ -891,7 +929,13 @@ async function cmdOutcomes(a: Args): Promise<void> {
   }
 
   saveDraft(p, audit);
-  const o = audit.outcomes;
+  if (prFetchError) {
+    if (!recordedCiOrBp) fail(prFetchError);
+    log(`Warning: PR history lookup failed (${prFetchError}); saved CI-at-HEAD and branch protection.`);
+    return;
+  }
+  const o = audit.outcomes!;
+  const forgeName = source === "origin" ? "Origin" : "GitHub";
   log(`Outcomes ${o.window.from} to ${o.window.to}: ${o.agent.opened} agent PRs (${o.agent.merged} merged), ${o.control.opened} other PRs. Filter: ${JSON.stringify(filter)}.`);
   if (source === "file") log("Outcomes from a recorded PR file make this an eval audit: verify-seal won't accept it as a production result.");
   // The rubric's default filter names cursor/ branches only. When the history shows other agents'
@@ -899,8 +943,8 @@ async function cmdOutcomes(a: Args): Promise<void> {
   const defaulted = ["branch-prefix", "co-author", "label", "author"].every((k) => opt(a, k) === undefined);
   const otherAgents = defaulted && o.agent.opened < rubric.outcomes.minRateN ? agentHistory(repo) : null;
   if (otherAgents) log(`The default filter (${filter.branchPrefixes.join(", ") || "no branch prefixes"}) found ${o.agent.opened} agent PRs, while the history shows ${otherAgents}. To count every agent's PRs, rerun with --branch-prefix cursor/,claude/,codex/,copilot/,devin/ --co-author cursor,claude,codex,copilot,devin.`);
-  if (windowTruncated) log(`GitHub's search returns at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
-  if (o.filesIncomplete) log(`${o.filesIncomplete} agent ${o.filesIncomplete === 1 ? "PR changes" : "PRs change"} more files than GitHub lists, so ${o.filesIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
+  if (windowTruncated) log(`${forgeName} returned at most ${MAX_PRS} PRs and the window holds more, so Level 3 isn't measured from it. Pass a shorter --window-days.`);
+  if (o.filesIncomplete) log(`${o.filesIncomplete} agent ${o.filesIncomplete === 1 ? "PR changes" : "PRs change"} more files than ${forgeName} lists, so ${o.filesIncomplete === 1 ? "it isn't" : "they aren't"} counted toward any component.`);
 }
 
 const SLOTS_HINT = "Narration picks ids from the report model, and the report writes the words from the audit's own records. Run `readiness status` for the choices, and say anything else in your reply.";

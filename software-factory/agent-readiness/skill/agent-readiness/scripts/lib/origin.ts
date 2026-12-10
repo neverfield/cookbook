@@ -45,7 +45,7 @@ export interface ForgeDetection {
 
 export interface OriginActor {
   id?: string;
-  kind?: "user" | "service_account" | string;
+  kind?: "user" | "service_account" | "app" | string;
   displayName?: string;
   avatarUrl?: string;
 }
@@ -200,12 +200,20 @@ export function isOriginRemoteHost(host: string, configuredEndpointHost?: string
 }
 
 export function originCmd(args: string[], cwd?: string, timeoutMs = 120000): OriginCmdResult {
-  const r = spawnSync("origin", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs });
-  const notInstalled = Boolean(r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT");
-  const timedOut = Boolean(r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT");
-  const stderr = r.stderr ?? (timedOut ? "origin command timed out (ETIMEDOUT)" : r.error?.message ?? "");
+  const r = spawnSync("origin", args, { cwd, encoding: "utf8", maxBuffer: 128 * 1024 * 1024, timeout: timeoutMs });
+  const errCode = r.error ? (r.error as NodeJS.ErrnoException).code : undefined;
+  const notInstalled = errCode === "ENOENT";
+  const timedOut = errCode === "ETIMEDOUT";
+  const overflowed = errCode === "ENOBUFS";
+  const stderr =
+    r.stderr ||
+    (timedOut
+      ? "origin command timed out (ETIMEDOUT)"
+      : overflowed
+        ? "origin output exceeded maxBuffer (ENOBUFS)"
+        : (r.error?.message ?? ""));
   return {
-    ok: !notInstalled && !timedOut && r.status === 0,
+    ok: !notInstalled && !timedOut && !overflowed && r.status === 0,
     exitCode: r.status,
     stdout: r.stdout ?? "",
     stderr,
@@ -553,15 +561,20 @@ export function originCheckRunsToRaw(runs: readonly OriginCheckRun[]): RawCheckR
 export function mapOriginPr(pr: OriginPrJson): ExtendedPrRecord {
   const rawAuthor = pr.author;
   const authorName = (rawAuthor?.displayName || rawAuthor?.id || "").trim();
-  const isServiceAccount = rawAuthor?.kind === "service_account";
-  const author = isServiceAccount ? (authorName.startsWith("app/") ? authorName : `app/${authorName || "service-account"}`) : authorName;
+  const isAppOrServiceAccount = rawAuthor?.kind === "service_account" || rawAuthor?.kind === "app";
+  const author = isAppOrServiceAccount
+    ? authorName.startsWith("app/")
+      ? authorName
+      : `app/${authorName || (rawAuthor?.kind === "app" ? "app" : "service-account")}`
+    : authorName;
 
   const labels = Array.isArray(pr.labels)
     ? pr.labels.map((l) => (typeof l === "string" ? l : l?.name ?? "")).filter(Boolean)
     : [];
 
   const files = (pr.files ?? []).map((f) => f.path).filter(Boolean);
-  const filesIncomplete = typeof pr.changedFiles === "number" && pr.files ? files.length < pr.changedFiles : false;
+  const filesIncomplete =
+    typeof pr.changedFiles === "number" ? (pr.files ? files.length < pr.changedFiles : pr.changedFiles > 0) : false;
 
   const reviews = [...(pr.reviews ?? []), ...(pr.latestReviews ?? [])];
   const changesRequested =
@@ -598,6 +611,7 @@ export function mapOriginPr(pr: OriginPrJson): ExtendedPrRecord {
     ...(typeof pr.isDraft === "boolean" ? { isDraft: pr.isDraft } : {}),
     ...(typeof pr.additions === "number" ? { additions: pr.additions } : {}),
     ...(typeof pr.deletions === "number" ? { deletions: pr.deletions } : {}),
+    ...(typeof pr.changedFiles === "number" ? { changedFiles: pr.changedFiles } : {}),
     state: rawState,
     files,
     firstCheck,
@@ -620,7 +634,10 @@ function localFirstParentCommits(cwd: string, sinceDate: string, maxCommits = 10
   return out;
 }
 
-const ORIGIN_PR_LIST_FIELDS = [
+// Non-search `origin pr list` field set: omits `files` (which embeds full unified patches and can
+// overflow maxBuffer on large monorepos) and avoids `--search` (whose search endpoint rejects
+// mergedBy, mergeCommitSha, reviews, latestReviews, commits, files, and ciState).
+export const ORIGIN_PR_LIST_FIELDS = [
   "number",
   "title",
   "description",
@@ -641,24 +658,31 @@ const ORIGIN_PR_LIST_FIELDS = [
   "headSha",
   "baseSha",
   "url",
+  "labels",
   "reviews",
   "latestReviews",
   "reviewDecision",
   "commits",
-  "files",
   "ciState",
 ].join(",");
+
+// Search-safe fields accepted by `origin pr list --search`.
+export const ORIGIN_PR_SEARCH_CI_FIELDS = ["number", "headSha", "status"].join(",");
+export const ORIGIN_PR_CHECKS_FIELDS = ["id", "name", "headSha", "status", "conclusion", "detailsUrl"].join(",");
+
+export type OriginCmdRunner = (args: string[], cwd?: string, timeoutMs?: number) => OriginCmdResult;
 
 export function fetchOriginPrs(
   cwd: string,
   repoSlug: string,
   windowDays: number,
   maxPrs = 500,
-  opts: { reverts?: boolean } = {},
+  opts: { reverts?: boolean; runCmd?: OriginCmdRunner } = {},
 ): { prs: ExtendedPrRecord[]; truncated: boolean; reverts?: { unavailable?: string; limited?: string } } {
+  const run = opts.runCmd ?? originCmd;
   const since = addDays(today(), -windowDays);
-  const res = originCmd(
-    ["pr", "list", "--state", "all", "--limit", String(maxPrs + 1), "--search", `created:>=${since}`, "--json", ORIGIN_PR_LIST_FIELDS],
+  const res = run(
+    ["pr", "list", "--state", "all", "--limit", String(maxPrs + 1), "--json", ORIGIN_PR_LIST_FIELDS],
     cwd,
   );
   if (!res.ok) {
@@ -669,13 +693,16 @@ export function fetchOriginPrs(
   const raw = JSON.parse(res.stdout) as unknown;
   if (!Array.isArray(raw)) throw new Error("origin pr list did not return a JSON array");
   const list = raw as OriginPrJson[];
-  const truncated = list.length > maxPrs;
-  const bounded = list.slice(0, maxPrs);
+  const inWindow = list.filter((p) => typeof p?.createdAt === "string" && p.createdAt.slice(0, 10) >= since);
+  const hitLimitWhileInWindow =
+    list.length > maxPrs && list.slice(0, maxPrs).every((p) => typeof p?.createdAt === "string" && p.createdAt.slice(0, 10) >= since);
+  const truncated = inWindow.length > maxPrs || hitLimitWhileInWindow;
+  const bounded = inWindow.slice(0, maxPrs);
   const prs = bounded.map(mapOriginPr);
 
   if (!opts.reverts) return { prs, truncated };
   try {
-    const revRes = originCmd(
+    const revRes = run(
       ["pr", "list", "--state", "merged", "--limit", "200", "--search", `created:>=${since} Revert`, "--json", "number,title,description,mergedAt"],
       cwd,
     );
@@ -740,7 +767,13 @@ export function summarizeOriginCiForCommit(
   return summarizeCiAtHead(repoSlug, commit, originCheckRunsToRaw(selected), []);
 }
 
-export function fetchOriginCiAtHead(cwd: string, repoSlug: string, commit: string): CiAtHeadSnapshot {
+export function fetchOriginCiAtHead(
+  cwd: string,
+  repoSlug: string,
+  commit: string,
+  opts: { runCmd?: OriginCmdRunner } = {},
+): CiAtHeadSnapshot {
+  const run = opts.runCmd ?? originCmd;
   const unavailable = (error: string): CiAtHeadSnapshot => ({
     repoSlug,
     commit,
@@ -756,8 +789,8 @@ export function fetchOriginCiAtHead(cwd: string, repoSlug: string, commit: strin
   });
 
   if (!VALID_SHA.test(commit)) return unavailable(`invalid commit SHA ${commit}`);
-  const listRes = originCmd(
-    ["pr", "list", "--state", "all", "--search", commit, "--limit", "5", "--json", "number,headSha,mergeCommitSha,ciState"],
+  const listRes = run(
+    ["pr", "list", "--state", "all", "--search", commit, "--limit", "5", "--json", ORIGIN_PR_SEARCH_CI_FIELDS],
     cwd,
     30000,
   );
@@ -770,27 +803,145 @@ export function fetchOriginCiAtHead(cwd: string, repoSlug: string, commit: strin
     const prs = JSON.parse(listRes.stdout) as OriginPrJson[];
     if (!Array.isArray(prs)) return unavailable("origin pr list returned invalid JSON");
     const target = commit.toLowerCase();
-    const matched =
-      prs.find((p) => (p.headSha ?? "").toLowerCase() === target || (p.mergeCommitSha ?? "").toLowerCase() === target) ??
-      prs.find((p) => (p.headSha ?? "").toLowerCase().startsWith(target) || (p.mergeCommitSha ?? "").toLowerCase().startsWith(target)) ??
+    let matched: OriginPrJson | null =
+      prs.find((p) => (p.headSha ?? "").toLowerCase() === target) ??
+      prs.find((p) => (p.headSha ?? "").toLowerCase().startsWith(target)) ??
       null;
+
+    // Searching by a merge commit SHA returns the merged PR, whose search payload only carries
+    // `headSha` (not `mergeCommitSha`). Hydrate candidates via `origin pr view` only when needed.
+    if (!matched && prs.length > 0) {
+      for (const candidate of prs.slice(0, 5)) {
+        if (typeof candidate?.number !== "number") continue;
+        const viewRes = run(
+          ["pr", "view", String(candidate.number), "--json", "number,headSha,mergeCommitSha,ciState"],
+          cwd,
+          30000,
+        );
+        if (!viewRes.ok || !viewRes.stdout.trim()) continue;
+        try {
+          const viewed = JSON.parse(viewRes.stdout) as OriginPrJson;
+          const h = (viewed.headSha ?? "").toLowerCase();
+          const m = (viewed.mergeCommitSha ?? "").toLowerCase();
+          if (h === target || m === target || h.startsWith(target) || m.startsWith(target)) {
+            matched = viewed;
+            break;
+          }
+        } catch {
+          // Ignore malformed candidate view payload and continue checking remaining candidates.
+        }
+      }
+    }
+
     if (!matched) {
       return summarizeOriginCiForCommit(repoSlug, commit, null, []);
     }
-    let runs = flattenOriginCheckRuns(matched.ciState);
+
+    let runs: OriginCheckRun[] = [];
+    const checksRes = run(
+      ["pr", "checks", String(matched.number), "--json", ORIGIN_PR_CHECKS_FIELDS],
+      cwd,
+      30000,
+    );
+    if (checksRes.ok && checksRes.stdout.trim()) {
+      const parsedChecks = JSON.parse(checksRes.stdout) as unknown;
+      if (Array.isArray(parsedChecks)) runs = parsedChecks as OriginCheckRun[];
+    }
     if (runs.length === 0) {
-      const checksRes = originCmd(
-        ["pr", "checks", String(matched.number), "--json", "id,name,headSha,description,status,conclusion,detailsUrl,startedAt,completedAt,group"],
-        cwd,
-        30000,
-      );
-      if (checksRes.ok && checksRes.stdout.trim()) {
-        const parsedChecks = JSON.parse(checksRes.stdout) as unknown;
-        if (Array.isArray(parsedChecks)) runs = parsedChecks as OriginCheckRun[];
+      runs = flattenOriginCheckRuns(matched.ciState);
+      if (runs.length === 0 && !matched.ciState) {
+        const viewRes = run(
+          ["pr", "view", String(matched.number), "--json", "number,headSha,mergeCommitSha,ciState"],
+          cwd,
+          30000,
+        );
+        if (viewRes.ok && viewRes.stdout.trim()) {
+          const viewed = JSON.parse(viewRes.stdout) as OriginPrJson;
+          matched = { ...matched, ...viewed };
+          runs = flattenOriginCheckRuns(viewed.ciState);
+        }
       }
     }
     return summarizeOriginCiForCommit(repoSlug, commit, matched, runs);
   } catch (e) {
     return unavailable((e as Error).message.split("\n")[0].slice(0, 180));
   }
+}
+
+export interface OriginCollectionResult {
+  prs:
+    | { ok: true; prs: ExtendedPrRecord[]; truncated: boolean; reverts?: { unavailable?: string; limited?: string } }
+    | { ok: false; error: string };
+  ciAtHead: CiAtHeadSnapshot | null;
+  branchProtection: BranchProtectionSnapshot | null;
+  errors: { prs?: string; ciAtHead?: string; branchProtection?: string };
+}
+
+// Runs Origin PR history, CI-at-HEAD, and branch protection lookups in isolated try/catch blocks
+// so a transient failure in any single endpoint never aborts the other two.
+export function collectOriginOutcomesData(
+  cwd: string,
+  opts: {
+    repoSlug: string;
+    windowDays: number;
+    maxPrs: number;
+    reverts: boolean;
+    commit: string;
+    defaultBranch: string;
+    includeCiAndBp: boolean;
+  },
+  deps: {
+    fetchPrs?: typeof fetchOriginPrs;
+    fetchCiAtHead?: typeof fetchOriginCiAtHead;
+    fetchBranchProtection?: typeof fetchOriginBranchProtection;
+  } = {},
+): OriginCollectionResult {
+  const runPrs = deps.fetchPrs ?? fetchOriginPrs;
+  const runCi = deps.fetchCiAtHead ?? fetchOriginCiAtHead;
+  const runBp = deps.fetchBranchProtection ?? fetchOriginBranchProtection;
+  const errors: OriginCollectionResult["errors"] = {};
+
+  let prs: OriginCollectionResult["prs"];
+  try {
+    const res = runPrs(cwd, opts.repoSlug, opts.windowDays, opts.maxPrs, { reverts: opts.reverts });
+    prs = { ok: true, ...res };
+  } catch (e) {
+    const msg = (e as Error).message.split("\n")[0].slice(0, 200);
+    errors.prs = msg;
+    prs = { ok: false, error: msg };
+  }
+
+  let ciAtHead: CiAtHeadSnapshot | null = null;
+  let branchProtection: BranchProtectionSnapshot | null = null;
+  if (opts.includeCiAndBp) {
+    try {
+      ciAtHead = runCi(cwd, opts.repoSlug, opts.commit);
+      if (ciAtHead.ciStatus === "unavailable" && ciAtHead.error) errors.ciAtHead = ciAtHead.error;
+    } catch (e) {
+      const msg = (e as Error).message.split("\n")[0].slice(0, 200);
+      errors.ciAtHead = msg;
+      ciAtHead = {
+        repoSlug: opts.repoSlug,
+        commit: opts.commit,
+        ciStatus: "unavailable",
+        checks: [],
+        passed: 0,
+        failed: 0,
+        pending: 0,
+        cancelled: 0,
+        skipped: 0,
+        detail: `CI status at ${opts.commit.slice(0, 7)} is unavailable: ${msg}`,
+        error: msg,
+      };
+    }
+
+    try {
+      branchProtection = runBp(cwd, opts.defaultBranch);
+    } catch (e) {
+      errors.branchProtection = (e as Error).message.split("\n")[0].slice(0, 200);
+      branchProtection = null;
+    }
+  }
+
+  return { prs, ciAtHead, branchProtection, errors };
 }

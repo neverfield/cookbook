@@ -791,21 +791,34 @@ function isSafeAbsoluteDir(
   return { escaped: true, hitsSource: false };
 }
 
+const SHELL_HEREDOC_EXEC_RE =
+  /(?:^|[;&|(\n])\s*(?:(?:(?:\/[\w./-]*\/)?env\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*|(?:exec|command|time)\s+)*)(?:(?:\/[\w./-]*\/)?(?:ba|z|da|k|a)?sh|source|\.)(?:\s|$)/;
+
+const PIPE_TO_SHELL_RE =
+  /\|\s*(?:(?:(?:\/[\w./-]*\/)?env\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*|(?:exec|command|time)\s+)*)(?:\/[\w./-]*\/)?(?:ba|z|da|k|a)?sh(?:\s|$)/;
+
 function stripShellCommentsAndHeredocs(text: string): string {
   const lines = text.split("\n");
   const out: string[] = [];
-  let heredocEnd: { delim: string; stripTabs: boolean } | null = null;
+  let heredocEnd: { delim: string; stripTabs: boolean; keepBody: boolean } | null = null;
   for (const line of lines) {
     if (heredocEnd) {
       const candidate = heredocEnd.stripTabs ? line.replace(/^\t+/, "") : line;
-      if (candidate.trim() === heredocEnd.delim) heredocEnd = null;
+      if (candidate.trim() === heredocEnd.delim) {
+        heredocEnd = null;
+        continue;
+      }
+      if (heredocEnd.keepBody && !/^\s*#/.test(line)) out.push(line);
       continue;
     }
     if (/^\s*#/.test(line)) continue;
     out.push(line);
     const hd = line.match(/<<(-?)\s*(?:\\?['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?)/);
     if (hd && !/<<</.test(line)) {
-      heredocEnd = { delim: hd[2], stripTabs: hd[1] === "-" };
+      const beforeHd = line.slice(0, hd.index ?? 0);
+      const afterHd = line.slice((hd.index ?? 0) + hd[0].length);
+      const feedsShell = SHELL_HEREDOC_EXEC_RE.test(beforeHd) || PIPE_TO_SHELL_RE.test(afterHd);
+      heredocEnd = { delim: hd[2], stripTabs: hd[1] === "-", keepBody: feedsShell };
     }
   }
   return out.join("\n");
@@ -3703,15 +3716,18 @@ export function reapOrphans(runtimePref = "auto"): string[] {
   return [...(runtimePref === "none" ? [] : [...removeOrphanedContainers(), ...removeOrphanedNetworks()]), ...removeOrphanedTempDirs(), ...removeOrphanedTempDirs(cacheBase())];
 }
 
-// Keep doctor rows first so groundContext sees them; emit fallback and passing installs before
-// failing/blocked/not-run primary installs so a passing fallback or sibling install never masks
-// a failed/blocked primary install when clean.install reads the latest install row.
+// Keep doctor rows first so groundContext sees them; emit blocked/not-run declared primary
+// installs before their fallback installs so a passing fallback cleanly supersedes a blocked
+// declared install in chronological order, while keeping real failing primary installs last so
+// a genuine primary install failure is never masked (preserving K2).
 export function orderPhaseResults(results: PhaseResult[]): PhaseResult[] {
   const priority = (r: PhaseResult) => {
     if (r.cmd.kind === "doctor") return 0;
-    if (r.cmd.kind !== "install") return 4;
-    if (r.cmd.fallbackFor) return 1;
-    return r.status === "pass" && !r.blocked ? 2 : 3;
+    if (r.cmd.kind !== "install") return 5;
+    if (r.cmd.fallbackFor) return 2;
+    if (r.status === "pass" && !r.blocked) return 3;
+    if (r.blocked || r.status === "not_run") return 1;
+    return 4;
   };
   return results
     .map((r, i) => ({ r, i }))

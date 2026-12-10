@@ -31,7 +31,7 @@ export interface CiCommand {
 }
 
 const BUILDKITE_PIPELINE_YAML = /^\.buildkite\/(?:.+\/)?[^/]+\.ya?ml$/i;
-const BUILDKITE_EXCLUDED = /^\.buildkite\/tests?\//i;
+const BUILDKITE_EXCLUDED = /^\.buildkite\/(?:.+\/)?(?:tests?|testdata|fixtures?|__fixtures__|__tests__)\//i;
 
 // True when a YAML document declares a top-level `steps:` key (structural Buildkite pipeline check).
 export function hasBuildkiteTopLevelSteps(text: string): boolean {

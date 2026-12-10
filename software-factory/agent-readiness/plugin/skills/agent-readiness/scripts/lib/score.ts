@@ -364,20 +364,48 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   const evs = currentEvidence(audit);
   const contract = audit.contract;
   const states = {} as CompStates;
-  const preferReplay = (list: Evidence[]) => latest(list.filter(replayed)) ?? latest(list);
-  const repoInstall = preferReplay(evs.filter((e) => e.kind === "install" && (e.component === "*" || !e.component)));
-  const ownInstall = preferReplay(evs.filter((e) => e.kind === "install" && e.component === componentId));
+  const installVerdict = (e: Evidence) => verdictOf(e, rubric, "bootstrap.cold_replay");
+  const isRealFail = (e: Evidence | undefined) => {
+    if (!e) return false;
+    const v = installVerdict(e);
+    return v === "repo_fault" || v === "undetermined";
+  };
+  const isCleanPass = (e: Evidence | undefined) => Boolean(e && installVerdict(e) === "pass");
+  // Pick the decisive install evidence within one scope (repo-wide or component-owned):
+  // real failures always fail clean.install (preserving K2), whereas a passing install is never
+  // demoted by a sibling `not_run`/`blocked` install entry (e.g. a blocked declared install
+  // rescued by a passing fallback frozen install).
+  const selectInstall = (list: Evidence[]) => {
+    const replayPool = list.filter(replayed);
+    const pool = replayPool.length > 0 ? replayPool : list;
+    if (pool.length === 0) return undefined;
+    const latestByCmd = new Map<string, Evidence>();
+    for (const e of pool) latestByCmd.set(e.contractId ?? e.id, e);
+    const effective = [...latestByCmd.values()];
+    const realFail = latest(effective.filter((e) => isRealFail(e)));
+    if (realFail) return realFail;
+    const passing = latest(effective.filter((e) => isCleanPass(e)));
+    if (passing) return passing;
+    return latest(effective);
+  };
+  const repoInstall = selectInstall(evs.filter((e) => e.kind === "install" && (e.component === "*" || !e.component)));
+  const ownInstall = selectInstall(evs.filter((e) => e.kind === "install" && e.component === componentId));
   // Components with their own direct (non-fallback) install are judged solely on their own install
   // so an unrelated repo-wide `*` install (passing or failing for another ecosystem) neither masks
-  // nor shadows them. Otherwise, a repo-wide install this machine blocked doesn't shadow a fallback
-  // install, while a failing or blocked primary repo-wide install still holds (preserving K2).
-  const repoBlocked = Boolean(repoInstall && (repoInstall.result === "blocked" || blockedBy(repoInstall)));
+  // nor shadows them. Otherwise, real repo-wide or own failures hold (preserving K2), while a
+  // passing install (own or repo-wide fallback) is never demoted by a sibling blocked/not_run row.
   const hasDirectOwnInstall = contract.some((c) => c.kind === "install" && c.component === componentId && !c.fallbackFor);
   const install = hasDirectOwnInstall
     ? ownInstall
-    : ownInstall && (repoBlocked || !(repoInstall && repoInstall.result !== "pass"))
-      ? ownInstall
-      : (repoInstall ?? ownInstall);
+    : isRealFail(repoInstall)
+      ? repoInstall
+      : isRealFail(ownInstall)
+        ? ownInstall
+        : isCleanPass(ownInstall)
+          ? ownInstall
+          : isCleanPass(repoInstall)
+            ? repoInstall
+            : (ownInstall ?? repoInstall);
   states["clean.install"] = fromEvidence(rubric, install, "bootstrap.cold_replay", "the clean install hasn't run");
   const compLang = audit.profile?.components.find((c) => c.id === componentId)?.language;
   const builds = commandsFor(contract, componentId, "build", compLang);

@@ -1229,7 +1229,7 @@ export function auditBuildkitePermissions(file: string, text: string): WorkflowP
 }
 
 const BUILDKITE_PIPELINE_RE = /^\.buildkite\/(?:.+\/)?[^/]+\.ya?ml$/i;
-const BUILDKITE_EXCLUDED_RE = /^\.buildkite\/tests?\//i;
+const BUILDKITE_EXCLUDED_RE = /^\.buildkite\/(?:.+\/)?(?:tests?|testdata|fixtures?|__fixtures__|__tests__)\//i;
 
 export function checkCiPermissionsAndOidc(tree: string, ciFiles: string[]): CiPermissionsReport {
   const ghaEntries: { file: string; text: string }[] = [];

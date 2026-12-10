@@ -12,10 +12,11 @@ export interface Filter {
 }
 
 export interface ExtendedPrRecord extends PrRecord {
-  authorKind?: "user" | "service_account" | string;
+  authorKind?: "user" | "service_account" | "app" | string;
   isDraft?: boolean;
   additions?: number;
   deletions?: number;
+  changedFiles?: number;
   closedAt?: string | null;
 }
 
@@ -26,11 +27,11 @@ function authorMatchesFilter(prAuthor: string, filterAuthor: string, caseInsensi
   const a = caseInsensitive ? rawPr.toLowerCase() : rawPr;
   const f = caseInsensitive ? rawFilter.toLowerCase() : rawFilter;
   if (a === f) return true;
-  // Service accounts may be formatted as `app/<name>`; allow matching by raw `<name>` or `app/<name>`.
+  // App and service accounts may be formatted as `app/<name>`; allow matching by raw `<name>` or `app/<name>`.
   const stripApp = (s: string) => (s.toLowerCase().startsWith("app/") ? s.slice(4) : s);
   const aStripped = stripApp(a);
   const fStripped = stripApp(f);
-  return aStripped === f || a === fStripped;
+  return aStripped === fStripped || aStripped === f || a === fStripped;
 }
 
 export function isAgentPr(pr: PrRecord, f: Filter): boolean {
@@ -422,7 +423,7 @@ export function isBotPr(
   if (lower && AUTOMATION_BOT_PATTERNS.some((p) => lower.includes(p))) return true;
   // If the team explicitly tracks an agent bot identity in filter.authors, keep it as an agent PR.
   if (lower && filter.authors.some((a) => authorMatchesFilter(author, a, true))) return false;
-  if (pr.authorKind === "service_account") return true;
+  if (pr.authorKind === "service_account" || pr.authorKind === "app") return true;
   if (!author) return false;
   if (/\[bot\]$|^app\//i.test(author)) return true;
   return botAuthorPatterns.some((p) => lower.includes(p.toLowerCase()));
@@ -584,7 +585,9 @@ export function summarizeCohort(
     if (typeof pr.additions === "number" || typeof pr.deletions === "number") {
       diffSizes.push((pr.additions ?? 0) + (pr.deletions ?? 0));
     }
-    if (!pr.filesIncomplete && pr.files.length > 0) {
+    if (typeof pr.changedFiles === "number" && pr.changedFiles > 0) {
+      fileCounts.push(pr.changedFiles);
+    } else if (!pr.filesIncomplete && pr.files.length > 0) {
       fileCounts.push(pr.files.length);
     }
   }
