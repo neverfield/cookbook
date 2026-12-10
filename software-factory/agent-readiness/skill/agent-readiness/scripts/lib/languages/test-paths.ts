@@ -38,16 +38,27 @@ export function isTestFile(path: string, compPath?: string): boolean {
   return isNodeTestFile(target) || isPythonTestFile(target) || GENERIC_TEST_FILE.test(target);
 }
 
-// Folders that hold code the product doesn't ship: runnable examples, demos and samples and the
-// docs with their code snippets at the top of a component, and test data / E2E suites at any depth.
-// Planted faults, sensitive-path ownership and toolchain manifests read only what the product is
-// built from, so none of them reads these. A package path such as Java's src/main/java/com/example/
-// is product code, so the first kind counts only at the top.
-const NON_PRODUCT_TOP = /^(?:examples?|demos?|samples?|docs?(?:[-._]v?\d+)?|docs_src|documentation|codelabs?)\//i;
-const TEST_DATA_DIR = /(?:^|\/)(?:testdata|test[-_]data|e2e[-_][^/]+|[^/]+[-_]e2e|evals|benchmarks?)\//i;
+// Folders that hold code the product doesn't ship: runnable examples, demos and samples, eval
+// harnesses, benchmarks, and docs with their code snippets at the top of a component, and test
+// data / E2E suites at any depth. Planted faults, sensitive-path ownership and toolchain manifests
+// read only what the product is built from, so none of them reads these. A package path such as
+// Java's src/main/java/com/example/ or a product module under src/benchmark/ is product code, so
+// the first kind counts only at the top of the component (or top of a workspace package when called
+// repo-relative).
+const NON_PRODUCT_TOP = /^(?:examples?|demos?|samples?|docs?(?:[-._]v?\d+)?|docs_src|documentation|codelabs?|evals|benchmarks?)\//i;
+const WORKSPACE_EVAL_TOP = /^(?:packages|apps|services|libs|modules)\/[^/]+\/(?:evals|benchmarks?)\//i;
+const TEST_DATA_DIR = /(?:^|\/)(?:testdata|test[-_]data|e2e[-_][^/]+|[^/]+[-_]e2e)\//i;
 const EVAL_HARNESS_FILE = /\.eval\.(?:[cm]?[jt]s|[jt]sx|py)$/i;
 
-// `rel` is relative to the component (or the repo), so a component rooted in examples/ still counts.
-export function isNonProductPath(rel: string): boolean {
-  return NON_PRODUCT_TOP.test(rel) || TEST_DATA_DIR.test(rel) || EVAL_HARNESS_FILE.test(rel);
+// `rel` is relative to the component (or the repo when `compPath` is omitted), so a component
+// whose own root lives inside `examples/`, `evals/`, or `benchmarks/` still counts as product code.
+export function isNonProductPath(rel: string, compPath?: string): boolean {
+  const target = relToComp(rel, compPath);
+  const repoRelative = !compPath || compPath === ".";
+  return (
+    NON_PRODUCT_TOP.test(target) ||
+    (repoRelative && WORKSPACE_EVAL_TOP.test(target)) ||
+    TEST_DATA_DIR.test(target) ||
+    EVAL_HARNESS_FILE.test(target)
+  );
 }

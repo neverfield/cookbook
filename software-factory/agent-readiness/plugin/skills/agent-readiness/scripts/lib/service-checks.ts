@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { createConnection } from "node:net";
@@ -1312,11 +1313,17 @@ export function validateApiSpecText(path: string, kind: SpecKind, text: string):
   return { path, kind, ok: errors.length === 0, errors, version };
 }
 
-const CANONICAL_MIGRATION_SCRIPT = /^(?:db:migrate|migrate:(?:db|deploy|up|latest|run|apply)|migrations:(?:db|deploy|up|latest|run|apply)|(?:prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm):migrate)$/i;
+const CANONICAL_MIGRATION_SCRIPT = /^(?:db:migrate|migrate[:_-](?:db|deploy|up|latest|run|apply)|migrations[:_-](?:db|deploy|up|latest|run|apply)|(?:prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm):migrate)$/i;
 const DB_NAMESPACE_MIGRATION_SCRIPT = /^(?:db|prisma|drizzle|knex|typeorm|sequelize|kysely|mikro-orm):/i;
 const MIGRATION_TOKEN = /(?:^|[:_-])migrat(?:e|ions?)(?:$|[:_-])/i;
 const NON_APPLY_MIGRATION_SCRIPT = /(?:^|[:_-])(?:create|new|make|gen|generate|dev|down|rollback|revert|undo|reset|drop|status|diff|check|lint|test|seed|format|init|squash|dry|combine|concat|merge|bundle|export|dump|print|list|verify)(?:$|[:_-])/i;
+const NON_DB_MIGRATION_SCRIPT_NAME = /(?:^|[:_-])(?:media|assets?|content|images?|imgs?|photos?|videos?|files?|blobs?|s3|cdn|static|i18n|locales?|translations?|docs?|posts?|pages?|themes?|styles?|css|icons?|fonts?|config|settings?|state|flags?|routes?|urls?|links?|cache|logs?|analytics|metrics|v\d+[-_]to[-_]v\d+|[a-z0-9]+-to-[a-z0-9]+)(?:$|[:_-])/i;
+const NON_DB_MIGRATION_BODY = /\b(?:ng\s+update|nx\s+migrate|svelte-migrate|jscodeshift|codemod|next\s+codemod|@next\/codemod|@angular\/cli|migrate-only)\b/i;
+const CUSTOM_MIGRATION_SCRIPT_NAME = /^(?:migrate|migrations?|migrate[:_-](?:prod|production|staging|stage|local|ci|all|sql))$/i;
+const CUSTOM_DB_MIGRATION_BODY = /(?:^|[\s/'"`])(?:(?:db|database|sql|migrations?|prisma|drizzle|knex)\/[^\s'"]*(?:migrat|up|apply)|(?:scripts?|tools?|bin)\/[^\s'"]*migrat[^\s'"]*\.(?:[cm]?[jt]s|py|rb|sh))\b/i;
 const KNOWN_DB_MIGRATION_TOOL = /\b(?:prisma|drizzle-kit|knex|typeorm|sequelize(?:-cli)?|kysely|mikro-orm|dbmate|goose|atlas|alembic|flyway|liquibase|sqlx|umzug|node-pg-migrate|graphile-migrate|slonik|supabase\s+db|rails\s+db:migrate|manage\.py\s+migrate)\b/i;
+const MIGRATION_DIR_CANDIDATES = ["migrations", "db/migrations", "prisma/migrations", "supabase/migrations", "src/migrations", "sql/migrations", "database/migrations", "alembic/versions"];
+const MIGRATION_FILE_EXT = /\.(?:sql|[cm]?[jt]s|py|rb)$/i;
 const ROOT_MIGRATION_FILE = /^(?:supabase\/migrations|migrations|prisma\/migrations|db\/migrations)\/.+\.(?:sql|[cm]?[jt]s|py|rb)$/i;
 const DB_SIGNAL = /\b(?:prisma|drizzle|typeorm|sequelize|knex|alembic|sqlalchemy|django|activerecord|supabase|postgres|postgresql|mysql|sqlite|mariadb|mongo|mongodb|sqlx|diesel|gorm)\b/i;
 
@@ -1418,20 +1425,46 @@ function execJsMigrationTool(pm: JsPackageManager, toolCmd: string): string {
   }
 }
 
+function dirHasMigrationFiles(dir: string): boolean {
+  for (const rel of MIGRATION_DIR_CANDIDATES) {
+    const full = join(dir, rel);
+    if (!exists(full)) continue;
+    try {
+      const entries = readdirSync(full, { withFileTypes: true });
+      for (const e of entries) {
+        if (e.isFile() && MIGRATION_FILE_EXT.test(e.name)) return true;
+        if (e.isDirectory()) {
+          const sub = readdirSync(join(full, e.name));
+          if (sub.some((f) => MIGRATION_FILE_EXT.test(f))) return true;
+        }
+      }
+    } catch {
+      // Ignore unreadable directories.
+    }
+  }
+  return false;
+}
+
 export function detectMigrationCommand(
   tree: string,
   compPath: string,
   scripts: Record<string, string> = {},
   packageManager?: PackageManager | null,
+  opts: { hasMigrationFiles?: boolean } = {},
 ): string | null {
+  const dir = compPath === "." ? tree : join(tree, compPath);
+  const hasFiles = opts.hasMigrationFiles ?? dirHasMigrationFiles(dir);
   const names = Object.keys(scripts);
+  const isNonDb = (name: string) => {
+    const body = scripts[name] ?? "";
+    return NON_DB_MIGRATION_SCRIPT_NAME.test(name) || NON_DB_MIGRATION_BODY.test(body);
+  };
   const migScript =
-    names.find((k) => CANONICAL_MIGRATION_SCRIPT.test(k)) ??
-    names.find((k) => DB_NAMESPACE_MIGRATION_SCRIPT.test(k) && MIGRATION_TOKEN.test(k) && !NON_APPLY_MIGRATION_SCRIPT.test(k)) ??
-    names.find((k) => /^(?:migrate|migrations?)$/i.test(k) && KNOWN_DB_MIGRATION_TOOL.test(scripts[k] ?? ""));
+    names.find((k) => CANONICAL_MIGRATION_SCRIPT.test(k) && !isNonDb(k)) ??
+    names.find((k) => DB_NAMESPACE_MIGRATION_SCRIPT.test(k) && MIGRATION_TOKEN.test(k) && !NON_APPLY_MIGRATION_SCRIPT.test(k) && !isNonDb(k)) ??
+    names.find((k) => !NON_APPLY_MIGRATION_SCRIPT.test(k) && !isNonDb(k) && CUSTOM_MIGRATION_SCRIPT_NAME.test(k) && (KNOWN_DB_MIGRATION_TOOL.test(scripts[k] ?? "") || CUSTOM_DB_MIGRATION_BODY.test(scripts[k] ?? "") || hasFiles));
   const jsPm = resolveMigrationJsPm(tree, compPath, packageManager);
   if (migScript) return runJsMigrationScript(jsPm, migScript);
-  const dir = compPath === "." ? tree : join(tree, compPath);
   if (exists(join(dir, "prisma", "schema.prisma"))) return execJsMigrationTool(jsPm, "prisma migrate deploy");
   if (exists(join(dir, "alembic.ini"))) return "alembic upgrade head";
   if (exists(join(dir, "knexfile.js")) || exists(join(dir, "knexfile.ts"))) return execJsMigrationTool(jsPm, "knex migrate:latest");

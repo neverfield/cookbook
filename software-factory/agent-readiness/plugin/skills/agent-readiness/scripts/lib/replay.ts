@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { cpSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -736,7 +737,7 @@ export function copyWorkTree(from: string, to: string): void {
   }
 }
 
-const SAFE_ESCAPE_ROOTS = ["/tmp", "/var/tmp", "/dev/shm", "/proc", "/sys", "/etc"];
+const SAFE_ESCAPE_ROOTS = ["/tmp", "/var/tmp", "/dev/shm", "/proc", "/sys", "/etc", "/opt", "/usr"];
 
 function isWithinDir(target: string, root: string): boolean {
   const rel = relative(root, target);
@@ -751,8 +752,19 @@ function tryRealpath(p: string): string {
   }
 }
 
-function isSafeAbsoluteDir(target: string, exRoots: readonly string[], sourceRoots: readonly string[]): { escaped: boolean; hitsSource: boolean } {
-  const resolved = resolve(target);
+function expandTildePath(raw: string): string {
+  if (raw === "~") return process.env.HOME || homedir();
+  if (raw.startsWith("~/")) return join(process.env.HOME || homedir(), raw.slice(2));
+  return raw;
+}
+
+function isSafeAbsoluteDir(
+  target: string,
+  exRoots: readonly string[],
+  sourceRoots: readonly string[],
+  where?: Executor["where"],
+): { escaped: boolean; hitsSource: boolean } {
+  const resolved = resolve(expandTildePath(target));
   const candidates = [resolved];
   if (exists(resolved)) {
     const real = tryRealpath(resolved);
@@ -764,23 +776,45 @@ function isSafeAbsoluteDir(target: string, exRoots: readonly string[], sourceRoo
   if (sourceRoots.length > 0 && candidates.some((c) => sourceRoots.some((r) => isWithinDir(c, r)))) {
     return { escaped: true, hitsSource: true };
   }
+  if (
+    sourceRoots.length > 0 &&
+    candidates.some((c) => c !== "/" && !SAFE_ESCAPE_ROOTS.includes(c) && sourceRoots.some((r) => isWithinDir(r, c)))
+  ) {
+    return { escaped: true, hitsSource: true };
+  }
   if (resolved === "/" || SAFE_ESCAPE_ROOTS.some((prefix) => isWithinDir(resolved, prefix))) {
+    return { escaped: false, hitsSource: false };
+  }
+  if (where === "disposable_vm") {
     return { escaped: false, hitsSource: false };
   }
   return { escaped: true, hitsSource: false };
 }
 
-function stripShellComments(text: string): string {
-  return text
-    .split("\n")
-    .filter((line) => !/^\s*#/.test(line))
-    .join("\n");
+function stripShellCommentsAndHeredocs(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let heredocEnd: { delim: string; stripTabs: boolean } | null = null;
+  for (const line of lines) {
+    if (heredocEnd) {
+      const candidate = heredocEnd.stripTabs ? line.replace(/^\t+/, "") : line;
+      if (candidate.trim() === heredocEnd.delim) heredocEnd = null;
+      continue;
+    }
+    if (/^\s*#/.test(line)) continue;
+    out.push(line);
+    const hd = line.match(/<<(-?)\s*(?:\\?['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?)/);
+    if (hd && !/<<</.test(line)) {
+      heredocEnd = { delim: hd[2], stripTabs: hd[1] === "-" };
+    }
+  }
+  return out.join("\n");
 }
 
 function referencedLocalScripts(text: string): string[] {
   const found = new Set<string>();
   const re =
-    /(?:^|[;&|(\n]\s*)(?:(?:bash|sh|zsh|dash|ash|source|\.)\s+(?:-[A-Za-z]+\s+)*)?(?:"([^"\n$]+\.(?:sh|bash|zsh))"|'([^'\n]+\.(?:sh|bash|zsh))'|((?:\.\/|\.\.\/|\/|[\w.-]+\/)[^\s;&|)`'"$]+\.(?:sh|bash|zsh)))/gm;
+    /(?:^|[;&|(\n]\s*)(?:(?:bash|sh|zsh|dash|ash|source|\.)\s+(?:-[A-Za-z]+\s+)*)?(?:"([^"\n$]+\.(?:sh|bash|zsh))"|'([^'\n]+\.(?:sh|bash|zsh))'|((?:\.\/|\.\.\/|\/|~\/|[\w.-]+\/)[^\s;&|)`'"$]+\.(?:sh|bash|zsh)))/gm;
   for (const m of text.matchAll(re)) {
     const raw = (m[1] ?? m[2] ?? m[3] ?? "").trim();
     if (raw) found.add(raw);
@@ -790,33 +824,48 @@ function referencedLocalScripts(text: string): string[] {
 
 // Inspect a declared `.cursor/environment.json` install or start command (and any local scripts
 // it invokes) before executing it outside a container. Cloud Agent environment scripts often
-// hardcode `cd /abs/path/to/live/repo`, which escapes the isolated replay worktree, mutates the
-// user's live checkout, and leaves the replay tree without dependencies.
-export function declaredScriptEscape(exRoot: string, cmd: Pick<ContractCommand, "kind" | "cwd" | "command" | "source">, sourceRepo?: string): string | null {
+// hardcode `cd /abs/path/to/live/repo` (or `git -C` / `npm --prefix`), which escapes the isolated
+// replay worktree, mutates the user's live checkout, and leaves the replay tree without dependencies.
+export function declaredScriptEscape(
+  exRoot: string,
+  cmd: Pick<ContractCommand, "kind" | "cwd" | "command" | "source">,
+  sourceRepo?: string,
+  opts: { where?: Executor["where"] } = {},
+): string | null {
   if (!cmd.source.startsWith(".cursor/environment.json")) return null;
   if (cmd.kind !== "install" && cmd.kind !== "start") return null;
   const exRoots = [...new Set([resolve(exRoot), tryRealpath(exRoot)])];
   const sourceRoots = sourceRepo ? [...new Set([resolve(sourceRepo), tryRealpath(sourceRepo)])] : [];
   const baseDir = cmd.cwd && cmd.cwd !== "." ? resolve(exRoot, cmd.cwd) : resolve(exRoot);
-  const cdRe = /(?:^|[;&|(\n])\s*(?:builtin\s+)?(?:cd|pushd)\s+(?:(?:--?|-[LP])\s+)*(?:"(\/[^"\n$`]+)"|'(\/[^'\n]+)'|(\/[^\s;&|)`'"$]+))/gm;
+  const cdRe = /(?:^|[;&|(\n])\s*(?:builtin\s+)?(?:cd|pushd)\s+(?:(?:--?|-[LP])\s+)*(?:"((?:\/|~\/)[^"\n$`]*)"|'((?:\/|~\/)[^'\n]*)'|((?:\/|~\/)[^\s;&|)`'"$]*))/gm;
+  const dirFlagRe = /(?:^|[\s;&|(])(?:git\s+-C|--prefix(?:=|\s+)|--cwd(?:=|\s+)|--dir(?:=|\s+)|-C\s+)\s*(?:"((?:\/|~\/)[^"\n$`]*)"|'((?:\/|~\/)[^'\n]*)'|((?:\/|~\/)[^\s;&|)`'"$]*))/gm;
   const visited = new Set<string>();
 
   const inspectText = (text: string, label: string, depth: number): string | null => {
-    const body = stripShellComments(text);
+    const body = stripShellCommentsAndHeredocs(text);
     for (const m of body.matchAll(cdRe)) {
       const target = (m[1] ?? m[2] ?? m[3] ?? "").trim();
       if (!target) continue;
-      const verdict = isSafeAbsoluteDir(target, exRoots, sourceRoots);
+      const verdict = isSafeAbsoluteDir(target, exRoots, sourceRoots, opts.where);
       if (verdict.escaped) {
         return verdict.hitsSource
           ? `${label} hardcodes \`cd ${target}\`, which escapes the isolated replay worktree into the live checkout`
           : `${label} hardcodes \`cd ${target}\` to an absolute path outside the isolated replay worktree`;
       }
     }
+    for (const m of body.matchAll(dirFlagRe)) {
+      const target = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+      if (!target) continue;
+      const verdict = isSafeAbsoluteDir(target, exRoots, sourceRoots, opts.where);
+      if (verdict.escaped && verdict.hitsSource) {
+        return `${label} targets \`${target}\`, which escapes the isolated replay worktree into the live checkout`;
+      }
+    }
     if (depth >= 2) return null;
     for (const ref of referencedLocalScripts(body)) {
-      if (isAbsolute(ref)) {
-        const verdict = isSafeAbsoluteDir(ref, exRoots, sourceRoots);
+      const expanded = expandTildePath(ref);
+      if (isAbsolute(expanded)) {
+        const verdict = isSafeAbsoluteDir(expanded, exRoots, sourceRoots, opts.where);
         if (verdict.escaped) {
           return verdict.hitsSource
             ? `${label} invokes \`${ref}\`, which escapes the isolated replay worktree into the live checkout`
@@ -909,6 +958,44 @@ function hasDeclaredPythonDependencies(dir: string): boolean {
   return false;
 }
 
+function firstDeclaredPythonPackage(dir: string): string | null {
+  const req = join(dir, "requirements.txt");
+  if (exists(req)) {
+    try {
+      for (const raw of readFileSync(req, "utf8").split("\n")) {
+        const line = raw.replace(/#.*$/, "").trim();
+        if (!line || line.startsWith("-")) continue;
+        const m = line.match(/^([A-Za-z0-9][A-Za-z0-9_.-]*)/);
+        if (m) return m[1];
+      }
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  const pyproject = join(dir, "pyproject.toml");
+  if (exists(pyproject)) {
+    try {
+      const text = readFileSync(pyproject, "utf8");
+      const depArr = text.match(/\bdependencies\s*=\s*\[\s*["']([A-Za-z0-9][A-Za-z0-9_.-]*)/);
+      if (depArr) return depArr[1];
+      const poetryDep = text.match(/\[tool\.poetry\.dependencies\][\s\S]*?\n(?!python\s*=)([A-Za-z0-9][A-Za-z0-9_.-]*)\s*=/);
+      if (poetryDep) return poetryDep[1];
+    } catch {
+      // Ignore unreadable file.
+    }
+  }
+  return null;
+}
+
+function hasSystemPythonDistribution(pkg: string): boolean {
+  const res = spawnSync(
+    "python3",
+    ["-c", "import importlib.metadata, sys; importlib.metadata.distribution(sys.argv[1])", pkg],
+    { encoding: "utf8", timeout: 5000 },
+  );
+  return res.status === 0;
+}
+
 function hasPythonInstallArtifact(exRoot: string, compDir: string, homeDir?: string): boolean {
   const dirs = [compDir, exRoot];
   for (const base of dirs) {
@@ -928,15 +1015,20 @@ function hasPythonInstallArtifact(exRoot: string, compDir: string, homeDir?: str
         // Ignore unreadable home dir.
       }
     }
-    const poetryVenvs = join(homeDir, ".cache", "pypoetry", "virtualenvs");
-    if (exists(poetryVenvs)) {
-      try {
-        if (readdirSync(poetryVenvs).length > 0) return true;
-      } catch {
-        // Ignore unreadable directory.
+    for (const poetryVenvs of [join(homeDir, ".cache", "pypoetry", "virtualenvs"), join(homeDir, "cache", "pypoetry", "virtualenvs")]) {
+      if (exists(poetryVenvs)) {
+        try {
+          if (readdirSync(poetryVenvs).length > 0) return true;
+        } catch {
+          // Ignore unreadable directory.
+        }
       }
     }
   }
+  // System-wide `pip install -r requirements.txt` (common on disposable VMs and pyenv/conda)
+  // writes directly to active site-packages without creating a local `.venv`.
+  const firstPkg = firstDeclaredPythonPackage(compDir) ?? firstDeclaredPythonPackage(exRoot);
+  if (firstPkg && hasSystemPythonDistribution(firstPkg)) return true;
   return false;
 }
 
@@ -1084,7 +1176,7 @@ export async function runContract(
       return { cmd, status: "not_run", outcome: null, diagnosis: null, note: SUDO_REFUSED, blocked: `the ${cmd.kind} command uses sudo, which the audit never runs on the host` };
     }
     if (ex.where !== "container") {
-      const escapeReason = declaredScriptEscape(ex.root, cmd, opts.repo);
+      const escapeReason = declaredScriptEscape(ex.root, cmd, opts.repo, { where: ex.where });
       if (escapeReason) {
         if (cmd.kind === "install") {
           failedInstalls.add(cmd.component);

@@ -977,8 +977,16 @@ function causeOf(rawOutput: string, timedOut: boolean, phase: string, exitCode: 
   const notInstalled =
     phase === "test"
       ? null
-      : output.match(/(?:^|\n)\s*(?:(?:error|fatal|warn(?:ing)?):\s*)?[`'"]?([A-Za-z][\w.+-]*)[`'"]?\s+(?:is\s+)?not\s+installed\b/i);
-  if (notInstalled && !/^(?:it|this|that|they|which|what|something|nothing|module|package|packages|dependency|dependencies|extension|plugin|gems?)$/i.test(notInstalled[1])) {
+      : output.match(/(?:^|\n)\s*(?:(?:error|fatal):\s*)?[`'"]?([A-Za-z][\w.+-]*)[`'"]?\s+(?:is\s+)?not\s+installed\b/i);
+  const hasCompileFailure =
+    /SyntaxError|error TS\d{4}|IndentationError/.test(output) ||
+    Boolean(compilerError(clean)) ||
+    /^FAIL\s+\S+\s+\[(?:build|setup) failed\]/m.test(clean);
+  if (
+    notInstalled &&
+    !hasCompileFailure &&
+    !/^(?:it|this|that|they|which|what|something|nothing|module|package|packages|dependency|dependencies|extension|plugin|gems?|warn|warning|note|info)$/i.test(notInstalled[1])
+  ) {
     return { cause: "missing_tool", detail: `${notInstalled[1]} is not installed` };
   }
   const aot = nativeAotGap(output);
