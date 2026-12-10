@@ -127,7 +127,7 @@ describe("Wave 7e P0-1: Origin PR list schema, CI-at-HEAD search-safe fields, er
     assert.ok(!ORIGIN_PR_LIST_FIELDS.split(",").includes("labels"));
   });
 
-  test("Origin outcomes attribute byComponent for both single-root and multi-component repos", () => {
+  test("Origin outcomes attribute byComponent for both single-root and multi-component repos", async () => {
     const recentDate = `${addDays(today(), -3)}T12:00:00Z`;
     const filter: Filter = { branchPrefixes: ["cursor/"], labels: [], authors: [], coAuthorTrailers: [] };
 
@@ -207,7 +207,7 @@ describe("Wave 7e P0-1: Origin PR list schema, CI-at-HEAD search-safe fields, er
       throw new Error(`unexpected origin call: ${args.join(" ")}`);
     };
 
-    const hydrated = hydrateOriginAgentPrFiles("/tmp", multiPrs, filter, { runCmd });
+    const hydrated = await hydrateOriginAgentPrFiles("/tmp", multiPrs, filter, { runCmd });
     assert.equal(hydrated.hydrated, 2);
     assert.equal(hydrated.skipped, 0);
     assert.ok(!seenCalls.some((c) => c.includes("23")), "control PRs must not be hydrated");
