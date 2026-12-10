@@ -9,7 +9,7 @@
     "dirtyTree": false,
     "rubric": "2027-01",
     "tier": "local-exec",
-    "scriptsDigest": "262b1913622a7dacd739ee6e1a5daded73e632afc8343ba6ccb75869f2c7e3fa",
+    "scriptsDigest": "b42837904365a5e39f318210994c431d606713e66a0658dcd5f87a0bf8ed636c",
     "seedPinned": true,
     "clockPinned": true,
     "sealStatus": "Scripts match the agent-readiness-v0.3.1 release candidate manifest bundled with this copy; that release isn't tagged yet, and the seal is an unkeyed digest (local, not ci-attested), which shows edits but not who sealed it",
@@ -737,7 +737,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "doctor passed",
-        "durationMs": 82,
+        "durationMs": 84,
         "repro": "bash -lc 'node --version && npm --version'",
         "supersededBy": null
       },
@@ -749,7 +749,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "install passed",
-        "durationMs": 264,
+        "durationMs": 279,
         "repro": "bash -lc 'npm ci'",
         "supersededBy": null
       },
@@ -761,7 +761,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "lint passed",
-        "durationMs": 106,
+        "durationMs": 107,
         "repro": "bash -lc 'npm ci && npm run lint'",
         "supersededBy": null
       },
@@ -773,7 +773,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "build passed",
-        "durationMs": 111,
+        "durationMs": 108,
         "repro": "bash -lc 'npm ci && npm run build'",
         "supersededBy": null
       },
@@ -785,7 +785,7 @@
         "where": "ran on host",
         "result": "pass",
         "summary": "test passed (5 of 5 tests)",
-        "durationMs": 171,
+        "durationMs": 177,
         "repro": "bash -lc 'npm ci && npm run build && npm run test'",
         "supersededBy": null
       },
@@ -853,7 +853,7 @@
       },
       {
         "label": "Skill digest",
-        "value": "262b1913622a"
+        "value": "b42837904365"
       },
       {
         "label": "Planted faults",
