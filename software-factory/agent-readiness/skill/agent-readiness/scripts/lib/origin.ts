@@ -2,8 +2,8 @@ import { spawnSync } from "node:child_process";
 import type { BranchProtectionSnapshot } from "./blast-radius.ts";
 import { ghAvailable, summarizeCiAtHead } from "./gh.ts";
 import type { CiAtHeadSnapshot, RawCheckRun } from "./gh.ts";
-import { classifyFirstCheckRuns, matchReverts } from "./outcomes.ts";
-import type { ExtendedPrRecord } from "./outcomes.ts";
+import { classifyFirstCheckRuns, isAgentPr, matchReverts } from "./outcomes.ts";
+import type { ExtendedPrRecord, Filter } from "./outcomes.ts";
 import { addDays, git, today } from "./util.ts";
 
 // Origin forge integration using ONLY first-class `origin` CLI subcommands
@@ -635,8 +635,9 @@ function localFirstParentCommits(cwd: string, sinceDate: string, maxCommits = 10
 }
 
 // Non-search `origin pr list` field set: omits `files` (which embeds full unified patches and can
-// overflow maxBuffer on large monorepos) and avoids `--search` (whose search endpoint rejects
-// mergedBy, mergeCommitSha, reviews, latestReviews, commits, files, and ciState).
+// overflow maxBuffer on large monorepos) and `labels` (which non-search `origin pr list` rejects),
+// and avoids `--search` (whose search endpoint rejects mergedBy, mergeCommitSha, reviews,
+// latestReviews, commits, files, and ciState).
 export const ORIGIN_PR_LIST_FIELDS = [
   "number",
   "title",
@@ -658,7 +659,6 @@ export const ORIGIN_PR_LIST_FIELDS = [
   "headSha",
   "baseSha",
   "url",
-  "labels",
   "reviews",
   "latestReviews",
   "reviewDecision",
@@ -670,7 +670,84 @@ export const ORIGIN_PR_LIST_FIELDS = [
 export const ORIGIN_PR_SEARCH_CI_FIELDS = ["number", "headSha", "status"].join(",");
 export const ORIGIN_PR_CHECKS_FIELDS = ["id", "name", "headSha", "status", "conclusion", "detailsUrl"].join(",");
 
+export const MAX_ORIGIN_FILE_HYDRATION_PRS = 100;
+export const MAX_ORIGIN_FILE_HYDRATION_MS = 30_000;
+
 export type OriginCmdRunner = (args: string[], cwd?: string, timeoutMs?: number) => OriginCmdResult;
+
+export function parseOriginNameOnlyFiles(stdout: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of stdout.replace(/\r\n/g, "\n").split("\n")) {
+    const cleaned = raw.replace(/\x1b\[[0-9;]*m/g, "").trim().replace(/^\.\//, "");
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+// Hydrates changed file paths ONLY for matched agent PRs in multi-component Origin repos, preferring
+// `origin pr diff <n> --name-only --color never` (no unified patch payload) with a bounded fallback
+// to `origin pr view <n> --json files`. Never invokes `origin api`.
+export function hydrateOriginAgentPrFiles(
+  cwd: string,
+  prs: ExtendedPrRecord[],
+  filter: Filter,
+  opts: { maxPrs?: number; budgetMs?: number; runCmd?: OriginCmdRunner } = {},
+): { hydrated: number; skipped: number } {
+  const run = opts.runCmd ?? originCmd;
+  const maxPrs = opts.maxPrs ?? MAX_ORIGIN_FILE_HYDRATION_PRS;
+  const budgetMs = opts.budgetMs ?? MAX_ORIGIN_FILE_HYDRATION_MS;
+  const started = Date.now();
+  let hydrated = 0;
+  let skipped = 0;
+
+  for (const pr of prs) {
+    if (!pr.filesIncomplete) continue;
+    if (!isAgentPr(pr, filter)) continue;
+    if (hydrated >= maxPrs || Date.now() - started >= budgetMs) {
+      skipped++;
+      continue;
+    }
+    const remainingMs = Math.max(2000, Math.min(15_000, budgetMs - (Date.now() - started)));
+    const diffRes = run(
+      ["pr", "diff", String(pr.number), "--name-only", "--color", "never"],
+      cwd,
+      remainingMs,
+    );
+    if (diffRes.ok) {
+      const paths = parseOriginNameOnlyFiles(diffRes.stdout);
+      if (paths.length > 0 || (pr.changedFiles ?? 0) === 0) {
+        pr.files = paths;
+        pr.filesIncomplete = false;
+        hydrated++;
+        continue;
+      }
+    }
+    const viewRes = run(
+      ["pr", "view", String(pr.number), "--json", "files"],
+      cwd,
+      remainingMs,
+    );
+    if (viewRes.ok && viewRes.stdout.trim()) {
+      try {
+        const parsed = JSON.parse(viewRes.stdout) as { files?: OriginPrFile[] };
+        if (Array.isArray(parsed?.files)) {
+          pr.files = parsed.files.map((f) => f?.path ?? "").filter(Boolean);
+          pr.filesIncomplete = false;
+          hydrated++;
+          continue;
+        }
+      } catch {
+        // Leave filesIncomplete set when view payload cannot be parsed.
+      }
+    }
+    skipped++;
+  }
+
+  return { hydrated, skipped };
+}
 
 export function fetchOriginPrs(
   cwd: string,
@@ -694,9 +771,8 @@ export function fetchOriginPrs(
   if (!Array.isArray(raw)) throw new Error("origin pr list did not return a JSON array");
   const list = raw as OriginPrJson[];
   const inWindow = list.filter((p) => typeof p?.createdAt === "string" && p.createdAt.slice(0, 10) >= since);
-  const hitLimitWhileInWindow =
-    list.length > maxPrs && list.slice(0, maxPrs).every((p) => typeof p?.createdAt === "string" && p.createdAt.slice(0, 10) >= since);
-  const truncated = inWindow.length > maxPrs || hitLimitWhileInWindow;
+  const lastCreated = typeof list[list.length - 1]?.createdAt === "string" ? list[list.length - 1].createdAt.slice(0, 10) : "";
+  const truncated = inWindow.length > maxPrs || (list.length > maxPrs && lastCreated >= since);
   const bounded = inWindow.slice(0, maxPrs);
   const prs = bounded.map(mapOriginPr);
 

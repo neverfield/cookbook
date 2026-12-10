@@ -792,10 +792,10 @@ function isSafeAbsoluteDir(
 }
 
 const SHELL_HEREDOC_EXEC_RE =
-  /(?:^|[;&|(\n])\s*(?:(?:(?:\/[\w./-]*\/)?env\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*|(?:exec|command|time)\s+)*)(?:(?:\/[\w./-]*\/)?(?:ba|z|da|k|a)?sh|source|\.)(?:\s|$)/;
+  /(?:^|[;&|(\n])\s*(?:(?:exec|command|time)\s+)*(?:(?:\/[\w./-]*\/)?env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:(?:\/[\w./-]*\/)?(?:ba|z|da|k|a)?sh|source|\.)(?:\s|$)/;
 
 const PIPE_TO_SHELL_RE =
-  /\|\s*(?:(?:(?:\/[\w./-]*\/)?env\s+(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*|(?:exec|command|time)\s+)*)(?:\/[\w./-]*\/)?(?:ba|z|da|k|a)?sh(?:\s|$)/;
+  /\|\s*(?:(?:exec|command|time)\s+)*(?:(?:\/[\w./-]*\/)?env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:\/[\w./-]*\/)?(?:ba|z|da|k|a)?sh(?:\s|$)/;
 
 function stripShellCommentsAndHeredocs(text: string): string {
   const lines = text.split("\n");

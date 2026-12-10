@@ -11,7 +11,7 @@ import { addEvidence, recordObservation } from "./lib/evidence.ts";
 import { levelResult, truncateSummary } from "./lib/format.ts";
 import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
 import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
-import { ORIGIN_AUTH_HINT, collectOriginOutcomesData, detectForge } from "./lib/origin.ts";
+import { ORIGIN_AUTH_HINT, collectOriginOutcomesData, detectForge, hydrateOriginAgentPrFiles } from "./lib/origin.ts";
 import type { OriginCollectionResult } from "./lib/origin.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
 import { loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
@@ -804,6 +804,11 @@ async function cmdOutcomes(a: Args): Promise<void> {
       });
       if (originData.prs.ok) {
         ({ prs, truncated, reverts } = originData.prs);
+        const comps = audit.profile.components;
+        const singleRoot = comps.length === 1 && comps[0].path === ".";
+        if (!singleRoot && prs.length > 0) {
+          hydrateOriginAgentPrFiles(repo, prs, filter);
+        }
       } else {
         prFetchError = originData.prs.error;
       }
@@ -919,8 +924,13 @@ async function cmdOutcomes(a: Args): Promise<void> {
     const byComp: NonNullable<Audit["level4Outcomes"]> = { "*": evalCohort(prs) };
     const allControlPrs = prs.filter((pr) => !isAgentPr(pr, filter));
     const allComps = audit.profile.components;
+    const singleRootComponent = allComps.length === 1 && allComps[0].path === "." ? allComps[0] : null;
     for (const c of allComps.filter((x) => x.assessed)) {
-      const compAgentPrs = prs.filter((pr) => isAgentPr(pr, filter) && !pr.filesIncomplete && componentsTouched(pr, allComps).includes(c.id));
+      const compAgentPrs = prs.filter(
+        (pr) =>
+          isAgentPr(pr, filter) &&
+          (singleRootComponent?.id === c.id || (!pr.filesIncomplete && componentsTouched(pr, allComps).includes(c.id))),
+      );
       byComp[c.id] = evalCohort([...compAgentPrs, ...allControlPrs]);
     }
     audit.level4Outcomes = byComp;

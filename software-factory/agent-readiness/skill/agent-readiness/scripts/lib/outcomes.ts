@@ -139,8 +139,13 @@ export function computeOutcomes(prs: PrRecord[], comps: Component[], rubric: Rub
   let incomplete = 0;
   for (const c of comps) byComponent[c.id] = emptyStats();
   const grouped = new Map<string, PrRecord[]>();
+  const singleRootComponent = comps.length === 1 && comps[0].path === "." ? comps[0] : null;
   for (const pr of agent) {
     if (pr.filesIncomplete) {
+      if (singleRootComponent) {
+        grouped.set(singleRootComponent.id, [...(grouped.get(singleRootComponent.id) ?? []), pr]);
+        continue;
+      }
       incomplete++;
       continue;
     }
