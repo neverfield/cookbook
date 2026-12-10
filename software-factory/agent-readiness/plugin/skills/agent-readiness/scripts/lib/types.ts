@@ -449,7 +449,7 @@ export interface RevertsSnapshot {
 }
 
 export interface OutcomesSnapshot {
-  source: "gh" | "file";
+  source: "gh" | "origin" | "file";
   window: { from: string; to: string; days: number };
   filter: { branchPrefixes: string[]; labels: string[]; authors: string[]; coAuthorTrailers: string[] };
   agent: OutcomeStats;
@@ -766,7 +766,7 @@ export interface HistoryLine {
   undetermined?: boolean;
   shares: Record<string, number>;
   active: string[];
-  outcomes?: { window: string; agent: OutcomeStats; control: OutcomeStats; byComponent: Record<string, OutcomeStats>; source?: "gh" | "file" } | null;
+  outcomes?: { window: string; agent: OutcomeStats; control: OutcomeStats; byComponent: Record<string, OutcomeStats>; source?: "gh" | "origin" | "file" } | null;
   seedPinned: boolean;
   // SA_READINESS_NOW set the audit's clock: an eval run, like a pinned seed.
   clockPinned?: boolean;

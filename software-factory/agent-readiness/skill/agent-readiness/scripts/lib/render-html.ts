@@ -498,7 +498,7 @@ function details(r: ReportJson): string {
 
 // Provenance, integrity and eval-mode notes: complete, but nothing here asks the reader to act.
 function about(r: ReportJson): string {
-  const fromFile = r.details.outcomes !== null && r.details.outcomes.source !== "GitHub through gh";
+  const fromFile = r.details.outcomes !== null && r.details.outcomes.source === "a recorded PR file";
   const lines: string[] = [];
   if (r.audit.seedPinned) lines.push("Eval run with a pinned seed; not a production result.");
   if (r.audit.clockPinned) lines.push("Eval run with its clock set by SA_READINESS_NOW; not a production result.");

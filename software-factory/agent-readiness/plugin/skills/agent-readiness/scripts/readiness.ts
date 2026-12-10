@@ -11,6 +11,7 @@ import { addEvidence, recordObservation } from "./lib/evidence.ts";
 import { levelResult, truncateSummary } from "./lib/format.ts";
 import { evaluateCiAtHeadGround, fetchBranchProtection, fetchCiAtHead, ghAvailable, ghJson, summarizeCiAtHead } from "./lib/gh.ts";
 import type { RawCheckRun, RawCommitStatus } from "./lib/gh.ts";
+import { ORIGIN_AUTH_HINT, detectForge, fetchOriginBranchProtection, fetchOriginCiAtHead, fetchOriginPrs } from "./lib/origin.ts";
 import { HOOKS_FILE, guardInstalled, installGuard, probeGuard, uninstallGuard } from "./lib/guard.ts";
 import { loadSealedAudit, pushHistory, readHistory, readRoadmap, writeRoadmap } from "./lib/history.ts";
 import { foreignLockfiles } from "./lib/languages/index.ts";
@@ -763,10 +764,11 @@ async function cmdOutcomes(a: Args): Promise<void> {
   const maxLookback = Math.max(days, primaryLookback, lookbackPair[1]);
 
   let prs;
-  let source: "gh" | "file";
+  let source: "gh" | "origin" | "file";
   let truncated = false;
   let reverts: { unavailable?: string; limited?: string } | undefined;
   let slug: string | null = null;
+  let defaultBranch: string | null = null;
   let inputCiAtHead: { repoSlug?: string; checkRuns?: RawCheckRun[]; commitStatuses?: RawCommitStatus[] } | null = null;
   const input = opt(a, "input");
   if (input) {
@@ -781,12 +783,23 @@ async function cmdOutcomes(a: Args): Promise<void> {
     }
     source = "file";
   } else {
-    requireTier(audit, "external-systems", "Reading pull requests from GitHub");
-    if (!ghAvailable()) fail("gh isn't authenticated. Run `gh auth login`, or pass --input with a recorded PR file.");
-    slug = opt(a, "repo-slug") ?? ghJson<{ nameWithOwner: string }>(["repo", "view", "--json", "nameWithOwner"], repo).nameWithOwner;
-    const fetchDays = isStatisticalL4 ? maxLookback : days;
-    ({ prs, truncated, reverts } = await fetchPrs(slug, fetchDays, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
-    source = "gh";
+    const forge = detectForge(repo);
+    defaultBranch = forge.defaultBranch;
+    if (forge.forge === "origin") {
+      requireTier(audit, "external-systems", "Reading pull requests from Origin");
+      if (!forge.authenticated) fail(forge.error ?? ORIGIN_AUTH_HINT);
+      slug = opt(a, "repo-slug") ?? forge.slug ?? audit.repo.name;
+      const fetchDays = isStatisticalL4 ? maxLookback : days;
+      ({ prs, truncated, reverts } = fetchOriginPrs(repo, slug, fetchDays, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
+      source = "origin";
+    } else {
+      requireTier(audit, "external-systems", "Reading pull requests from GitHub");
+      if (!forge.authenticated && !ghAvailable()) fail("gh isn't authenticated. Run `gh auth login`, or pass --input with a recorded PR file.");
+      slug = opt(a, "repo-slug") ?? ghJson<{ nameWithOwner: string }>(["repo", "view", "--json", "nameWithOwner"], repo).nameWithOwner;
+      const fetchDays = isStatisticalL4 ? maxLookback : days;
+      ({ prs, truncated, reverts } = await fetchPrs(slug, fetchDays, MAX_PRS, { reverts: rubric.outcomes.revertDays !== undefined }));
+      source = "gh";
+    }
   }
   const windowFrom = addDays(today(), -days);
   const oldestFetched = prs.length > 0 ? prs[prs.length - 1].createdAt.slice(0, 10) : null;
@@ -801,10 +814,10 @@ async function cmdOutcomes(a: Args): Promise<void> {
         const st = componentStates(audit, rubric, c.id);
         return st["clean.install"].state === "met" && st["clean.build"].state === "met" && st["clean.test"].state === "met" && st.commands.state !== "not_met";
       });
-    if (source === "gh" && slug) {
-      const ciSnap = await fetchCiAtHead(slug, audit.repo.commit);
+    if ((source === "gh" || source === "origin") && slug) {
+      const ciSnap = source === "origin" ? fetchOriginCiAtHead(repo, slug, audit.repo.commit) : await fetchCiAtHead(slug, audit.repo.commit);
       audit.ciAtHead = evaluateCiAtHeadGround(ciSnap, localPassed);
-      const liveBp = fetchBranchProtection(slug);
+      const liveBp = source === "origin" ? fetchOriginBranchProtection(repo, defaultBranch ?? "main") : fetchBranchProtection(slug);
       if (liveBp && exists(local.tree)) {
         const br = evaluateBlastRadius(local.tree, audit.profile, { branchProtection: liveBp });
         audit.blastRadius = {

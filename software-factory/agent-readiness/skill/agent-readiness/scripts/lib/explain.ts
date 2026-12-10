@@ -217,15 +217,21 @@ function repoConditionExplanation(input: ModelInput, c: CondId): { ran: string; 
     return { ran: `safety.blast_radius (${audit.blastRadius.outcome})`, where: STATIC_PLACE };
   }
   if (c === "ci_at_head" && audit.ciAtHead) {
+    const ciForge = audit.outcomes?.source === "origin" ? "Origin" : "GitHub";
     return {
       ran: `CI-at-HEAD parity (${audit.ciAtHead.parity})`,
-      where: audit.ciAtHead.repoSlug ? `GitHub CI status for ${audit.ciAtHead.repoSlug}` : "GitHub CI status",
+      where: audit.ciAtHead.repoSlug ? `${ciForge} CI status for ${audit.ciAtHead.repoSlug}` : `${ciForge} CI status`,
     };
   }
   if (c === "revert_rate" && audit.outcomes) {
     return {
       ran: `${audit.outcomes.agent.revertKnown ?? 0} merged agent PRs checked for reverts`,
-      where: audit.outcomes.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file",
+      where:
+        audit.outcomes.source === "gh"
+          ? "read from GitHub pull requests through gh"
+          : audit.outcomes.source === "origin"
+            ? "read from Origin pull requests through origin CLI"
+            : "read from a recorded PR file",
     };
   }
   if (c === "isolation") {
@@ -270,7 +276,13 @@ function conditions(input: ModelInput): Explanation[] {
     if (compRes && compRes.level >= 3 && rubric.level3.rule === "scored-0.3") {
       const a = o ? (o.byComponent[comp.id] ?? o.agent) : null;
       const w = o ? windowLabel(o) : null;
-      const sourceWhere = o ? (o.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file") : "audit evidence";
+      const sourceWhere = o
+        ? o.source === "gh"
+          ? "read from GitHub pull requests through gh"
+          : o.source === "origin"
+            ? "read from Origin pull requests through origin CLI"
+            : "read from a recorded PR file"
+        : "audit evidence";
       const ownerNote = input.roadmap.owner ? `, owner recorded (${input.roadmap.owner})` : "";
       const l3Summary = a
         ? `merged ${a.opened ? Math.round((a.merged / a.opened) * 100) : 0}% (${a.merged} of ${a.opened}), first-time CI pass ${a.firstTimeCiKnown ? Math.round((a.firstTimeCiPass / a.firstTimeCiKnown) * 100) : 0}% (${a.firstTimeCiPass} of ${a.firstTimeCiKnown}), 14-day revert rate within ceiling${ownerNote}, with held-out Q6, API contracts, blast-radius controls, CI-at-HEAD parity, and a ci-attested seal met`
@@ -324,7 +336,12 @@ function conditions(input: ModelInput): Explanation[] {
       const targetCrPct = Math.round(targets.maxChangesRequested * 100);
       const floor = Math.max(rubric.level3.absoluteMinAgentPRs, targets.minAgentPrs);
       const ownerNote = input.roadmap.owner ? `, owner recorded (${input.roadmap.owner})` : "";
-      const sourceWhere = o.source === "gh" ? "read from GitHub pull requests through gh" : "read from a recorded PR file";
+      const sourceWhere =
+        o.source === "gh"
+          ? "read from GitHub pull requests through gh"
+          : o.source === "origin"
+            ? "read from Origin pull requests through origin CLI"
+            : "read from a recorded PR file";
       out.push({
         kind: "condition",
         subject: `${comp.id}: agent PRs meet the team's targets`,

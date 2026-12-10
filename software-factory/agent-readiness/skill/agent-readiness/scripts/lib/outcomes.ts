@@ -12,6 +12,7 @@ export interface Filter {
 }
 
 export interface ExtendedPrRecord extends PrRecord {
+  authorKind?: "user" | "service_account" | string;
   isDraft?: boolean;
   additions?: number;
   deletions?: number;
@@ -90,7 +91,7 @@ export function componentsTouched(pr: PrRecord, comps: Component[]): string[] {
 
 // Reverts are reported, never scored under 2026-12-beta. Without a revert field on any PR record
 // nothing was looked for, so the rates are left out rather than shown as zero.
-function revertsOf(rubric: Rubric, inWindow: PrRecord[], agent: PrRecord[], to: string, source: "gh" | "file", unavailable?: string, limited?: string): RevertsSnapshot | undefined {
+function revertsOf(rubric: Rubric, inWindow: PrRecord[], agent: PrRecord[], to: string, source: "gh" | "origin" | "file", unavailable?: string, limited?: string): RevertsSnapshot | undefined {
   const days = rubric.outcomes.revertDays;
   if (days === undefined) return undefined;
   const looked = inWindow.some((p) => p.revertedAt !== undefined);
@@ -112,7 +113,7 @@ function withoutReverts(s: OutcomeStats): OutcomeStats {
   return rest;
 }
 
-export function computeOutcomes(prs: PrRecord[], comps: Component[], rubric: Rubric, filter: Filter, windowDays: number, source: "gh" | "file", pathPatterns: string[] = [], truncated = false, revertNotes: { unavailable?: string; limited?: string } = {}): OutcomesSnapshot {
+export function computeOutcomes(prs: PrRecord[], comps: Component[], rubric: Rubric, filter: Filter, windowDays: number, source: "gh" | "origin" | "file", pathPatterns: string[] = [], truncated = false, revertNotes: { unavailable?: string; limited?: string } = {}): OutcomesSnapshot {
   const to = today();
   const from = addDays(to, -windowDays);
   const inWindow = prs.filter((p) => p.createdAt.slice(0, 10) >= from && p.createdAt.slice(0, 10) <= to);
@@ -398,16 +399,17 @@ export function isDraftPr(pr: Pick<ExtendedPrRecord, "isDraft" | "state">): bool
 }
 
 export function isBotPr(
-  pr: Pick<ExtendedPrRecord, "author">,
+  pr: Pick<ExtendedPrRecord, "author" | "authorKind">,
   filter: Filter,
   botAuthorPatterns: readonly string[] = DEFAULT_BOT_PATTERNS,
 ): boolean {
   const author = (pr.author ?? "").trim();
-  if (!author) return false;
   const lower = author.toLowerCase();
-  if (AUTOMATION_BOT_PATTERNS.some((p) => lower.includes(p))) return true;
+  if (lower && AUTOMATION_BOT_PATTERNS.some((p) => lower.includes(p))) return true;
   // If the team explicitly tracks an agent bot identity in filter.authors, keep it as an agent PR.
-  if (filter.authors.some((a) => a.toLowerCase() === lower)) return false;
+  if (lower && filter.authors.some((a) => a.toLowerCase() === lower)) return false;
+  if (pr.authorKind === "service_account") return true;
+  if (!author) return false;
   if (/\[bot\]$|^app\//i.test(author)) return true;
   return botAuthorPatterns.some((p) => lower.includes(p.toLowerCase()));
 }

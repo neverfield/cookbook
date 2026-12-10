@@ -1,4 +1,6 @@
+import { dirname, join, normalize } from "node:path";
 import { isNonHermeticScript, parseWorkflowCommands, workflowRank } from "../languages/ci-helpers.ts";
+import { exists, readText } from "../util.ts";
 
 // The commands a repo's CI runs, read from the run steps of its GitHub workflows line by line. The
 // skill has no YAML parser, so only `run:` steps are read, each with its working directory and the
@@ -28,22 +30,734 @@ export interface CiCommand {
   scheduleOrDispatchOnly?: boolean;
 }
 
+const BUILDKITE_PIPELINE_YAML = /^\.buildkite\/(?:.+\/)?[^/]+\.ya?ml$/i;
+const BUILDKITE_EXCLUDED = /^\.buildkite\/tests?\//i;
+const BUILDKITE_NON_PIPELINE_YAML = /(?:^|\/)(?:gazelle_python|cd_ownership)\.ya?ml$/i;
+
 // CI configuration files recognized by the scan, including GitHub Actions, GitLab CI,
-// CircleCI, Buildkite, and Origin CI (`origin.ci.ts`).
+// CircleCI, Buildkite YAML pipelines, and Origin CI (`origin.ci.ts`).
 export function isCiFile(file: string): boolean {
   return (
     /^\.github\/workflows\/.+\.ya?ml$/.test(file) ||
     file === ".gitlab-ci.yml" ||
     file === ".circleci/config.yml" ||
-    file.startsWith(".buildkite/") ||
+    (BUILDKITE_PIPELINE_YAML.test(file) && !BUILDKITE_EXCLUDED.test(file) && !BUILDKITE_NON_PIPELINE_YAML.test(file)) ||
     /(^|\/)origin\.ci\.ts$/.test(file)
   );
 }
 
-// Every command the workflows' run steps run, split at `&&` and `;`, with `cd dir` applied.
+// ---------------------------------------------------------------------------
+// Static Origin CI (`origin.ci.ts`) & Buildkite (`.buildkite/*.yml`) extraction
+// ---------------------------------------------------------------------------
+
+function normalizeCiDir(baseCwd: string, rawDir?: string | null): string {
+  if (!rawDir) return baseCwd;
+  const trimmed = rawDir.trim().replace(/^["']|["']$/g, "");
+  if (!trimmed || trimmed === "." || trimmed === "./") return baseCwd;
+  if (trimmed.includes("$")) return baseCwd;
+  const joined = baseCwd === "." || trimmed.startsWith(`${baseCwd}/`) || trimmed === baseCwd ? trimmed : `${baseCwd}/${trimmed}`;
+  const norm = normalize(joined).replace(/\\/g, "/").replace(/\/+$/, "").replace(/^\.\//, "");
+  return norm === "" || norm === "." ? "." : norm;
+}
+
+function splitShellCommandChain(raw: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      cur += ch;
+    } else if (quote === '"') {
+      if (ch === "\\" && i + 1 < raw.length) {
+        cur += ch + raw[++i];
+      } else {
+        if (ch === '"') quote = null;
+        cur += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ";") {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = "";
+    } else if (ch === "&" && raw[i + 1] === "&") {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = "";
+      i++;
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+const ORIGIN_NOISE_CMD = /^(?:echo\b|corepack\s+enable\b|set\s+-[a-zA-Z]+\b|(?:ba|z|da|k)?sh\s+(?:\.\/)?[\w./-]*(?:deploy|publish)[\w.-]*|(?:\.\/)?[\w./-]*(?:deploy|publish)[\w.-]*\.(?:sh|bash|py|js|ts)\b)/i;
+
+function pushChainedCommands(
+  out: CiCommand[],
+  seen: Set<string>,
+  file: string,
+  line: number,
+  baseCwd: string,
+  rawCmd: string,
+  env: Record<string, string>,
+  opts: { skipNoise?: boolean; job?: string } = {},
+): void {
+  let cwd = baseCwd;
+  for (const seg of splitShellCommandChain(rawCmd)) {
+    const cdMatch = seg.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/);
+    if (cdMatch) {
+      const target = cdMatch[1] ?? cdMatch[2] ?? cdMatch[3];
+      if (target && !target.startsWith("/") && !target.includes("$")) {
+        cwd = normalizeCiDir(cwd, target);
+      }
+      continue;
+    }
+    if (opts.skipNoise && ORIGIN_NOISE_CMD.test(seg)) continue;
+    const key = `${file}:${line}:${cwd}:${seg}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      file,
+      line,
+      stepLine: line,
+      cwd,
+      command: seg,
+      env: { ...env },
+      ...(opts.job ? { job: opts.job } : {}),
+    });
+  }
+}
+
+// Strips // and /* */ comments from TypeScript source while preserving string literals and newlines
+// so 1-based line numbers stay exact.
+function stripTsCommentsPreservingLines(src: string): string {
+  let out = "";
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < src.length) {
+        const c = src[i];
+        out += c;
+        if (c === "\\" && i + 1 < src.length) {
+          out += src[i + 1];
+          i += 2;
+          continue;
+        }
+        i++;
+        if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      out += "  ";
+      i += 2;
+      while (i < src.length && src[i] !== "\n") {
+        out += " ";
+        i++;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += "  ";
+      i += 2;
+      while (i < src.length) {
+        if (src[i] === "*" && src[i + 1] === "/") {
+          out += "  ";
+          i += 2;
+          break;
+        }
+        out += src[i] === "\n" ? "\n" : " ";
+        i++;
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function lineNumberAt(src: string, index: number): number {
+  let line = 1;
+  for (let i = 0; i < index && i < src.length; i++) {
+    if (src[i] === "\n") line++;
+  }
+  return line;
+}
+
+function unescapeJsString(raw: string): string {
+  return raw.replace(/\\(["'`\\])/g, "$1");
+}
+
+function findMatchingDelimiter(src: string, openIdx: number, openChar: string, closeChar: string): number {
+  let depth = 0;
+  let i = openIdx;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const q = ch;
+      i++;
+      while (i < src.length) {
+        if (src[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (src[i] === q) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === openChar) depth++;
+    else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+}
+
+function findEnclosingBraceBlock(src: string, pos: number): { start: number; end: number } | null {
+  let depth = 0;
+  for (let i = pos - 1; i >= 0; i--) {
+    const ch = src[i];
+    if (ch === "}") depth++;
+    else if (ch === "{") {
+      if (depth === 0) {
+        const end = findMatchingDelimiter(src, i, "{", "}");
+        return end !== -1 ? { start: i, end } : null;
+      }
+      depth--;
+    }
+  }
+  return null;
+}
+
+function resolveTsStringExpr(raw: string, consts: Map<string, string>): string | null {
+  const s = raw.trim();
+  const lit = s.match(/^(['"`])((?:\\.|(?!\1)[^\\])*)\1$/);
+  if (lit) {
+    if (lit[1] === "`" && lit[2].includes("${")) return null;
+    return unescapeJsString(lit[2]);
+  }
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)) {
+    return consts.get(s) ?? null;
+  }
+  return null;
+}
+
+// Extracts top-level string properties from an object literal slice `{ ... }` without descending
+// into nested objects or arrays.
+function extractShallowObjectStrings(block: string, consts: Map<string, string>): Record<string, string> {
+  const inner = block.slice(1, -1);
+  const out: Record<string, string> = {};
+  let depth = 0;
+  let i = 0;
+  while (i < inner.length) {
+    const ch = inner[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const q = ch;
+      i++;
+      while (i < inner.length) {
+        if (inner[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (inner[i] === q) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "{" || ch === "[" || ch === "(") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === "}" || ch === "]" || ch === ")") {
+      depth = Math.max(0, depth - 1);
+      i++;
+      continue;
+    }
+    if (depth === 0) {
+      const rest = inner.slice(i);
+      const kv = rest.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*((?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|[A-Za-z_][A-Za-z0-9_]*))/);
+      if (kv) {
+        const val = resolveTsStringExpr(kv[2], consts);
+        if (val !== null) out[kv[1]] = val;
+        i += kv[0].length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return out;
+}
+
+const ORIGIN_SDK_HELPERS: Record<string, string> = {
+  pnpmInstall: "pnpm install --frozen-lockfile",
+  pnpmTest: "pnpm test",
+  pnpmTestJob: "pnpm test",
+  pnpmLint: "pnpm lint",
+  pnpmTypecheck: "pnpm typecheck",
+  npmCi: "npm ci",
+  npmTest: "npm test",
+  playwrightTest: "npx playwright test",
+  cargoBuild: "cargo build",
+  cargoTest: "cargo test",
+  clippy: "cargo clippy",
+  rustLintJob: "cargo clippy",
+  rustfmt: "cargo fmt --check",
+  goBuild: "go build ./...",
+  goTest: "go test ./...",
+  goVet: "go vet ./...",
+  golangciLint: "golangci-lint run",
+  goLintJob: "golangci-lint run",
+  pytest: "pytest",
+  ruff: "ruff check .",
+  pythonLintJob: "ruff check .",
+  mypy: "mypy .",
+};
+
+const ORIGIN_SDK_HELPER_RE = new RegExp(`(?<!function\\s+)(?:\\b[A-Za-z_]\\w*\\.)?\\b(${Object.keys(ORIGIN_SDK_HELPERS).join("|")})\\s*\\(`, "g");
+
+// Static-only extraction from root and nested `origin.ci.ts` files (never executes TypeScript).
+export function parseOriginCiCommands(tree: string, files: string[]): CiCommand[] {
+  const out: CiCommand[] = [];
+  const seen = new Set<string>();
+
+  for (const file of files) {
+    const abs = join(tree, file);
+    if (!exists(abs)) continue;
+    const raw = readText(abs);
+    const src = stripTsCommentsPreservingLines(raw);
+    const dir = dirname(file);
+    const fileCwd = dir === "." ? "." : dir.replace(/\\/g, "/");
+
+    const consts = new Map<string, string>();
+    for (const m of src.matchAll(/\b(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(['"`])((?:\\.|(?!\2)[^\\])*)\2/g)) {
+      if (m[2] === "`" && m[3].includes("${")) continue;
+      consts.set(m[1], unescapeJsString(m[3]));
+    }
+
+    // 1. Literal `{ run: "...", workingDirectory?: "..." }` objects.
+    for (const m of src.matchAll(/\brun\s*:\s*((?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|[A-Za-z_][A-Za-z0-9_]*))/g)) {
+      const cmd = resolveTsStringExpr(m[1], consts);
+      if (!cmd) continue;
+      const idx = m.index ?? 0;
+      const block = findEnclosingBraceBlock(src, idx);
+      const props = block ? extractShallowObjectStrings(src.slice(block.start, block.end + 1), consts) : {};
+      const wd = props.workingDirectory ?? props.cwd;
+      const cwd = normalizeCiDir(fileCwd, wd);
+      const line = lineNumberAt(src, idx);
+      pushChainedCommands(out, seen, file, line, cwd, cmd, {}, { skipNoise: true, job: props.name });
+    }
+
+    // 2. String-literal entries inside `steps: [ ... ]` arrays.
+    for (const m of src.matchAll(/\bsteps\s*:\s*\[/g)) {
+      const bracketIdx = (m.index ?? 0) + m[0].length - 1;
+      const endIdx = findMatchingDelimiter(src, bracketIdx, "[", "]");
+      if (endIdx === -1) continue;
+      const block = findEnclosingBraceBlock(src, m.index ?? 0);
+      const props = block ? extractShallowObjectStrings(src.slice(block.start, block.end + 1), consts) : {};
+      const cwd = normalizeCiDir(fileCwd, props.workingDirectory ?? props.cwd);
+
+      const inner = src.slice(bracketIdx + 1, endIdx);
+      let depth = 0;
+      let i = 0;
+      while (i < inner.length) {
+        const ch = inner[i];
+        if (ch === "{" || ch === "[" || ch === "(") {
+          depth++;
+          i++;
+          continue;
+        }
+        if (ch === "}" || ch === "]" || ch === ")") {
+          depth = Math.max(0, depth - 1);
+          i++;
+          continue;
+        }
+        if (depth === 0 && (ch === "'" || ch === '"' || ch === "`")) {
+          const q = ch;
+          const startPos = i;
+          i++;
+          let lit = "";
+          while (i < inner.length) {
+            if (inner[i] === "\\" && i + 1 < inner.length) {
+              lit += inner[i + 1];
+              i += 2;
+              continue;
+            }
+            if (inner[i] === q) {
+              i++;
+              break;
+            }
+            lit += inner[i++];
+          }
+          if (!(q === "`" && lit.includes("${")) && lit.trim()) {
+            const line = lineNumberAt(src, bracketIdx + 1 + startPos);
+            pushChainedCommands(out, seen, file, line, cwd, lit.trim(), {}, { skipNoise: true, job: props.name });
+          }
+          continue;
+        }
+        i++;
+      }
+    }
+
+    // 3. Built-in `@origin/ci` SDK helper calls.
+    for (const m of src.matchAll(ORIGIN_SDK_HELPER_RE)) {
+      const helperName = m[1];
+      const baseCmd = ORIGIN_SDK_HELPERS[helperName];
+      if (!baseCmd) continue;
+      const callIdx = m.index ?? 0;
+      const openParen = callIdx + m[0].length - 1;
+      const closeParen = findMatchingDelimiter(src, openParen, "(", ")");
+      const argSlice = closeParen !== -1 ? src.slice(openParen + 1, closeParen).trim() : "";
+
+      let props: Record<string, string> = {};
+      if (argSlice.startsWith("{") && argSlice.endsWith("}")) {
+        props = extractShallowObjectStrings(argSlice, consts);
+      } else {
+        const objStart = argSlice.indexOf("{");
+        if (objStart !== -1) {
+          const objEnd = findMatchingDelimiter(argSlice, objStart, "{", "}");
+          if (objEnd !== -1) props = extractShallowObjectStrings(argSlice.slice(objStart, objEnd + 1), consts);
+        }
+      }
+      const cwd = normalizeCiDir(fileCwd, props.workingDirectory ?? props.cwd ?? props.dir);
+      const command = props.script && /^pnpm/.test(helperName) ? `pnpm run ${props.script}` : baseCmd;
+      const line = lineNumberAt(src, callIdx);
+      pushChainedCommands(out, seen, file, line, cwd, command, {}, { skipNoise: false, job: props.name ?? helperName });
+    }
+  }
+
+  return out;
+}
+
+function stripBkComment(raw: string): string {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else {
+      if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]))) return raw.slice(0, i).trimEnd();
+    }
+  }
+  return raw.trimEnd();
+}
+
+function unquoteBk(raw: string): string {
+  const s = raw.trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    const inner = s.slice(1, -1);
+    return s.startsWith('"') ? inner.replace(/\\(["\\])/g, "$1") : inner.replace(/''/g, "'");
+  }
+  return s;
+}
+
+function parseBkEnvBlock(lines: string[], startIdx: number, parentIndent: number): { env: Record<string, string>; nextIdx: number } {
+  const env: Record<string, string> = {};
+  let i = startIdx;
+  while (i < lines.length) {
+    const cleaned = stripBkComment(lines[i]);
+    if (!cleaned.trim()) {
+      i++;
+      continue;
+    }
+    const ind = cleaned.length - cleaned.trimStart().length;
+    if (ind <= parentIndent) break;
+    const kv = cleaned.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$/);
+    if (kv) {
+      const val = unquoteBk(kv[2]);
+      if (val && !val.includes("$") && !/^[|>`]/.test(val)) {
+        env[kv[1]] = val;
+      }
+    }
+    i++;
+  }
+  return { env, nextIdx: i };
+}
+
+function parseBkInlineArray(raw: string): string[] | null {
+  const s = raw.trim();
+  if (!s.startsWith("[") || !s.endsWith("]")) return null;
+  const inner = s.slice(1, -1).trim();
+  if (!inner) return [];
+  const items: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      cur += ch;
+    } else if (quote === '"') {
+      if (ch === "\\" && i + 1 < inner.length) {
+        cur += ch + inner[++i];
+      } else {
+        if (ch === '"') quote = null;
+        cur += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ",") {
+      const v = unquoteBk(cur);
+      if (v) items.push(v);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  const tail = unquoteBk(cur);
+  if (tail) items.push(tail);
+  return items;
+}
+
+// Line-oriented static extractor for Buildkite YAML pipelines (`.buildkite/**/*.ya?ml`).
+export function parseBuildkiteCommands(tree: string, files: string[]): CiCommand[] {
+  const out: CiCommand[] = [];
+  const seen = new Set<string>();
+
+  for (const file of files) {
+    const abs = join(tree, file);
+    if (!exists(abs)) continue;
+    const lines = readText(abs).replace(/\r\n/g, "\n").split("\n");
+
+    const topEnv: Record<string, string> = {};
+    for (let i = 0; i < lines.length; i++) {
+      const cleaned = stripBkComment(lines[i]);
+      if (!cleaned.trim()) continue;
+      const ind = cleaned.length - cleaned.trimStart().length;
+      if (ind === 0 && /^env\s*:\s*$/.test(cleaned.trim())) {
+        const parsed = parseBkEnvBlock(lines, i + 1, 0);
+        Object.assign(topEnv, parsed.env);
+        i = parsed.nextIdx - 1;
+      }
+    }
+
+    const stepsStart = lines.findIndex((l) => {
+      const c = stripBkComment(l);
+      return c.length - c.trimStart().length === 0 && /^steps\s*:\s*$/.test(c.trim());
+    });
+    if (stepsStart === -1) continue;
+
+    // Collect step blocks under top-level `steps:` (flattening `group:` sub-steps if present).
+    interface BkStep {
+      job?: string;
+      env: Record<string, string>;
+      commands: { line: number; text: string }[];
+      skippedKind: boolean;
+    }
+    const steps: BkStep[] = [];
+    let current: BkStep | null = null;
+    let stepDashIndent = -1;
+
+    const flushStep = () => {
+      if (!current) return;
+      if (!current.skippedKind && current.commands.length > 0) {
+        steps.push(current);
+      }
+      current = null;
+    };
+
+    let i = stepsStart + 1;
+    while (i < lines.length) {
+      const raw = lines[i];
+      const cleaned = stripBkComment(raw);
+      if (!cleaned.trim()) {
+        i++;
+        continue;
+      }
+      const ind = cleaned.length - cleaned.trimStart().length;
+      if (ind === 0) break;
+
+      const trimmed = cleaned.trim();
+      const isDash = trimmed === "-" || trimmed.startsWith("- ");
+      if (isDash && (stepDashIndent === -1 || ind === stepDashIndent)) {
+        flushStep();
+        stepDashIndent = ind;
+        const rest = trimmed.slice(1).trim();
+        const unq = unquoteBk(rest).toLowerCase();
+        if (unq === "wait" || unq === "block" || unq === "input") {
+          i++;
+          continue;
+        }
+        current = { env: { ...topEnv }, commands: [], skippedKind: false };
+        if (rest) {
+          const kv = rest.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
+          if (kv) {
+            const [, key, val] = kv;
+            const keyCol = ind + 2;
+            if (key === "wait" || key === "block" || key === "input" || key === "trigger") {
+              current.skippedKind = true;
+            } else if (key === "key" || (key === "label" && !current.job)) {
+              current.job = unquoteBk(val);
+            } else if (key === "command") {
+              if (/^[|>][-+]?$/.test(val.trim())) {
+                let j = i + 1;
+                while (j < lines.length) {
+                  const bl = lines[j];
+                  if (bl.trim() && bl.length - bl.trimStart().length <= keyCol) break;
+                  const bt = stripBkComment(bl).trim();
+                  if (bt) current.commands.push({ line: j + 1, text: bt });
+                  j++;
+                }
+                i = j;
+                continue;
+              } else if (val.trim()) {
+                current.commands.push({ line: i + 1, text: unquoteBk(val) });
+              }
+            } else if (key === "commands") {
+              const inlineArr = parseBkInlineArray(val);
+              if (inlineArr) {
+                for (const item of inlineArr) current.commands.push({ line: i + 1, text: item });
+              } else if (!val.trim()) {
+                let j = i + 1;
+                while (j < lines.length) {
+                  const cl = stripBkComment(lines[j]);
+                  if (!cl.trim()) {
+                    j++;
+                    continue;
+                  }
+                  const cInd = cl.length - cl.trimStart().length;
+                  const ct = cl.trim();
+                  if (cInd < keyCol || (cInd === keyCol && !ct.startsWith("-"))) break;
+                  if (!ct.startsWith("-")) break;
+                  const item = unquoteBk(ct.slice(1).trim());
+                  if (item) current.commands.push({ line: j + 1, text: item });
+                  j++;
+                }
+                i = j;
+                continue;
+              } else {
+                current.commands.push({ line: i + 1, text: unquoteBk(val) });
+              }
+            }
+          }
+        }
+        i++;
+        continue;
+      }
+
+      if (!current) {
+        i++;
+        continue;
+      }
+
+      const kv = trimmed.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
+      if (!kv) {
+        i++;
+        continue;
+      }
+      const [, key, val] = kv;
+      if (ind === stepDashIndent + 2) {
+        if (key === "wait" || key === "block" || key === "input" || key === "trigger") {
+          current.skippedKind = true;
+        } else if (key === "key") {
+          current.job = unquoteBk(val);
+        } else if (key === "label" && !current.job) {
+          current.job = unquoteBk(val);
+        } else if (key === "env" && !val.trim()) {
+          const parsed = parseBkEnvBlock(lines, i + 1, ind);
+          Object.assign(current.env, parsed.env);
+          i = parsed.nextIdx;
+          continue;
+        } else if (key === "command") {
+          if (/^[|>][-+]?$/.test(val.trim())) {
+            let j = i + 1;
+            while (j < lines.length) {
+              const bl = lines[j];
+              if (bl.trim() && bl.length - bl.trimStart().length <= ind) break;
+              const bt = stripBkComment(bl).trim();
+              if (bt) current.commands.push({ line: j + 1, text: bt });
+              j++;
+            }
+            i = j;
+            continue;
+          } else if (val.trim()) {
+            current.commands.push({ line: i + 1, text: unquoteBk(val) });
+          }
+        } else if (key === "commands") {
+          const inlineArr = parseBkInlineArray(val);
+          if (inlineArr) {
+            for (const item of inlineArr) current.commands.push({ line: i + 1, text: item });
+          } else if (!val.trim()) {
+            let j = i + 1;
+            while (j < lines.length) {
+              const cl = stripBkComment(lines[j]);
+              if (!cl.trim()) {
+                j++;
+                continue;
+              }
+              const cInd = cl.length - cl.trimStart().length;
+              const ct = cl.trim();
+              if (cInd < ind || (cInd === ind && !ct.startsWith("-"))) break;
+              if (!ct.startsWith("-")) break;
+              const item = unquoteBk(ct.slice(1).trim());
+              if (item) current.commands.push({ line: j + 1, text: item });
+              j++;
+            }
+            i = j;
+            continue;
+          } else {
+            current.commands.push({ line: i + 1, text: unquoteBk(val) });
+          }
+        }
+      }
+      i++;
+    }
+    flushStep();
+
+    for (const step of steps) {
+      let stepCwd = ".";
+      for (const entry of step.commands) {
+        const cdOnly = entry.text.match(/^cd\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/);
+        if (cdOnly) {
+          const target = cdOnly[1] ?? cdOnly[2] ?? cdOnly[3];
+          if (target && !target.startsWith("/") && !target.includes("$")) stepCwd = normalizeCiDir(stepCwd, target);
+          continue;
+        }
+        pushChainedCommands(out, seen, file, entry.line, stepCwd, entry.text, step.env, { skipNoise: false, job: step.job });
+      }
+    }
+  }
+
+  return out;
+}
+
+// Every command the repo's CI runs (GitHub Actions, Origin CI, and Buildkite YAML pipelines),
+// split at `&&` and `;`, with `cd dir` applied.
 export function ciCommands(tree: string, ciFiles: string[]): CiCommand[] {
-  const files = [...ciFiles].filter((f) => f.startsWith(".github/workflows/")).sort();
-  return parseWorkflowCommands(tree, files);
+  const ghaFiles = [...ciFiles].filter((f) => f.startsWith(".github/workflows/")).sort();
+  const originCiFiles = [...ciFiles].filter((f) => /(^|\/)origin\.ci\.ts$/.test(f)).sort();
+  const buildkiteFiles = [...ciFiles]
+    .filter((f) => BUILDKITE_PIPELINE_YAML.test(f) && !BUILDKITE_EXCLUDED.test(f) && !BUILDKITE_NON_PIPELINE_YAML.test(f))
+    .sort();
+  return [
+    ...parseWorkflowCommands(tree, ghaFiles),
+    ...parseOriginCiCommands(tree, originCiFiles),
+    ...parseBuildkiteCommands(tree, buildkiteFiles),
+  ];
 }
 
 // A test runner run directly, rather than through a package script.

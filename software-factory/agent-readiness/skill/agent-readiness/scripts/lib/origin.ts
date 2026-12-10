@@ -1,0 +1,769 @@
+import { spawnSync } from "node:child_process";
+import type { BranchProtectionSnapshot } from "./blast-radius.ts";
+import { ghAvailable, summarizeCiAtHead } from "./gh.ts";
+import type { CiAtHeadSnapshot, RawCheckRun } from "./gh.ts";
+import { classifyFirstCheckRuns, matchReverts } from "./outcomes.ts";
+import type { ExtendedPrRecord } from "./outcomes.ts";
+import { addDays, git, today } from "./util.ts";
+
+// Origin forge integration using ONLY first-class `origin` CLI subcommands
+// (`origin repo view`, `origin pr list`, `origin pr view`, `origin pr checks`,
+// `origin ruleset list`, `origin auth status`). Never invoke `origin api`, which
+// exits 2 on hosted agent VMs authenticated via ambient `CURSOR_AUTH_TOKEN`.
+
+export interface OriginCmdResult {
+  ok: boolean;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  notInstalled: boolean;
+}
+
+export type OriginMirrorStatus = "no-mirror" | "outbound" | "inbound" | `transitioning-${string}` | string;
+
+export interface OriginRepoInfo {
+  org: string;
+  name: string;
+  defaultBranch: string;
+  mirrorStatus: OriginMirrorStatus;
+  visibility?: string;
+  cloneUrl?: string;
+}
+
+export type OriginRepoViewResult =
+  | { ok: true; repo: OriginRepoInfo }
+  | { ok: false; reason: "not_installed" | "not_authenticated" | "not_found" | "network" | "error"; detail: string };
+
+export interface ForgeDetection {
+  forge: "origin" | "github";
+  slug: string | null;
+  defaultBranch: string | null;
+  mirrorStatus: OriginMirrorStatus | null;
+  authenticated: boolean;
+  error?: string;
+}
+
+export interface OriginActor {
+  id?: string;
+  kind?: "user" | "service_account" | string;
+  displayName?: string;
+  avatarUrl?: string;
+}
+
+export interface OriginReview {
+  id?: string;
+  changeId?: string;
+  versionId?: string;
+  versionNumber?: number;
+  author?: OriginActor | null;
+  verdict?: "approve" | "request_changes" | "comment" | string;
+  body?: string;
+  createdAt?: string | null;
+  submittedAt?: string | null;
+  dismissal?: unknown;
+}
+
+export interface OriginPrFile {
+  path: string;
+  oldPath?: string | null;
+  changeKind?: string;
+  isBinary?: boolean;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface OriginCheckRun {
+  id?: string;
+  name?: string;
+  headSha?: string;
+  description?: string | null;
+  status?: string;
+  conclusion?: string | null;
+  detailsUrl?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  startedAtUnixMs?: string | number | null;
+  completedAtUnixMs?: string | number | null;
+  group?: { id?: string; name?: string; detailsUrl?: string | null } | null;
+}
+
+export interface OriginCiState {
+  checkRunGroups?: {
+    id?: string;
+    name?: string;
+    checkRuns?: OriginCheckRun[];
+  }[];
+}
+
+export interface OriginPrCommit {
+  sha?: string;
+  oid?: string;
+  message?: string;
+}
+
+export interface OriginPrJson {
+  id?: string;
+  number: number;
+  title?: string;
+  description?: string | null;
+  body?: string | null;
+  headRef?: string;
+  headRefName?: string;
+  baseRef?: string;
+  baseRefName?: string;
+  author?: OriginActor | null;
+  mergedBy?: OriginActor | null;
+  status?: string;
+  state?: string;
+  isDraft?: boolean;
+  createdAt: string;
+  updatedAt?: string | null;
+  mergedAt?: string | null;
+  closedAt?: string | null;
+  mergeCommitSha?: string | null;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  headSha?: string | null;
+  baseSha?: string | null;
+  url?: string;
+  labels?: (string | { name?: string })[];
+  reviews?: OriginReview[];
+  latestReviews?: OriginReview[];
+  reviewDecision?: string | null;
+  commits?: OriginPrCommit[];
+  files?: OriginPrFile[];
+  ciState?: OriginCiState | null;
+}
+
+export interface OriginRulesetRule {
+  id?: string;
+  ruleType: string;
+  parameters?: {
+    requiredApprovingReviewCount?: number;
+    requireCodeOwnerReview?: boolean;
+    agenticReview?: boolean;
+    requiredChecks?: { name?: string; actorId?: string; groupKey?: string; actorKind?: string }[];
+  };
+}
+
+export interface OriginRuleset {
+  id?: string;
+  name?: string;
+  description?: string;
+  enforcement: string;
+  kind: string;
+  includedRefNames?: string[];
+  excludedRefNames?: string[];
+  rules?: OriginRulesetRule[];
+  bypassActors?: unknown[];
+}
+
+export const ORIGIN_AUTH_HINT = "origin CLI isn't authenticated — run `origin auth login` or pass --input with a recorded PR file";
+
+const VALID_SHA = /^[0-9a-f]{7,40}$/i;
+const NETWORK_ERR_RE = /\b(ETIMEDOUT|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|network|timed out|timeout|unable to connect|dial tcp|certificate)\b/i;
+
+export function parseRemoteSlug(rawUrl: string | null | undefined): { host: string; slug: string } | null {
+  const trimmed = (rawUrl ?? "").trim();
+  if (!trimmed) return null;
+  let normalized = trimmed;
+  // Convert SCP-style `git@host:org/repo.git` to an HTTPS URL for URL parsing without logging creds.
+  const scp = normalized.match(/^(?:[^@\s/]+@)?([A-Za-z0-9.-]+):([^\s]+)$/);
+  if (scp && !normalized.includes("://")) {
+    normalized = `https://${scp[1]}/${scp[2].replace(/^\/+/, "")}`;
+  }
+  try {
+    const u = new URL(normalized);
+    const host = u.hostname.toLowerCase();
+    if (!host) return null;
+    const parts = u.pathname
+      .replace(/^\/+/, "")
+      .replace(/\/+$/, "")
+      .replace(/\.git$/i, "")
+      .split("/")
+      .filter(Boolean);
+    // Strip optional leading `/git/` prefix used by Origin HTTPS clones.
+    if (parts[0] === "git" && parts.length >= 3) parts.shift();
+    if (parts.length < 2) return null;
+    return { host, slug: `${parts[0]}/${parts[1]}` };
+  } catch {
+    return null;
+  }
+}
+
+export function isOriginRemoteHost(host: string, configuredEndpointHost?: string | null): boolean {
+  const h = host.toLowerCase();
+  if (h.startsWith("origin.")) return true;
+  if (configuredEndpointHost && h === configuredEndpointHost.toLowerCase()) return true;
+  return false;
+}
+
+export function originCmd(args: string[], cwd?: string, timeoutMs = 120000): OriginCmdResult {
+  const r = spawnSync("origin", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs });
+  const notInstalled = Boolean(r.error && (r.error as NodeJS.ErrnoException).code === "ENOENT");
+  const timedOut = Boolean(r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT");
+  const stderr = r.stderr ?? (timedOut ? "origin command timed out (ETIMEDOUT)" : r.error?.message ?? "");
+  return {
+    ok: !notInstalled && !timedOut && r.status === 0,
+    exitCode: r.status,
+    stdout: r.stdout ?? "",
+    stderr,
+    notInstalled,
+  };
+}
+
+export function originInstalled(): boolean {
+  return originCmd(["--version"], undefined, 10000).ok;
+}
+
+export function parseOriginAuthStatus(res: Pick<OriginCmdResult, "ok" | "stdout" | "stderr" | "notInstalled">): {
+  authenticated: boolean;
+  endpointHost: string | null;
+  detail: string;
+} {
+  if (res.notInstalled) return { authenticated: false, endpointHost: null, detail: "origin CLI is not installed" };
+  const combined = `${res.stdout}\n${res.stderr}`;
+  const endpointMatch = res.stdout.match(/^\s*Endpoint:\s*(https?:\/\/\S+)/im);
+  let endpointHost: string | null = null;
+  if (endpointMatch) {
+    try {
+      endpointHost = new URL(endpointMatch[1]).hostname.toLowerCase();
+    } catch {
+      endpointHost = null;
+    }
+  }
+  if (res.ok && (/Token:\s*valid/i.test(res.stdout) || !/Not authenticated/i.test(combined))) {
+    return { authenticated: true, endpointHost, detail: "authenticated" };
+  }
+  if (/Not authenticated/i.test(combined)) {
+    return { authenticated: false, endpointHost, detail: ORIGIN_AUTH_HINT };
+  }
+  return { authenticated: false, endpointHost, detail: (res.stderr || res.stdout).trim().split("\n")[0] || ORIGIN_AUTH_HINT };
+}
+
+export function originAuthStatus(cwd?: string): { authenticated: boolean; endpointHost: string | null; detail: string } {
+  return parseOriginAuthStatus(originCmd(["auth", "status"], cwd, 15000));
+}
+
+export function parseOriginRepoViewResult(res: Pick<OriginCmdResult, "ok" | "stdout" | "stderr" | "notInstalled">): OriginRepoViewResult {
+  if (res.notInstalled) return { ok: false, reason: "not_installed", detail: "origin CLI is not installed" };
+  const combined = `${res.stderr}\n${res.stdout}`;
+  if (!res.ok) {
+    if (/Not authenticated/i.test(combined)) return { ok: false, reason: "not_authenticated", detail: ORIGIN_AUTH_HINT };
+    if (/was not found on Origin|not an Origin repository|Repository .* not found/i.test(combined)) {
+      return { ok: false, reason: "not_found", detail: combined.trim().split("\n")[0] || "repository not found on Origin" };
+    }
+    if (NETWORK_ERR_RE.test(combined)) {
+      return { ok: false, reason: "network", detail: combined.trim().split("\n")[0] || "Origin network error" };
+    }
+    return { ok: false, reason: "error", detail: combined.trim().split("\n")[0] || "origin repo view failed" };
+  }
+  try {
+    const parsed = JSON.parse(res.stdout) as Partial<OriginRepoInfo>;
+    if (!parsed || typeof parsed.org !== "string" || typeof parsed.name !== "string") {
+      return { ok: false, reason: "error", detail: "origin repo view returned invalid JSON" };
+    }
+    return {
+      ok: true,
+      repo: {
+        org: parsed.org,
+        name: parsed.name,
+        defaultBranch: typeof parsed.defaultBranch === "string" && parsed.defaultBranch ? parsed.defaultBranch : "main",
+        mirrorStatus: typeof parsed.mirrorStatus === "string" ? parsed.mirrorStatus : "no-mirror",
+        ...(typeof parsed.visibility === "string" ? { visibility: parsed.visibility } : {}),
+        ...(typeof parsed.cloneUrl === "string" ? { cloneUrl: parsed.cloneUrl } : {}),
+      },
+    };
+  } catch {
+    return { ok: false, reason: "error", detail: "origin repo view returned unparseable JSON" };
+  }
+}
+
+export function originRepoView(cwd: string): OriginRepoViewResult {
+  const res = originCmd(["repo", "view", "--json", "org,name,defaultBranch,mirrorStatus,visibility,cloneUrl"], cwd, 30000);
+  return parseOriginRepoViewResult(res);
+}
+
+export function isOriginSourceOfTruth(mirrorStatus: OriginMirrorStatus): boolean {
+  return mirrorStatus === "no-mirror" || mirrorStatus === "outbound";
+}
+
+export function isGithubMirrorSourceOfTruth(mirrorStatus: OriginMirrorStatus): boolean {
+  return mirrorStatus === "inbound" || mirrorStatus.startsWith("transitioning-");
+}
+
+export interface DetectForgeOptions {
+  remoteUrl?: string | null;
+  configuredEndpointHost?: string | null;
+  repoView?: () => OriginRepoViewResult;
+  ghAuth?: () => boolean;
+}
+
+export function detectForge(repo: string, opts: DetectForgeOptions = {}): ForgeDetection {
+  const remoteUrl =
+    opts.remoteUrl !== undefined
+      ? opts.remoteUrl
+      : (() => {
+          const r = git(["config", "--get", "remote.origin.url"], repo);
+          return r.ok ? r.stdout.trim() : null;
+        })();
+  const parsedRemote = parseRemoteSlug(remoteUrl);
+  const originCandidate = parsedRemote ? isOriginRemoteHost(parsedRemote.host, opts.configuredEndpointHost) : false;
+
+  const view = opts.repoView ? opts.repoView() : originRepoView(repo);
+  if (view.ok) {
+    const slug = `${view.repo.org}/${view.repo.name}`;
+    if (isOriginSourceOfTruth(view.repo.mirrorStatus)) {
+      return {
+        forge: "origin",
+        slug,
+        defaultBranch: view.repo.defaultBranch,
+        mirrorStatus: view.repo.mirrorStatus,
+        authenticated: true,
+      };
+    }
+    if (isGithubMirrorSourceOfTruth(view.repo.mirrorStatus)) {
+      const hasGh = opts.ghAuth ? opts.ghAuth() : ghAvailable();
+      return {
+        forge: "github",
+        slug,
+        defaultBranch: view.repo.defaultBranch,
+        mirrorStatus: view.repo.mirrorStatus,
+        authenticated: hasGh,
+      };
+    }
+    return {
+      forge: "origin",
+      slug,
+      defaultBranch: view.repo.defaultBranch,
+      mirrorStatus: view.repo.mirrorStatus,
+      authenticated: true,
+    };
+  }
+
+  const hasGh = opts.ghAuth ? opts.ghAuth() : ghAvailable();
+  switch (view.reason) {
+    case "not_authenticated":
+      if (originCandidate || !hasGh) {
+        return {
+          forge: "origin",
+          slug: parsedRemote?.slug ?? null,
+          defaultBranch: null,
+          mirrorStatus: null,
+          authenticated: false,
+          error: ORIGIN_AUTH_HINT,
+        };
+      }
+      return {
+        forge: "github",
+        slug: parsedRemote?.slug ?? null,
+        defaultBranch: null,
+        mirrorStatus: null,
+        authenticated: hasGh,
+      };
+    case "not_installed":
+    case "not_found":
+      return {
+        forge: "github",
+        slug: parsedRemote?.slug ?? null,
+        defaultBranch: null,
+        mirrorStatus: null,
+        authenticated: hasGh,
+      };
+    case "network":
+    case "error":
+      if (originCandidate) {
+        return {
+          forge: "origin",
+          slug: parsedRemote?.slug ?? null,
+          defaultBranch: null,
+          mirrorStatus: null,
+          authenticated: false,
+          error: view.detail,
+        };
+      }
+      return {
+        forge: "github",
+        slug: parsedRemote?.slug ?? null,
+        defaultBranch: null,
+        mirrorStatus: null,
+        authenticated: hasGh,
+      };
+    default: {
+      const _never: never = view.reason;
+      throw new Error(`unhandled OriginRepoViewResult reason: ${String(_never)}`);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Origin Rulesets -> BranchProtectionSnapshot
+// ---------------------------------------------------------------------------
+
+function refGlobToRegex(pattern: string): RegExp {
+  let re = "^";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "*" && pattern[i + 1] === "*") {
+      re += ".*";
+      i++;
+    } else if (ch === "*") {
+      re += "[^/]*";
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else {
+      re += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`${re}$`);
+}
+
+function refPatternMatchesBranch(pattern: string, defaultBranch: string): boolean {
+  const p = pattern.trim();
+  if (!p) return false;
+  if (p === "~DEFAULT_BRANCH" || p === "~ALL") return true;
+  const fullRef = `refs/heads/${defaultBranch}`;
+  if (p === defaultBranch || p === fullRef) return true;
+  if (p.includes("*") || p.includes("?")) {
+    const target = p.startsWith("refs/") ? fullRef : defaultBranch;
+    return refGlobToRegex(p).test(target);
+  }
+  return false;
+}
+
+export function parseOriginRulesets(rulesets: readonly OriginRuleset[], defaultBranch: string): BranchProtectionSnapshot | null {
+  const branch = defaultBranch.trim() || "main";
+  const matching = rulesets.filter((rs) => {
+    if (rs.enforcement !== "active") return false;
+    if (rs.kind !== "merge_branch" && rs.kind !== "push_branch") return false;
+    const included = rs.includedRefNames ?? [];
+    if (!included.some((pat) => refPatternMatchesBranch(pat, branch))) return false;
+    const excluded = rs.excludedRefNames ?? [];
+    if (excluded.some((pat) => refPatternMatchesBranch(pat, branch))) return false;
+    return true;
+  });
+  if (matching.length === 0) return null;
+
+  let requirePullRequest = false;
+  const checks = new Set<string>();
+  let blockForcePush = false;
+  let blockDeletions = false;
+
+  for (const rs of matching) {
+    for (const rule of rs.rules ?? []) {
+      if (rs.kind === "merge_branch" && rule.ruleType === "pull_request") {
+        requirePullRequest = true;
+      }
+      if (rs.kind === "push_branch" && rule.ruleType === "block_direct_updates") {
+        requirePullRequest = true;
+        blockForcePush = true;
+      }
+      if (rule.ruleType === "require_status_checks") {
+        for (const c of rule.parameters?.requiredChecks ?? []) {
+          if (typeof c?.name === "string" && c.name.trim()) checks.add(c.name.trim());
+        }
+      }
+      if (rs.kind === "push_branch" && rule.ruleType === "non_fast_forward") {
+        blockForcePush = true;
+      }
+      if (rs.kind === "push_branch" && rule.ruleType === "deletion") {
+        blockDeletions = true;
+      }
+    }
+  }
+
+  const hasAlwaysBypass = matching.some((rs) => (rs.bypassActors ?? []).length > 0);
+
+  return {
+    branch,
+    requirePullRequest,
+    requiredStatusChecks: [...checks].sort(),
+    allowForcePushes: !blockForcePush,
+    allowDeletions: !blockDeletions,
+    enforceAdmins: !hasAlwaysBypass,
+  };
+}
+
+export function fetchOriginBranchProtection(cwd: string, defaultBranch: string): BranchProtectionSnapshot | null {
+  const res = originCmd(
+    ["ruleset", "list", "--json", "id,name,description,enforcement,kind,includedRefNames,excludedRefNames,rules,bypassActors"],
+    cwd,
+    30000,
+  );
+  if (!res.ok || !res.stdout.trim()) return null;
+  try {
+    const parsed = JSON.parse(res.stdout) as unknown;
+    if (!Array.isArray(parsed)) return null;
+    return parseOriginRulesets(parsed as OriginRuleset[], defaultBranch);
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Origin PRs & CI-at-HEAD
+// ---------------------------------------------------------------------------
+
+export function flattenOriginCheckRuns(ciState?: OriginCiState | null): OriginCheckRun[] {
+  if (!ciState || !Array.isArray(ciState.checkRunGroups)) return [];
+  const runs: OriginCheckRun[] = [];
+  for (const grp of ciState.checkRunGroups) {
+    if (Array.isArray(grp?.checkRuns)) runs.push(...grp.checkRuns);
+  }
+  return runs;
+}
+
+export function originCheckRunsToRaw(runs: readonly OriginCheckRun[]): RawCheckRun[] {
+  return runs.map((cr) => ({
+    name: cr.name,
+    status: cr.status,
+    conclusion: cr.conclusion ?? null,
+    ...(cr.detailsUrl ? { html_url: cr.detailsUrl } : {}),
+  }));
+}
+
+export function mapOriginPr(pr: OriginPrJson): ExtendedPrRecord {
+  const rawAuthor = pr.author;
+  const authorName = (rawAuthor?.displayName || rawAuthor?.id || "").trim();
+  const isServiceAccount = rawAuthor?.kind === "service_account";
+  const author = isServiceAccount ? (authorName.startsWith("app/") ? authorName : `app/${authorName || "service-account"}`) : authorName;
+
+  const labels = Array.isArray(pr.labels)
+    ? pr.labels.map((l) => (typeof l === "string" ? l : l?.name ?? "")).filter(Boolean)
+    : [];
+
+  const files = (pr.files ?? []).map((f) => f.path).filter(Boolean);
+  const filesIncomplete = typeof pr.changedFiles === "number" && pr.files ? files.length < pr.changedFiles : false;
+
+  const reviews = [...(pr.reviews ?? []), ...(pr.latestReviews ?? [])];
+  const changesRequested =
+    (pr.reviewDecision ?? "").toUpperCase() === "CHANGES_REQUESTED" ||
+    reviews.some((r) => (r.verdict ?? "").toLowerCase() === "request_changes");
+
+  const checkRuns = flattenOriginCheckRuns(pr.ciState);
+  const firstCheck =
+    checkRuns.length > 0
+      ? classifyFirstCheckRuns(
+          checkRuns.map((cr) => ({
+            status: (cr.status ?? "").toLowerCase(),
+            conclusion: (cr.conclusion ?? "").toLowerCase(),
+          })),
+        )
+      : null;
+
+  const coAuthors = (pr.commits ?? []).flatMap((c) =>
+    [...(c.message ?? "").matchAll(/Co-authored-by:\s*([^\n<]+)/gi)].map((m) => m[1].trim()),
+  );
+
+  const rawState = (pr.status ?? pr.state ?? "open").toUpperCase();
+
+  return {
+    number: pr.number,
+    ...(pr.title !== undefined ? { title: pr.title } : {}),
+    headRefName: pr.headRef ?? pr.headRefName ?? "",
+    author,
+    ...(rawAuthor?.kind ? { authorKind: rawAuthor.kind } : {}),
+    labels,
+    createdAt: pr.createdAt,
+    mergedAt: pr.mergedAt ?? null,
+    ...(pr.closedAt !== undefined ? { closedAt: pr.closedAt } : {}),
+    ...(typeof pr.isDraft === "boolean" ? { isDraft: pr.isDraft } : {}),
+    ...(typeof pr.additions === "number" ? { additions: pr.additions } : {}),
+    ...(typeof pr.deletions === "number" ? { deletions: pr.deletions } : {}),
+    state: rawState,
+    files,
+    firstCheck,
+    changesRequested,
+    coAuthors,
+    ...(filesIncomplete ? { filesIncomplete: true } : {}),
+  };
+}
+
+function localFirstParentCommits(cwd: string, sinceDate: string, maxCommits = 1000): { oid: string; committedDate: string; message: string }[] {
+  const r = git(["log", "--first-parent", `--since=${sinceDate}T00:00:00Z`, `-n`, String(maxCommits), "--format=%H%x1f%aI%x1f%B%x1e"], cwd);
+  if (!r.ok || !r.stdout) return [];
+  const out: { oid: string; committedDate: string; message: string }[] = [];
+  for (const rec of r.stdout.split("\x1e")) {
+    const trimmed = rec.trim();
+    if (!trimmed) continue;
+    const [oid = "", committedDate = "", message = ""] = trimmed.split("\x1f");
+    if (oid && committedDate) out.push({ oid, committedDate, message });
+  }
+  return out;
+}
+
+const ORIGIN_PR_LIST_FIELDS = [
+  "number",
+  "title",
+  "description",
+  "headRef",
+  "baseRef",
+  "author",
+  "mergedBy",
+  "status",
+  "isDraft",
+  "createdAt",
+  "updatedAt",
+  "mergedAt",
+  "closedAt",
+  "mergeCommitSha",
+  "additions",
+  "deletions",
+  "changedFiles",
+  "headSha",
+  "baseSha",
+  "url",
+  "reviews",
+  "latestReviews",
+  "reviewDecision",
+  "commits",
+  "files",
+  "ciState",
+].join(",");
+
+export function fetchOriginPrs(
+  cwd: string,
+  repoSlug: string,
+  windowDays: number,
+  maxPrs = 500,
+  opts: { reverts?: boolean } = {},
+): { prs: ExtendedPrRecord[]; truncated: boolean; reverts?: { unavailable?: string; limited?: string } } {
+  const since = addDays(today(), -windowDays);
+  const res = originCmd(
+    ["pr", "list", "--state", "all", "--limit", String(maxPrs + 1), "--search", `created:>=${since}`, "--json", ORIGIN_PR_LIST_FIELDS],
+    cwd,
+  );
+  if (!res.ok) {
+    const combined = `${res.stderr}\n${res.stdout}`;
+    if (/Not authenticated/i.test(combined)) throw new Error(ORIGIN_AUTH_HINT);
+    throw new Error(`origin pr list failed: ${combined.trim().split("\n")[0] || "unknown error"}`);
+  }
+  const raw = JSON.parse(res.stdout) as unknown;
+  if (!Array.isArray(raw)) throw new Error("origin pr list did not return a JSON array");
+  const list = raw as OriginPrJson[];
+  const truncated = list.length > maxPrs;
+  const bounded = list.slice(0, maxPrs);
+  const prs = bounded.map(mapOriginPr);
+
+  if (!opts.reverts) return { prs, truncated };
+  try {
+    const revRes = originCmd(
+      ["pr", "list", "--state", "merged", "--limit", "200", "--search", `created:>=${since} Revert`, "--json", "number,title,description,mergedAt"],
+      cwd,
+    );
+    const revertPrs =
+      revRes.ok && revRes.stdout.trim()
+        ? (JSON.parse(revRes.stdout) as OriginPrJson[])
+            .filter((p) => typeof p?.number === "number" && Boolean(p.mergedAt))
+            .map((p) => ({
+              number: p.number,
+              title: p.title ?? "",
+              body: p.description ?? p.body ?? "",
+              mergedAt: p.mergedAt!,
+            }))
+        : [];
+    const branchCommits = localFirstParentCommits(cwd, since);
+    const targets = bounded.map((p) => ({
+      number: p.number,
+      title: p.title ?? "",
+      mergedAt: p.mergedAt ?? null,
+      mergeSha: p.mergeCommitSha ?? null,
+    }));
+    const found = matchReverts(repoSlug, targets, revertPrs, branchCommits);
+    for (const pr of prs) {
+      const hit = found.get(pr.number);
+      pr.revertedAt = hit?.at ?? null;
+      if (hit) pr.revertedBy = hit.by;
+    }
+    const limited = revertPrs.length >= 200 ? "The revert search was cut short: only the newest 200 revert PRs were read" : undefined;
+    return { prs, truncated, reverts: limited ? { limited } : {} };
+  } catch (e) {
+    return {
+      prs,
+      truncated,
+      reverts: { unavailable: `the revert search failed (${(e as Error).message.split("\n")[0].slice(0, 160)})` },
+    };
+  }
+}
+
+export function summarizeOriginCiForCommit(
+  repoSlug: string,
+  commit: string,
+  pr: Pick<OriginPrJson, "number" | "headSha" | "mergeCommitSha" | "ciState"> | null,
+  prChecks: readonly OriginCheckRun[] = [],
+): CiAtHeadSnapshot {
+  if (!pr && prChecks.length === 0) {
+    return {
+      repoSlug,
+      commit,
+      ciStatus: "missing",
+      checks: [],
+      passed: 0,
+      failed: 0,
+      pending: 0,
+      cancelled: 0,
+      skipped: 0,
+      detail: `no Origin pull request or CI check runs were recorded at ${commit.slice(0, 7)}`,
+    };
+  }
+  const allRuns = prChecks.length > 0 ? [...prChecks] : flattenOriginCheckRuns(pr?.ciState);
+  const exactRuns = allRuns.filter((r) => r.headSha && r.headSha.toLowerCase() === commit.toLowerCase());
+  const selected = exactRuns.length > 0 ? exactRuns : allRuns;
+  return summarizeCiAtHead(repoSlug, commit, originCheckRunsToRaw(selected), []);
+}
+
+export function fetchOriginCiAtHead(cwd: string, repoSlug: string, commit: string): CiAtHeadSnapshot {
+  const unavailable = (error: string): CiAtHeadSnapshot => ({
+    repoSlug,
+    commit,
+    ciStatus: "unavailable",
+    checks: [],
+    passed: 0,
+    failed: 0,
+    pending: 0,
+    cancelled: 0,
+    skipped: 0,
+    detail: `CI status at ${commit.slice(0, 7)} is unavailable: ${error}`,
+    error,
+  });
+
+  if (!VALID_SHA.test(commit)) return unavailable(`invalid commit SHA ${commit}`);
+  const listRes = originCmd(
+    ["pr", "list", "--state", "all", "--search", commit, "--limit", "5", "--json", "number,headSha,mergeCommitSha,ciState"],
+    cwd,
+    30000,
+  );
+  if (!listRes.ok) {
+    const combined = `${listRes.stderr}\n${listRes.stdout}`;
+    if (/Not authenticated/i.test(combined)) return unavailable(ORIGIN_AUTH_HINT);
+    return unavailable(combined.trim().split("\n")[0].slice(0, 180) || "origin pr list failed");
+  }
+  try {
+    const prs = JSON.parse(listRes.stdout) as OriginPrJson[];
+    if (!Array.isArray(prs)) return unavailable("origin pr list returned invalid JSON");
+    const target = commit.toLowerCase();
+    const matched =
+      prs.find((p) => (p.headSha ?? "").toLowerCase() === target || (p.mergeCommitSha ?? "").toLowerCase() === target) ??
+      prs.find((p) => (p.headSha ?? "").toLowerCase().startsWith(target) || (p.mergeCommitSha ?? "").toLowerCase().startsWith(target)) ??
+      null;
+    if (!matched) {
+      return summarizeOriginCiForCommit(repoSlug, commit, null, []);
+    }
+    let runs = flattenOriginCheckRuns(matched.ciState);
+    if (runs.length === 0) {
+      const checksRes = originCmd(
+        ["pr", "checks", String(matched.number), "--json", "id,name,headSha,description,status,conclusion,detailsUrl,startedAt,completedAt,group"],
+        cwd,
+        30000,
+      );
+      if (checksRes.ok && checksRes.stdout.trim()) {
+        const parsedChecks = JSON.parse(checksRes.stdout) as unknown;
+        if (Array.isArray(parsedChecks)) runs = parsedChecks as OriginCheckRun[];
+      }
+    }
+    return summarizeOriginCiForCommit(repoSlug, commit, matched, runs);
+  } catch (e) {
+    return unavailable((e as Error).message.split("\n")[0].slice(0, 180));
+  }
+}

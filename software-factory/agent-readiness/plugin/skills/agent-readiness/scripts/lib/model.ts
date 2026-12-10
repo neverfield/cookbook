@@ -1576,7 +1576,7 @@ export function buildReport(raw: ModelInput): ReportJson {
         ? {
             window: w,
             filter: describeFilter(o.filter),
-            source: o.source === "gh" ? "GitHub through gh" : "a recorded PR file",
+            source: o.source === "gh" ? "GitHub through gh" : o.source === "origin" ? "Origin through origin CLI" : "a recorded PR file",
             series,
             byComponent: input.components
               .filter((c) => c.assessed)

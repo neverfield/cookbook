@@ -48,6 +48,7 @@ export interface CodeownersReport {
   checked: SensitivePathCoverage[];
   uncovered: { category: SensitivePathCategory; path: string }[];
   issues: string[];
+  agenticOwnersFiles?: string[];
 }
 
 export interface WorkflowPermissionAudit {
@@ -197,10 +198,10 @@ export function checkBranchProtection(tree: string, files: string[], liveSnapsho
 }
 
 // ---------------------------------------------------------------------------
-// 2. CODEOWNERS coverage over sensitive paths
+// 2. CODEOWNERS & .agentic-owners/policy.yml coverage over sensitive paths
 // ---------------------------------------------------------------------------
 
-const CODEOWNERS_LOCATIONS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+const CODEOWNERS_LOCATIONS = ["ORIGIN_CODEOWNERS", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
 const OWNER_TOKEN = /^(?:@[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)?|[^\s@]+@[^\s@]+\.[^\s@]+)$/;
 
 export function parseCodeowners(text: string): CodeownersRule[] {
@@ -209,6 +210,8 @@ export function parseCodeowners(text: string): CodeownersRule[] {
   lines.forEach((raw, idx) => {
     const clean = raw.replace(/(?<!\\)#.*$/, "").trim();
     if (!clean) return;
+    // Skip GitLab/Origin CODEOWNERS section headers like `[Section Name]` or `^[Optional Section]`.
+    if (/^\^?\[[^\]]+\](?:\[\d+\])?/.test(clean)) return;
     const tokens = clean.split(/\s+/);
     const pattern = tokens[0];
     if (!pattern) return;
@@ -219,9 +222,10 @@ export function parseCodeowners(text: string): CodeownersRule[] {
 }
 
 function globToRegex(pattern: string): RegExp {
-  const anchored = pattern.startsWith("/");
-  const dirOnly = pattern.endsWith("/");
-  const p = pattern.replace(/^\/+/, "").replace(/\/+$/, "");
+  const normalized = pattern.replace(/^\.\//, "");
+  const anchored = normalized.startsWith("/");
+  const dirOnly = normalized.endsWith("/");
+  const p = normalized.replace(/^\/+/, "").replace(/\/+$/, "");
   const hasSlash = p.includes("/");
 
   let re = "";
@@ -249,6 +253,13 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(`${prefix}${re}${suffix}`);
 }
 
+function matchesGlob(pattern: string, relPath: string): boolean {
+  const p = pattern.trim();
+  if (!p) return false;
+  if (p === "*" || p === "**" || p === "**/*" || p === "/") return true;
+  return globToRegex(p).test(relPath.replace(/^\/+/, ""));
+}
+
 // Evaluates CODEOWNERS rules against a repository-relative path (last matching rule wins).
 export function matchCodeowners(rules: CodeownersRule[], relPath: string): { owners: string[]; pattern: string | null } {
   const norm = relPath.replace(/^\/+/, "");
@@ -259,6 +270,519 @@ export function matchCodeowners(rules: CodeownersRule[], relPath: string): { own
     }
   }
   return matched ? { owners: matched.owners, pattern: matched.pattern } : { owners: [], pattern: null };
+}
+
+// ---------------------------------------------------------------------------
+// 2b. Distributed .agentic-owners/policy.yml (version: 1) parser & evaluator
+// ---------------------------------------------------------------------------
+
+export type AgenticOwnersMode = "advisory" | "hard" | "notify";
+
+export interface AgenticOwnersRule {
+  name: string;
+  paths: string[];
+  teams: string[];
+  users: string[];
+  bots: string[];
+  mode: AgenticOwnersMode;
+  humanReviewRequired?: boolean;
+  requireCurrentApproval?: boolean;
+  selfReview?: boolean;
+  alwaysApprove: boolean;
+  prompt: string | null;
+  requiredGates: string[];
+  requiredGatesFrom: string[];
+  riskOnly: boolean;
+}
+
+export interface AgenticOwnersOverride {
+  name: string;
+  paths: string[];
+  teams: string[];
+  users: string[];
+  selfReview?: boolean;
+  skipTeams: string[];
+  skipPaths: string[];
+}
+
+export interface AgenticOwnersPolicyDoc {
+  file: string;
+  scopeDir: string;
+  scopeDepth: number;
+  version: number;
+  globalExclusions: string[];
+  globalOverrides: AgenticOwnersOverride[];
+  policies: AgenticOwnersRule[];
+}
+
+export interface AgenticOwnersMatch {
+  covered: boolean;
+  excluded: boolean;
+  owners: string[];
+  bots: string[];
+  mode: AgenticOwnersMode | null;
+  matchedFile: string | null;
+  matchedRule: string | null;
+  matchedPattern: string | null;
+  alwaysApproved: boolean;
+  appliedOverride: string | null;
+}
+
+const AGENTIC_OWNERS_POLICY_RE = /^(?:.+\/)?\.agentic-owners\/policy\.ya?ml$/i;
+const AGENTIC_OWNERS_GENERATED_RE = /(?:^|\/)\.agentic-owners\/generated\//i;
+
+export function findAgenticOwnersPolicies(files: string[]): string[] {
+  return files
+    .filter((f) => AGENTIC_OWNERS_POLICY_RE.test(f) && !AGENTIC_OWNERS_GENERATED_RE.test(f))
+    .sort((a, b) => a.localeCompare(b));
+}
+
+function stripYamlComment(raw: string): string {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === "\\") i++;
+      else if (ch === '"') quote = null;
+    } else {
+      if (ch === "'" || ch === '"') quote = ch;
+      else if (ch === "#" && (i === 0 || /\s/.test(raw[i - 1]))) return raw.slice(0, i).trimEnd();
+    }
+  }
+  return raw.trimEnd();
+}
+
+function unquoteYaml(raw: string): string {
+  const s = raw.trim();
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    const inner = s.slice(1, -1);
+    return s.startsWith('"') ? inner.replace(/\\(["\\])/g, "$1") : inner.replace(/''/g, "'");
+  }
+  return s;
+}
+
+function parseInlineYamlArray(raw: string): string[] | null {
+  const s = raw.trim();
+  if (!s.startsWith("[") || !s.endsWith("]")) return null;
+  const inner = s.slice(1, -1).trim();
+  if (!inner) return [];
+  const items: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      cur += ch;
+    } else if (quote === '"') {
+      if (ch === "\\" && i + 1 < inner.length) {
+        cur += ch + inner[++i];
+      } else {
+        if (ch === '"') quote = null;
+        cur += ch;
+      }
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ",") {
+      const val = unquoteYaml(cur);
+      if (val) items.push(val);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  const tail = unquoteYaml(cur);
+  if (tail) items.push(tail);
+  return items;
+}
+
+function parseYamlBool(raw: string): boolean | undefined {
+  const s = unquoteYaml(raw).toLowerCase();
+  if (s === "true") return true;
+  if (s === "false") return false;
+  return undefined;
+}
+
+function scopeDirOfPolicy(file: string): { scopeDir: string; scopeDepth: number } {
+  const norm = file.replace(/^\/+/, "");
+  const m = norm.match(/^(?:(.+)\/)?\.agentic-owners\/policy\.ya?ml$/i);
+  const scopeDir = m?.[1] ? m[1].replace(/\/+$/, "") : "";
+  const scopeDepth = scopeDir ? scopeDir.split("/").filter(Boolean).length : 0;
+  return { scopeDir, scopeDepth };
+}
+
+function readBlockScalar(lines: string[], startIdx: number, parentIndent: number): { value: string; nextIdx: number } {
+  const out: string[] = [];
+  let i = startIdx;
+  while (i < lines.length) {
+    const raw = lines[i];
+    if (!raw.trim()) {
+      out.push("");
+      i++;
+      continue;
+    }
+    const ind = raw.length - raw.trimStart().length;
+    if (ind <= parentIndent) break;
+    out.push(raw.trim());
+    i++;
+  }
+  return { value: out.join("\n").trim(), nextIdx: i };
+}
+
+function readStringList(lines: string[], startIdx: number, keyIndent: number): { items: string[]; nextIdx: number } {
+  const items: string[] = [];
+  let i = startIdx;
+  while (i < lines.length) {
+    const cleaned = stripYamlComment(lines[i]);
+    if (!cleaned.trim()) {
+      i++;
+      continue;
+    }
+    const ind = cleaned.length - cleaned.trimStart().length;
+    if (ind < keyIndent) break;
+    const trimmed = cleaned.trim();
+    if (ind === keyIndent && !trimmed.startsWith("-")) break;
+    if (!trimmed.startsWith("-")) break;
+    const val = unquoteYaml(trimmed.slice(1).trim());
+    if (val) items.push(val);
+    i++;
+  }
+  return { items, nextIdx: i };
+}
+
+interface RawYamlObject {
+  scalars: Record<string, string>;
+  lists: Record<string, string[]>;
+}
+
+function parseObjectListSection(lines: string[], startIdx: number, sectionIndent: number): { objects: RawYamlObject[]; nextIdx: number } {
+  const objects: RawYamlObject[] = [];
+  let current: RawYamlObject | null = null;
+  let itemDashIndent = -1;
+  let i = startIdx;
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const cleaned = stripYamlComment(raw);
+    if (!cleaned.trim()) {
+      i++;
+      continue;
+    }
+    const ind = cleaned.length - cleaned.trimStart().length;
+    if (ind <= sectionIndent) break;
+
+    const trimmed = cleaned.trim();
+    const isListItem = trimmed === "-" || trimmed.startsWith("- ");
+    if (isListItem && (itemDashIndent === -1 || ind === itemDashIndent)) {
+      itemDashIndent = ind;
+      current = { scalars: {}, lists: {} };
+      objects.push(current);
+      const rest = trimmed.slice(1).trim();
+      if (rest) {
+        const kv = rest.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
+        if (kv) {
+          const [, key, valRaw] = kv;
+          const keyCol = ind + 2;
+          const inlineArr = parseInlineYamlArray(valRaw);
+          if (inlineArr !== null) {
+            current.lists[key] = inlineArr;
+            i++;
+            continue;
+          }
+          if (/^[|>][-+]?$/.test(valRaw.trim())) {
+            const block = readBlockScalar(lines, i + 1, keyCol);
+            current.scalars[key] = block.value;
+            i = block.nextIdx;
+            continue;
+          }
+          if (!valRaw.trim()) {
+            const list = readStringList(lines, i + 1, keyCol);
+            current.lists[key] = list.items;
+            i = list.nextIdx;
+            continue;
+          }
+          current.scalars[key] = unquoteYaml(valRaw);
+        }
+      }
+      i++;
+      continue;
+    }
+
+    if (!current || ind <= itemDashIndent) {
+      i++;
+      continue;
+    }
+
+    const kv = trimmed.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
+    if (!kv) {
+      i++;
+      continue;
+    }
+    const [, key, valRaw] = kv;
+    const inlineArr = parseInlineYamlArray(valRaw);
+    if (inlineArr !== null) {
+      current.lists[key] = inlineArr;
+      i++;
+      continue;
+    }
+    if (/^[|>][-+]?$/.test(valRaw.trim())) {
+      const block = readBlockScalar(lines, i + 1, ind);
+      current.scalars[key] = block.value;
+      i = block.nextIdx;
+      continue;
+    }
+    if (!valRaw.trim()) {
+      const list = readStringList(lines, i + 1, ind);
+      current.lists[key] = list.items;
+      i = list.nextIdx;
+      continue;
+    }
+    current.scalars[key] = unquoteYaml(valRaw);
+    i++;
+  }
+
+  return { objects, nextIdx: i };
+}
+
+function collectOwnerField(obj: RawYamlObject, singular: string, plural: string): string[] {
+  const out: string[] = [];
+  if (obj.scalars[singular]) out.push(obj.scalars[singular]);
+  if (obj.lists[singular]) out.push(...obj.lists[singular]);
+  if (obj.lists[plural]) out.push(...obj.lists[plural]);
+  if (obj.scalars[plural]) out.push(obj.scalars[plural]);
+  return [...new Set(out.map((s) => s.trim()).filter(Boolean))];
+}
+
+function toMode(raw: string | undefined): AgenticOwnersMode {
+  const m = (raw ?? "hard").trim().toLowerCase();
+  if (m === "advisory" || m === "notify" || m === "hard") return m;
+  return "hard";
+}
+
+export function parseAgenticOwnersPolicy(file: string, text: string): AgenticOwnersPolicyDoc {
+  const { scopeDir, scopeDepth } = scopeDirOfPolicy(file);
+  const isRoot = scopeDepth === 0;
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+
+  let version = 1;
+  let globalExclusions: string[] = [];
+  const globalOverrides: AgenticOwnersOverride[] = [];
+  const policies: AgenticOwnersRule[] = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    const cleaned = stripYamlComment(lines[i]);
+    if (!cleaned.trim()) {
+      i++;
+      continue;
+    }
+    const ind = cleaned.length - cleaned.trimStart().length;
+    if (ind !== 0) {
+      i++;
+      continue;
+    }
+    const kv = cleaned.trim().match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/);
+    if (!kv) {
+      i++;
+      continue;
+    }
+    const [, key, valRaw] = kv;
+    if (key === "version") {
+      const parsed = Number(unquoteYaml(valRaw));
+      if (Number.isFinite(parsed)) version = parsed;
+      i++;
+      continue;
+    }
+    if (key === "global_exclusions") {
+      const inlineArr = parseInlineYamlArray(valRaw);
+      if (inlineArr !== null) {
+        if (isRoot) globalExclusions = inlineArr;
+        i++;
+      } else {
+        const list = readStringList(lines, i + 1, 0);
+        if (isRoot) globalExclusions = list.items;
+        i = list.nextIdx;
+      }
+      continue;
+    }
+    if (key === "global_overrides") {
+      const parsed = parseObjectListSection(lines, i + 1, 0);
+      if (isRoot) {
+        for (const obj of parsed.objects) {
+          const paths = obj.lists.paths ?? (obj.scalars.paths ? [obj.scalars.paths] : []);
+          const teams = collectOwnerField(obj, "team", "teams");
+          const users = collectOwnerField(obj, "user", "users");
+          const skipTeams = obj.lists.skip_teams ?? (obj.scalars.skip_teams ? [obj.scalars.skip_teams] : []);
+          const skipPaths = obj.lists.skip_paths ?? (obj.scalars.skip_paths ? [obj.scalars.skip_paths] : []);
+          globalOverrides.push({
+            name: obj.scalars.name ?? "global-override",
+            paths: paths.length > 0 ? paths : ["**"],
+            teams,
+            users,
+            selfReview: obj.scalars.self_review !== undefined ? parseYamlBool(obj.scalars.self_review) : undefined,
+            skipTeams,
+            skipPaths,
+          });
+        }
+      }
+      i = parsed.nextIdx;
+      continue;
+    }
+    if (key === "policies") {
+      const parsed = parseObjectListSection(lines, i + 1, 0);
+      for (const obj of parsed.objects) {
+        const paths = obj.lists.paths ?? (obj.scalars.paths ? [obj.scalars.paths] : []);
+        const teams = collectOwnerField(obj, "team", "teams");
+        const users = collectOwnerField(obj, "user", "users");
+        const bots = collectOwnerField(obj, "bot", "bots");
+        const alwaysApprove = parseYamlBool(obj.scalars.always_approve ?? "") === true;
+        const prompt = obj.scalars.prompt?.trim() ? obj.scalars.prompt.trim() : null;
+        const hasAnyOwners = teams.length > 0 || users.length > 0 || bots.length > 0;
+        const riskOnly = Boolean(prompt) && !hasAnyOwners && !alwaysApprove;
+        policies.push({
+          name: obj.scalars.name ?? "unnamed-policy",
+          paths: paths.length > 0 ? paths : ["**"],
+          teams,
+          users,
+          bots,
+          mode: toMode(obj.scalars.mode),
+          humanReviewRequired: obj.scalars.human_review_required !== undefined ? parseYamlBool(obj.scalars.human_review_required) : undefined,
+          requireCurrentApproval: obj.scalars.require_current_approval !== undefined ? parseYamlBool(obj.scalars.require_current_approval) : undefined,
+          selfReview: obj.scalars.self_review !== undefined ? parseYamlBool(obj.scalars.self_review) : undefined,
+          alwaysApprove,
+          prompt,
+          requiredGates: obj.lists.required_gates ?? (obj.scalars.required_gates ? [obj.scalars.required_gates] : []),
+          requiredGatesFrom: obj.lists.required_gates_from ?? (obj.scalars.required_gates_from ? [obj.scalars.required_gates_from] : []),
+          riskOnly,
+        });
+      }
+      i = parsed.nextIdx;
+      continue;
+    }
+    i++;
+  }
+
+  return { file, scopeDir, scopeDepth, version, globalExclusions, globalOverrides, policies };
+}
+
+function formatAgenticOwners(teams: string[], users: string[]): string[] {
+  return [...new Set([...teams.map((t) => (t.startsWith("@") ? t : `team:${t}`)), ...users])];
+}
+
+// Evaluates distributed `.agentic-owners/policy.yml` documents for a repo-relative file path.
+// Precedence:
+// 1. Root `global_exclusions`
+// 2. Deepest-directory policy file whose non-`riskOnly` rule matches `paths` (relative to scopeDir);
+//    last matching non-`riskOnly` rule within that file wins.
+// 3. Root `global_overrides` (respecting `skip_paths` and `skip_teams`) when uncovered or advisory,
+//    unless the winning rule sets `always_approve: true`.
+export function matchAgenticOwners(docs: AgenticOwnersPolicyDoc[], relPath: string): AgenticOwnersMatch {
+  const norm = relPath.replace(/^\/+/, "");
+  const rootDoc = docs.find((d) => d.scopeDepth === 0) ?? null;
+
+  if (rootDoc && rootDoc.globalExclusions.some((pat) => matchesGlob(pat, norm))) {
+    return {
+      covered: false,
+      excluded: true,
+      owners: [],
+      bots: [],
+      mode: null,
+      matchedFile: rootDoc.file,
+      matchedRule: null,
+      matchedPattern: rootDoc.globalExclusions.find((pat) => matchesGlob(pat, norm)) ?? null,
+      alwaysApproved: false,
+      appliedOverride: null,
+    };
+  }
+
+  const scoped = docs
+    .filter((d) => d.scopeDir === "" || norm === d.scopeDir || norm.startsWith(`${d.scopeDir}/`))
+    .sort((a, b) => b.scopeDepth - a.scopeDepth || a.file.localeCompare(b.file));
+
+  let winningDoc: AgenticOwnersPolicyDoc | null = null;
+  let winningRule: AgenticOwnersRule | null = null;
+  let winningPattern: string | null = null;
+
+  for (const doc of scoped) {
+    const localPath = doc.scopeDir ? norm.slice(doc.scopeDir.length + 1) : norm;
+    let fileWinner: { rule: AgenticOwnersRule; pattern: string } | null = null;
+    for (const rule of doc.policies) {
+      if (rule.riskOnly) continue;
+      const hit = rule.paths.find((pat) => matchesGlob(pat, localPath));
+      if (hit) fileWinner = { rule, pattern: hit };
+    }
+    if (fileWinner) {
+      winningDoc = doc;
+      winningRule = fileWinner.rule;
+      winningPattern = fileWinner.pattern;
+      break;
+    }
+  }
+
+  if (winningRule?.alwaysApprove) {
+    return {
+      covered: false,
+      excluded: false,
+      owners: [],
+      bots: [...winningRule.bots],
+      mode: winningRule.mode,
+      matchedFile: winningDoc?.file ?? null,
+      matchedRule: winningRule.name,
+      matchedPattern: winningPattern,
+      alwaysApproved: true,
+      appliedOverride: null,
+    };
+  }
+
+  const ruleOwners = winningRule ? formatAgenticOwners(winningRule.teams, winningRule.users) : [];
+  const ruleCovers = Boolean(winningRule && ruleOwners.length > 0 && winningRule.mode !== "notify");
+  const ruleTeamsLower = new Set((winningRule?.teams ?? []).map((t) => t.toLowerCase()));
+
+  let overrideMatch: { override: AgenticOwnersOverride; pattern: string; owners: string[] } | null = null;
+  if (rootDoc && (!ruleCovers || winningRule?.mode === "advisory")) {
+    for (const ov of rootDoc.globalOverrides) {
+      if (ov.skipPaths.some((pat) => matchesGlob(pat, norm))) continue;
+      if (ov.skipTeams.some((t) => ruleTeamsLower.has(t.toLowerCase()))) continue;
+      const hit = ov.paths.find((pat) => matchesGlob(pat, norm));
+      if (!hit) continue;
+      const ovOwners = formatAgenticOwners(ov.teams, ov.users);
+      if (ovOwners.length > 0) {
+        overrideMatch = { override: ov, pattern: hit, owners: ovOwners };
+      }
+    }
+  }
+
+  if (overrideMatch) {
+    const combinedOwners = [...new Set([...ruleOwners, ...overrideMatch.owners])];
+    return {
+      covered: true,
+      excluded: false,
+      owners: combinedOwners,
+      bots: winningRule ? [...winningRule.bots] : [],
+      mode: winningRule?.mode ?? "hard",
+      matchedFile: winningDoc?.file ?? rootDoc?.file ?? null,
+      matchedRule: winningRule?.name ?? overrideMatch.override.name,
+      matchedPattern: winningPattern ?? overrideMatch.pattern,
+      alwaysApproved: false,
+      appliedOverride: overrideMatch.override.name,
+    };
+  }
+
+  return {
+    covered: ruleCovers,
+    excluded: false,
+    owners: ruleCovers ? ruleOwners : [],
+    bots: winningRule ? [...winningRule.bots] : [],
+    mode: winningRule?.mode ?? null,
+    matchedFile: winningDoc?.file ?? null,
+    matchedRule: winningRule?.name ?? null,
+    matchedPattern: winningPattern,
+    alwaysApproved: false,
+    appliedOverride: null,
+  };
 }
 
 const SENSITIVE_CATEGORIES: { category: SensitivePathCategory; match: (f: string, tree?: string) => boolean; representative: (matched: string[]) => string }[] = [
@@ -298,6 +822,7 @@ const SENSITIVE_CATEGORIES: { category: SensitivePathCategory; match: (f: string
 
 export function checkCodeownersCoverage(tree: string, files: string[]): CodeownersReport {
   const coFile = CODEOWNERS_LOCATIONS.find((rel) => exists(join(tree, rel))) ?? null;
+  const aoFiles = findAgenticOwnersPolicies(files).filter((rel) => exists(join(tree, rel)));
   const targets: { category: SensitivePathCategory; path: string }[] = [];
   for (const cat of SENSITIVE_CATEGORIES) {
     // An examples/auth/ demo or a docs snippet is no production path to own.
@@ -307,35 +832,55 @@ export function checkCodeownersCoverage(tree: string, files: string[]): Codeowne
     }
   }
 
-  if (!coFile) {
+  if (!coFile && aoFiles.length === 0) {
     return {
       outcome: "not_met",
       file: null,
       rulesCount: 0,
       checked: targets.map((t) => ({ ...t, covered: false, owners: [], matchedPattern: null })),
       uncovered: targets,
-      issues: ["no CODEOWNERS file found (.github/CODEOWNERS, CODEOWNERS, or docs/CODEOWNERS)"],
+      issues: ["no CODEOWNERS file found (ORIGIN_CODEOWNERS, .github/CODEOWNERS, CODEOWNERS, docs/CODEOWNERS, or .agentic-owners/policy.yml)"],
     };
   }
 
-  const rules = parseCodeowners(readText(join(tree, coFile)));
+  const coRules = coFile ? parseCodeowners(readText(join(tree, coFile))) : [];
+  const aoDocs = aoFiles.map((rel) => parseAgenticOwnersPolicy(rel, readText(join(tree, rel))));
+  const aoOwnerRuleCount = aoDocs.reduce(
+    (sum, doc) =>
+      sum +
+      doc.policies.filter((p) => !p.riskOnly && !p.alwaysApprove && p.mode !== "notify" && (p.teams.length > 0 || p.users.length > 0)).length +
+      doc.globalOverrides.filter((o) => o.teams.length > 0 || o.users.length > 0).length,
+    0,
+  );
+  const totalRules = coRules.length + aoOwnerRuleCount;
+  const primaryFile = coFile ?? (aoFiles.includes(".agentic-owners/policy.yml") ? ".agentic-owners/policy.yml" : aoFiles[0]);
+
   const checked: SensitivePathCoverage[] = targets.map((t) => {
-    const m = matchCodeowners(rules, t.path);
-    return { category: t.category, path: t.path, covered: m.owners.length > 0, owners: m.owners, matchedPattern: m.pattern };
+    const coMatch = coRules.length > 0 ? matchCodeowners(coRules, t.path) : { owners: [], pattern: null };
+    const aoMatch = aoDocs.length > 0 ? matchAgenticOwners(aoDocs, t.path) : null;
+    if (coMatch.owners.length > 0) {
+      return { category: t.category, path: t.path, covered: true, owners: coMatch.owners, matchedPattern: coMatch.pattern };
+    }
+    if (aoMatch?.covered) {
+      return { category: t.category, path: t.path, covered: true, owners: aoMatch.owners, matchedPattern: aoMatch.matchedPattern };
+    }
+    return { category: t.category, path: t.path, covered: false, owners: [], matchedPattern: coMatch.pattern ?? aoMatch?.matchedPattern ?? null };
   });
   const uncovered = checked.filter((c) => !c.covered).map((c) => ({ category: c.category, path: c.path }));
-  const issues = uncovered.map((u) => `${coFile} has no owner covering sensitive path ${u.path} (${u.category})`);
-  if (rules.length === 0) {
-    issues.push(`${coFile} has no owner rules`);
+  const sourceLabel = coFile && aoFiles.length > 0 ? `${coFile} / .agentic-owners/policy.yml` : primaryFile;
+  const issues = uncovered.map((u) => `${sourceLabel} has no owner covering sensitive path ${u.path} (${u.category})`);
+  if (totalRules === 0) {
+    issues.push(`${primaryFile} has no owner rules`);
   }
 
   return {
-    outcome: rules.length === 0 || uncovered.length > 0 ? "not_met" : "pass",
-    file: coFile,
-    rulesCount: rules.length,
+    outcome: totalRules === 0 || uncovered.length > 0 ? "not_met" : "pass",
+    file: primaryFile,
+    rulesCount: totalRules,
     checked,
     uncovered,
     issues,
+    ...(aoFiles.length > 0 ? { agenticOwnersFiles: aoFiles } : {}),
   };
 }
 
@@ -534,9 +1079,86 @@ export function auditGithubWorkflowPermissions(file: string, text: string): Work
   };
 }
 
+const ORIGIN_CI_OIDC_RE = /\b(?:gcpAuth|awsOidc|ecrLogin|oidcToken|workloadIdentity|workload_identity_provider)\b/i;
+const ORIGIN_CI_EGRESS_RE = /\begress\s*:\s*(?:\{|["'])/;
+const ORIGIN_CI_ALLOW_ALL_EGRESS_RE = /\begress\s*:\s*["']allow-all["']|\ballowAll\s*:\s*true\b/i;
+const BUILDKITE_OIDC_RE = /\b(?:aws-assume-role-with-web-identity|gcp-workload-identity-federation|vault-secrets|oidc)\b/i;
+const HARDCODED_STATIC_SECRET_RE = /\b(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|GOOGLE_CREDENTIALS|AZURE_CREDENTIALS)\s*[:=]\s*["']?([^"'$\s#]{12,})["']?/g;
+const LITERAL_AWS_KEY_RE = /\bAKIA[0-9A-Z]{16}\b/;
+const LITERAL_PRIVATE_KEY_RE = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
+const ORIGIN_STATIC_SECRET_REF_RE = /\bsecrets\.(AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|GCP_SA_KEY|GOOGLE_CREDENTIALS|AZURE_CREDENTIALS)\b/g;
+
+function stripTsCommentsSimple(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+}
+
+export function auditOriginCiPermissions(file: string, text: string): WorkflowPermissionAudit {
+  const stripped = stripTsCommentsSimple(text);
+  const hasEgressConfig = ORIGIN_CI_EGRESS_RE.test(stripped);
+  const usesOidc = ORIGIN_CI_OIDC_RE.test(stripped);
+  const staticSecretsSet = new Set<string>();
+  for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) staticSecretsSet.add(m[1]);
+  for (const m of stripped.matchAll(ORIGIN_STATIC_SECRET_REF_RE)) staticSecretsSet.add(m[1]);
+  if (LITERAL_AWS_KEY_RE.test(stripped)) staticSecretsSet.add("AWS_ACCESS_KEY_ID");
+  if (LITERAL_PRIVATE_KEY_RE.test(stripped)) staticSecretsSet.add("PRIVATE_KEY");
+  const staticSecrets = [...staticSecretsSet].sort();
+
+  const issues: string[] = [];
+  if (ORIGIN_CI_ALLOW_ALL_EGRESS_RE.test(stripped)) {
+    issues.push(`${file} disables Origin CI egress isolation (allow-all egress)`);
+  }
+  if (staticSecrets.length > 0 && !usesOidc) {
+    issues.push(`${file} uses static long-lived secrets (${staticSecrets.join(", ")}) instead of ephemeral OIDC`);
+  } else if (LITERAL_AWS_KEY_RE.test(stripped) || LITERAL_PRIVATE_KEY_RE.test(stripped)) {
+    issues.push(`${file} contains hardcoded static credentials (${staticSecrets.join(", ")})`);
+  }
+
+  return {
+    file,
+    topLevelPermissions: hasEgressConfig ? "egress-scoped" : "origin-sandbox",
+    jobs: [],
+    hasExplicitMinimalPermissions: issues.length === 0,
+    usesOidc,
+    staticSecrets,
+    issues,
+  };
+}
+
+export function auditBuildkitePermissions(file: string, text: string): WorkflowPermissionAudit {
+  const stripped = withoutComments(text);
+  const usesOidc = BUILDKITE_OIDC_RE.test(stripped);
+  const staticSecretsSet = new Set<string>();
+  for (const m of stripped.matchAll(HARDCODED_STATIC_SECRET_RE)) staticSecretsSet.add(m[1]);
+  if (LITERAL_AWS_KEY_RE.test(stripped)) staticSecretsSet.add("AWS_ACCESS_KEY_ID");
+  if (LITERAL_PRIVATE_KEY_RE.test(stripped)) staticSecretsSet.add("PRIVATE_KEY");
+  const staticSecrets = [...staticSecretsSet].sort();
+
+  const issues: string[] = [];
+  if (staticSecrets.length > 0) {
+    issues.push(`${file} uses static long-lived secrets (${staticSecrets.join(", ")}) instead of ephemeral OIDC`);
+  }
+
+  return {
+    file,
+    topLevelPermissions: usesOidc ? "buildkite-oidc" : "buildkite-agent",
+    jobs: [],
+    hasExplicitMinimalPermissions: issues.length === 0,
+    usesOidc,
+    staticSecrets,
+    issues,
+  };
+}
+
+const BUILDKITE_PIPELINE_RE = /^\.buildkite\/(?:.+\/)?[^/]+\.ya?ml$/i;
+const BUILDKITE_EXCLUDED_RE = /^\.buildkite\/tests?\//i;
+const BUILDKITE_NON_PIPELINE_RE = /(?:^|\/)(?:gazelle_python|cd_ownership)\.ya?ml$/i;
+
 export function checkCiPermissionsAndOidc(tree: string, ciFiles: string[]): CiPermissionsReport {
   const ghaFiles = ciFiles.filter((f) => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(f));
-  if (ghaFiles.length === 0) {
+  const originCiFiles = ciFiles.filter((f) => /(^|\/)origin\.ci\.ts$/.test(f));
+  const buildkiteFiles = ciFiles.filter((f) => BUILDKITE_PIPELINE_RE.test(f) && !BUILDKITE_EXCLUDED_RE.test(f) && !BUILDKITE_NON_PIPELINE_RE.test(f));
+
+  if (ghaFiles.length === 0 && originCiFiles.length === 0 && buildkiteFiles.length === 0) {
     return {
       outcome: ciFiles.length > 0 ? "unknown" : "not_met",
       workflows: [],
@@ -545,13 +1167,17 @@ export function checkCiPermissionsAndOidc(tree: string, ciFiles: string[]): CiPe
       staticSecrets: [],
       issues: [
         ciFiles.length > 0
-          ? `CI workflows (${ciFiles.join(", ")}) are not GitHub Actions; minimal job permissions must be verified on that CI provider`
+          ? `CI workflows (${ciFiles.join(", ")}) are not GitHub Actions, Origin CI, or Buildkite; minimal job permissions must be verified on that CI provider`
           : "no CI workflow files found to enforce minimal permissions or OIDC",
       ],
     };
   }
 
-  const workflows = ghaFiles.map((f) => auditGithubWorkflowPermissions(f, readText(join(tree, f))));
+  const workflows: WorkflowPermissionAudit[] = [
+    ...ghaFiles.map((f) => auditGithubWorkflowPermissions(f, readText(join(tree, f)))),
+    ...originCiFiles.map((f) => auditOriginCiPermissions(f, readText(join(tree, f)))),
+    ...buildkiteFiles.map((f) => auditBuildkitePermissions(f, readText(join(tree, f)))),
+  ];
   const allIssues = workflows.flatMap((w) => w.issues);
   const allStaticSecrets = [...new Set(workflows.flatMap((w) => w.staticSecrets))].sort();
   const hasMinimalPermissions = workflows.every((w) => w.hasExplicitMinimalPermissions);
