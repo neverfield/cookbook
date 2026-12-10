@@ -76,10 +76,10 @@ export const HOST_GIT_CONFIG_ENV = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAM
 // rustc proxies find no toolchain without RUSTUP_HOME ("rustup could not choose a version of cargo
 // to run"). These name installed tools only; caches, such as cargo's registry under CARGO_HOME, stay
 // in the throwaway home, so an install still starts clean.
-export const TOOLCHAIN_HOMES = ["RUSTUP_HOME", "GOROOT", "JAVA_HOME", "DOTNET_ROOT", "PYENV_ROOT", "RBENV_ROOT", "VOLTA_HOME", "ASDF_DIR", "ASDF_DATA_DIR", "MISE_DATA_DIR", "SDKMAN_DIR"];
+export const TOOLCHAIN_HOMES = ["RUSTUP_HOME", "GOROOT", "JAVA_HOME", "DOTNET_ROOT", "PYENV_ROOT", "RBENV_ROOT", "NVM_DIR", "FNM_DIR", "VOLTA_HOME", "ASDF_DIR", "ASDF_DATA_DIR", "MISE_DATA_DIR", "SDKMAN_DIR"];
 
-// The toolchain homes to carry into a throwaway home: those this shell sets, and rustup's default
-// (~/.rustup) when it is installed there and RUSTUP_HOME isn't set.
+// The toolchain homes to carry into a throwaway home: those this shell sets, plus common default
+// install locations (~/.rustup, ~/.nvm, ~/.local/share/fnm, ~/.fnm) when present on disk.
 export function toolchainHomes(env: Record<string, string | undefined> = process.env, exists: (p: string) => boolean = existsSync): Record<string, string> {
   const out: Record<string, string> = {};
   for (const key of TOOLCHAIN_HOMES) {
@@ -88,6 +88,11 @@ export function toolchainHomes(env: Record<string, string | undefined> = process
   }
   const home = env["HOME"];
   if (!out["RUSTUP_HOME"] && home && exists(join(home, ".rustup", "toolchains"))) out["RUSTUP_HOME"] = join(home, ".rustup");
+  if (!out["NVM_DIR"] && home && exists(join(home, ".nvm", "nvm.sh"))) out["NVM_DIR"] = join(home, ".nvm");
+  if (!out["FNM_DIR"] && home) {
+    if (exists(join(home, ".local", "share", "fnm"))) out["FNM_DIR"] = join(home, ".local", "share", "fnm");
+    else if (exists(join(home, ".fnm"))) out["FNM_DIR"] = join(home, ".fnm");
+  }
   return out;
 }
 

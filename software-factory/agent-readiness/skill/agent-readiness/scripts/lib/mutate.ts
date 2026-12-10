@@ -46,9 +46,11 @@ function hooksFor(lang: Language) {
   return languageOf(lang)?.mutation ?? null;
 }
 
+const compRel = (comp: Component, f: string) => (comp.path === "." ? f : f.startsWith(`${comp.path}/`) ? f.slice(comp.path.length + 1) : f);
+
 export function testFiles(tree: string, comp: Component, excludeDirs?: readonly string[]): string[] {
   const hooks = hooksFor(comp.language);
-  return hooks ? inComponent(listFiles(tree), comp.path, excludeDirs).filter((f) => hooks.isTest(f)) : [];
+  return hooks ? inComponent(listFiles(tree), comp.path, excludeDirs).filter((f) => hooks.isTest(compRel(comp, f))) : [];
 }
 
 function sourceExtFor(lang: Language): RegExp | null {
@@ -87,7 +89,10 @@ export function sourceFiles(tree: string, comp: Component, target?: TargetPlatfo
   const ext = sourceExtFor(comp.language);
   if (!hooks || !ext) return [];
   return inComponent(listFiles(tree), comp.path, excludeDirs)
-    .filter((f) => ext.test(f) && hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f) && (comp.language !== "go" || isCurrentPlatformGoFile(tree, f, target?.platform, target?.arch)))
+    .filter((f) => {
+      const rel = compRel(comp, f);
+      return ext.test(f) && hooks.isSource(rel) && !hooks.isTest(rel) && !nonProduct(comp, f) && (comp.language !== "go" || isCurrentPlatformGoFile(tree, f, target?.platform, target?.arch));
+    })
     .sort();
 }
 
@@ -100,7 +105,12 @@ export function targetFiles(tree: string, comp: Component, target?: TargetPlatfo
   if (!hooks) return [];
   const scoped = inComponent(listFiles(tree), comp.path, excludeDirs);
   const covered = hooks.covered(tree, comp, testFiles(tree, comp, excludeDirs), scoped, target);
-  return [...new Set(inComponent(covered, comp.path, excludeDirs))].filter((f) => hooks.isSource(f) && !hooks.isTest(f) && !nonProduct(comp, f)).sort();
+  return [...new Set(inComponent(covered, comp.path, excludeDirs))]
+    .filter((f) => {
+      const rel = compRel(comp, f);
+      return hooks.isSource(rel) && !hooks.isTest(rel) && !nonProduct(comp, f);
+    })
+    .sort();
 }
 
 // For each file, the test files that reach it, so a fault's run can be narrowed to them; null for
@@ -118,18 +128,24 @@ const VENV_EXPORT_PREFIX = /^(export\s+(?:(?:PATH|VIRTUAL_ENV|PYTHONPATH)=[^\s;]
 
 const DIRECT_VITEST_SCRIPT = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S+)\s+)*(?:(?:npx|pnpm\s+exec|yarn|bunx)\s+)?(?:(?:\.\/)?node_modules\/\.bin\/)?vitest(?:\s+run)?(?:\s+-[-\w=.:]+)*$/;
 
-function isVitestPackageScript(root: string | undefined, cwd: string, scriptName: string): boolean {
-  if (!root) return false;
+function readPackageScript(root: string | undefined, cwd: string, scriptName: string): string | null {
+  if (!root) return null;
   const pkgPath = join(root, cwd, "package.json");
-  if (!exists(pkgPath)) return false;
+  if (!exists(pkgPath)) return null;
   try {
     const pkg = JSON.parse(readText(pkgPath)) as { scripts?: Record<string, string> };
-    const body = pkg.scripts?.[scriptName]?.trim();
-    return Boolean(body && DIRECT_VITEST_SCRIPT.test(body));
+    return pkg.scripts?.[scriptName]?.trim() || null;
   } catch {
-    return false;
+    return null;
   }
 }
+
+function isVitestPackageScript(root: string | undefined, cwd: string, scriptName: string): boolean {
+  const body = readPackageScript(root, cwd, scriptName);
+  return Boolean(body && DIRECT_VITEST_SCRIPT.test(body));
+}
+
+const SAFE_NODE_TEST_GLOB = /^[\w./@+*?-]+$/;
 
 // The test command narrowed to the given test files, or null when it can't be done safely: a direct
 // pytest, `node --test`, direct vitest run, or package script backed directly by vitest that names
@@ -140,7 +156,7 @@ export function scopedCommand(command: string, cwd: string, tests: string[], roo
   const prefix = prefixMatch ? prefixMatch[1] : "";
   const body = prefix ? trimmed.slice(prefix.length).trim() : trimmed;
   const words = body.split(/\s+/);
-  if (words.some((w) => /[|&;<>()$`"'\\*?]/.test(w))) return null;
+  if (words.some((w) => /[|&;<>()$`"'\\]/.test(w))) return null;
   const base = normalize(cwd).replace(/\/$/, "");
   const rel = tests.map((t) => (base === "." ? t : t.startsWith(base + "/") ? t.slice(base.length + 1) : null));
   if (rel.some((r) => r === null || !/^[\w./@+-]+$/.test(r))) return null;
@@ -149,31 +165,62 @@ export function scopedCommand(command: string, cwd: string, tests: string[], roo
   // `bun test` without `run` invokes Bun's built-in test runner rather than package.json's "test" script.
   const pmMatch = body.match(/^(?:corepack\s+)?(npm|pnpm|yarn|bun)\s+(run\s+)?([\w:.-]+)$/);
   if (pmMatch) {
+    if (words.some((w) => /[*?]/.test(w))) return null;
     const [, pm, hasRun, script] = pmMatch;
     if (pm === "bun" && !hasRun) return null;
     if (isVitestPackageScript(root, cwd, script)) {
       return pm === "npm" ? `${prefix}${body} -- ${rel.join(" ")}` : `${prefix}${body} ${rel.join(" ")}`;
     }
+    const scriptBody = readPackageScript(root, cwd, script);
+    if (scriptBody && /^(?:[\w./-]*\/)?node\s+[^\n]*--test\b/.test(scriptBody)) {
+      const narrowedNode = scopedCommand(scriptBody, cwd, tests);
+      if (narrowedNode) return `${prefix}${narrowedNode}`;
+    }
     return null;
   }
 
   let at = -1;
+  let isNodeTest = false;
   for (let i = 0; i < words.length && at < 0; i++) {
     if (/(^|\/)pytest$/.test(words[i])) at = i;
     else if (/(^|\/)python3?$/.test(words[i]) && words[i + 1] === "-m" && words[i + 2] === "pytest") at = i + 2;
     else if (/(^|\/)vitest$/.test(words[i])) at = words[i + 1] === "run" ? i + 1 : i;
   }
-  if (at < 0 && /(^|\/)node$/.test(words[0] ?? "") && words.includes("--test")) at = 0;
+  if (at < 0 && /(^|\/)node$/.test(words[0] ?? "") && words.includes("--test")) {
+    at = 0;
+    isNodeTest = true;
+  }
   if (at < 0) return null;
-  for (let i = at + 1; i < words.length; i++) {
+  if (!isNodeTest) {
+    if (words.some((w) => /[*?]/.test(w))) return null;
+    for (let i = at + 1; i < words.length; i++) {
+      const w = words[i];
+      if (w === "--test" || w.startsWith("-")) {
+        if (RUNNER_VALUE_FLAGS.has(w)) i++;
+        continue;
+      }
+      return null;
+    }
+    return `${prefix}${body} ${rel.join(" ")}`;
+  }
+  const kept: string[] = [words[0]];
+  for (let i = 1; i < words.length; i++) {
     const w = words[i];
     if (w === "--test" || w.startsWith("-")) {
-      if (RUNNER_VALUE_FLAGS.has(w)) i++;
+      if (/[*?]/.test(w)) return null;
+      kept.push(w);
+      if (!w.includes("=") && RUNNER_VALUE_FLAGS.has(w) && i + 1 < words.length) {
+        const val = words[++i];
+        if (/[*?]/.test(val)) return null;
+        kept.push(val);
+      }
       continue;
     }
+    // Strip safe relative test-path/glob arguments (e.g. `test/*.test.ts`) when narrowing `node --test`.
+    if (SAFE_NODE_TEST_GLOB.test(w) && !w.split("/").includes("..")) continue;
     return null;
   }
-  return `${prefix}${body} ${rel.join(" ")}`;
+  return `${prefix}${kept.join(" ")} ${rel.join(" ")}`;
 }
 
 // What the planted faults are chosen from: the files the tests import, and the tests. The same code

@@ -136,7 +136,47 @@ function workspacePatterns(tree: string): string[] {
   return [...fromPkg, ...fromPnpm];
 }
 
-function languageOf(tree: string, path: string, files: string[]): Language {
+interface DirLangIndex {
+  tsDirs: Set<string>;
+  pyDirs: Set<string>;
+  byTop: Map<string, string[]>;
+}
+
+function buildDirLangIndex(files: string[]): DirLangIndex {
+  const tsDirs = new Set<string>();
+  const pyDirs = new Set<string>();
+  const byTop = new Map<string, string[]>();
+  const markAncestors = (set: Set<string>, f: string) => {
+    set.add(".");
+    let idx = f.lastIndexOf("/");
+    while (idx > 0) {
+      const dir = f.slice(0, idx);
+      if (set.has(dir)) break;
+      set.add(dir);
+      idx = dir.lastIndexOf("/");
+    }
+  };
+  for (const f of files) {
+    const slash = f.indexOf("/");
+    if (slash > 0) {
+      const top = f.slice(0, slash);
+      const list = byTop.get(top);
+      if (list) list.push(f);
+      else byTop.set(top, [f]);
+    }
+    if (/\.(ts|tsx|mts|cts)$/.test(f) && !f.endsWith(".d.ts")) markAncestors(tsDirs, f);
+    else if (f.endsWith(".py")) markAncestors(pyDirs, f);
+  }
+  return { tsDirs, pyDirs, byTop };
+}
+
+function languageOf(tree: string, path: string, files: string[], langIndex?: DirLangIndex): Language {
+  if (langIndex) {
+    if (langIndex.tsDirs.has(path)) return "ts";
+    if (exists(join(tree, path, "package.json"))) return "js";
+    if (langIndex.pyDirs.has(path)) return "py";
+    return "other";
+  }
   const inside = files.filter((f) => path === "." || f.startsWith(path + "/"));
   if (inside.some((f) => /\.(ts|tsx|mts|cts)$/.test(f) && !f.endsWith(".d.ts"))) return "ts";
   if (exists(join(tree, path, "package.json"))) return "js";
@@ -245,7 +285,15 @@ function satelliteHint(tree: string, m: FoundManifest, ctx: HintContext = {}): H
     return { reason: `it sits under ${toolsSeg}/, which usually holds ${SATELLITE_HOLDS} rather than the product`, folder: upTo(toolsSeg), overridable: false };
   }
   const docs = parts.find((s) => DOCS_SEGMENT.test(s));
-  if (docs) return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: false };
+  if (docs) {
+    const docsPkg = m.kind === "js" ? readPackageJson(join(tree, m.dir)) : null;
+    const isRunnableDocsApp = Boolean(
+      m.kind === "js"
+        ? hasTestScript(docsPkg?.scripts) || Boolean(docsPkg?.scripts?.build)
+        : m.manifest,
+    );
+    return { reason: `it sits under ${docs}/, which usually holds the documentation build rather than the product`, folder: upTo(docs), overridable: isRunnableDocsApp };
+  }
   const last = parts[parts.length - 1];
   if (last && SATELLITE_SUFFIX.test(last)) return { reason: `${last} looks like a sample, demo or benchmark rather than the product`, folder: m.dir, overridable: false };
   const packaging = m.kind === "other" ? packagingSegment(tree, m.dir, m.stack) : undefined;
@@ -378,7 +426,7 @@ function projectName(tree: string, manifest: string, repoName: string): string {
   return repoName;
 }
 
-function lockfileIn(tree: string, dir: string, language?: Language, pm?: PackageManager | null): string | null {
+export function lockfileIn(tree: string, dir: string, language?: Language, pm?: PackageManager | null): string | null {
   const candidates = (() => {
     if (pm) {
       const eco = ecosystemOf(pm);
@@ -550,6 +598,7 @@ function placeUnits(files: string[], layout: Omit<Layout, "units">, workspace: {
 }
 
 export function discoverLayout(tree: string, files: string[], repoName = basename(tree), opts: LayoutOptions = {}): Layout {
+  const langIndex = buildDirLangIndex(files);
   const comps: Component[] = [];
   const memberSatellites: Profile["satellites"] = [];
   const memberList: Layout["members"] = [];
@@ -574,7 +623,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     // script of their own are then built and tested through the root's test run.
     const rootRuns = rootProject && rootRunsTests(rootPkg?.scripts);
     const rootId = sanitizeId(rootPkg?.name ?? "root");
-    if (rootProject) comps.push({ id: rootId, path: ".", language: languageOf(tree, ".", files), manifest: "package.json", scripts: rootPkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
+    if (rootProject) comps.push({ id: rootId, path: ".", language: languageOf(tree, ".", files, langIndex), manifest: "package.json", scripts: rootPkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
     const names = namesByDir(files);
     for (const dir of dirs) {
       const pkg = readPackageJson(join(tree, dir));
@@ -591,7 +640,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
       comps.push({
         id: dir === "." ? sanitizeId(pkg?.name ?? "root") : sanitizeId(basename(dir)),
         path: dir,
-        language: languageOf(tree, dir, files),
+        language: languageOf(tree, dir, files, langIndex),
         manifest: dir === "." ? "package.json" : `${dir}/package.json`,
         scripts: pkg?.scripts ?? {},
         changes: 0,
@@ -601,7 +650,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
     }
   } else if (exists(join(tree, "package.json"))) {
     const pkg = readPackageJson(tree);
-    comps.push({ id: sanitizeId(pkg?.name ?? "root"), path: ".", language: languageOf(tree, ".", files), manifest: "package.json", scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
+    comps.push({ id: sanitizeId(pkg?.name ?? "root"), path: ".", language: languageOf(tree, ".", files, langIndex), manifest: "package.json", scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false });
   } else if (exists(join(tree, "pyproject.toml")) || exists(join(tree, "setup.py")) || exists(join(tree, "requirements.txt"))) {
     const manifest = exists(join(tree, "pyproject.toml")) ? "pyproject.toml" : exists(join(tree, "setup.py")) ? "setup.py" : "requirements.txt";
     const pyName = exists(join(tree, "pyproject.toml")) ? readText(join(tree, "pyproject.toml")).match(/^name\s*=\s*["']([^"']+)["']/m)?.[1] : undefined;
@@ -664,7 +713,7 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
         comps.push(languageComponent(tree, { id: partId, path: p.path, manifest: p.manifest }, p.stack));
       }
     } else {
-      comps.push({ id, path: m.dir, language: m.kind === "js" ? languageOf(tree, m.dir, files) : "py", manifest: m.manifest, scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false, packageManager: detectPackageManager(join(tree, m.dir)) });
+      comps.push({ id, path: m.dir, language: m.kind === "js" ? languageOf(tree, m.dir, files, langIndex) : "py", manifest: m.manifest, scripts: pkg?.scripts ?? {}, changes: 0, changeShare: 0, assessed: false, packageManager: detectPackageManager(join(tree, m.dir)) });
     }
   }
   // A tooling-only root would take every change outside the projects and set the level with no tests.
@@ -702,9 +751,9 @@ export function discoverLayout(tree: string, files: string[], repoName = basenam
   const rootOnly = comps.length > 0 && comps.every((c) => c.path === ".");
   const rootStacks = new Set(comps.filter((c) => c.path === ".").map((c) => c.stack));
   const claimed = new Set([...comps.map((c) => c.path), ...satelliteList.map((s) => s.path), ...memberList.map((m) => m.path)].map((p) => p.split("/")[0]));
-  const topDirs = [...new Set(files.filter((f) => f.includes("/")).map((f) => f.split("/")[0]))].filter((d) => !d.startsWith(".") && !claimed.has(d) && !VENDORED.test(d) && !OUTPUT_SEGMENT.test(d));
+  const topDirs = [...langIndex.byTop.keys()].filter((d) => !d.startsWith(".") && !claimed.has(d) && !VENDORED.test(d) && !OUTPUT_SEGMENT.test(d));
   for (const dir of topDirs.sort()) {
-    const inside = files.filter((f) => f.startsWith(dir + "/"));
+    const inside = langIndex.byTop.get(dir) ?? [];
     const hit = UNSUPPORTED.find((u) => inside.some((f) => u.ext.test(f)));
     if (!hit) continue;
     // A root project's own folders, such as a Go root's packages or a PHP app's tests/, are part of

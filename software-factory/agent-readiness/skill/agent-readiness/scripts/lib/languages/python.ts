@@ -5,7 +5,7 @@ import type { Component, ContractCommand, Profile } from "../types.ts";
 import { containedPath, exists, lastNumber, readText, shellQuote, workspaceDirs } from "../util.ts";
 import { ciForPath, ciMakeTest, ciMakeTestHit, isRunnableCiCommand, makefileTargetCommands, splitLeadingEnv, stepRank, workflowRank } from "./ci-helpers.ts";
 import { quotedLines, sitesForLine } from "./fault-sites.ts";
-import { importedFiles, plantable, reachingTests } from "./imports.ts";
+import { importedFiles, isPythonSource, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef } from "./language.ts";
 import { typecheckProbe } from "./probes.ts";
 import { isPythonTestFile } from "./test-paths.ts";
@@ -2439,7 +2439,7 @@ export const python: LanguageDef = {
   },
   mutation: {
     isTest: isPythonTestFile,
-    isSource: plantable,
+    isSource: isPythonSource,
     covered: (tree, comp, tests) => importedFiles(tree, comp, tests, "py"),
     sites: (line) => sitesForLine(line, "py"),
     quoted: (text) => quotedLines(text, "py"),

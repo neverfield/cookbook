@@ -5,7 +5,7 @@ import { POETRY_ENV, VENV, poetryVersion, testGroups, venvBinOf } from "./langua
 import { bundleGemfileOfCommand, rubyLockfileFor } from "./languages/ruby.ts";
 import type { Rubric } from "./rubric.ts";
 import type { CommandKind, Component, ContractCommand, PackageManager, Profile, SafetyFinding } from "./types.ts";
-import { fail } from "./util.ts";
+import { exists, fail, readText } from "./util.ts";
 import { ciCommands, ciEnvFor, ciTestScript, scriptCalled } from "./plan/ci.ts";
 import type { CiCommand } from "./plan/ci.ts";
 import { DELEGATES, readPackageJson } from "./profile.ts";
@@ -199,9 +199,36 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   const standalone = assessed.filter((c) => !hooked(c) && c.packageManager && c.path !== ".");
   const shared = assessed.filter((c) => !own.includes(c) && !standalone.includes(c));
   const declared = profile.environmentJson?.install;
+  const expandDeclaredText = (cmd: string): string => {
+    const parts = [cmd];
+    for (const m of cmd.matchAll(/(?:^|[\s;&|])(?:\.\/)?((?:\.cursor|scripts?)\/[\w./-]+\.(?:sh|bash|zsh))/g)) {
+      const p = join(tree, m[1]);
+      if (exists(p)) parts.push(readText(p));
+    }
+    return parts.join("\n");
+  };
+  const declaredText = declared ? expandDeclaredText(declared) : "";
+  const declaredCoversStandalone = (c: Component): boolean => {
+    if (!declared) return false;
+    if (c.path === ".") return true;
+    if (declaredText.includes(c.path) || declaredText.includes(c.id)) return true;
+    const pmOf = c.packageManager ?? null;
+    if (c.language === "ts" || c.language === "js" || ["npm", "pnpm", "yarn", "bun"].includes(pmOf ?? "")) {
+      return /\b(?:npm|pnpm|yarn|bun|corepack)\b/.test(declaredText);
+    }
+    if (c.language === "py" || ["pip", "poetry", "uv", "pipenv", "pdm"].includes(pmOf ?? "")) {
+      return /\b(?:uv|poetry|pip3?|pipenv|pdm|python3?\s+-m\s+pip)\b/.test(declaredText);
+    }
+    if (c.language === "go" || pmOf === "go") return /\bgo\s+(?:mod|build|test|get)\b/.test(declaredText);
+    if (c.language === "rust" || pmOf === "cargo") return /\bcargo\b/.test(declaredText);
+    if (c.language === "ruby" || pmOf === "bundler") return /\bbundl(?:e|er)\b/.test(declaredText);
+    if (c.language === "php" || pmOf === "composer") return /\bcomposer\b/.test(declaredText);
+    return false;
+  };
   if (declared) cmds.push({ id: "cmd-repo-install", kind: "install", component: "*", cwd: ".", command: declared, source: ".cursor/environment.json install", reason: "the repo's declared install", timeoutSec: timeout });
   // Behind a declared install, the frozen installs run only if this machine blocks it, so one
-  // component's missing toolchain doesn't keep the others from being checked.
+  // component's missing toolchain doesn't keep the others from being checked. Standalone components
+  // whose ecosystem and path aren't touched by the declared install keep their own direct install.
   const fallbackFor = declared ? "cmd-repo-install" : undefined;
   if ((pm && (shared.length > 0 || declared)) || (!declared && standalone.length === 0 && own.length === 0)) {
     const install = frozenInstall(pm, tree, ".", ignoreScripts, ci());
@@ -209,12 +236,14 @@ export function discoverContract(profile: Profile, tree: string, rubric: Rubric,
   }
   for (const c of standalone) {
     const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts, ci());
-    if (install.command.trim()) cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason} in ${c.path}${hookNote}`, timeoutSec: timeout, ...(fallbackFor ? { fallbackFor } : {}) });
+    const fb = fallbackFor && declaredCoversStandalone(c) ? fallbackFor : undefined;
+    if (install.command.trim()) cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason} in ${c.path}${hookNote}`, timeoutSec: timeout, ...(fb ? { fallbackFor: fb } : {}) });
   }
   for (const c of own) {
     const install = frozenInstall(c.packageManager ?? null, tree, c.path, ignoreScripts, ci());
     const where = c.path === "." ? "" : ` in ${c.path}`;
-    if (install.command.trim()) cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason}${where}`, timeoutSec: commandTimeout(rubric, c), ...(fallbackFor ? { fallbackFor } : {}) });
+    const fb = fallbackFor && declaredCoversStandalone(c) ? fallbackFor : undefined;
+    if (install.command.trim()) cmds.push({ id: `cmd-${c.id}-install`, kind: "install", component: c.id, cwd: c.path, command: install.command, source: "readiness", reason: `${install.reason}${where}`, timeoutSec: commandTimeout(rubric, c), ...(fb ? { fallbackFor: fb } : {}) });
   }
   if (profile.environmentJson?.start) {
     cmds.push({ id: "cmd-repo-start", kind: "start", component: "*", cwd: ".", command: profile.environmentJson.start, source: ".cursor/environment.json start", reason: "the repo's declared services", timeoutSec: 180 });
@@ -373,16 +402,27 @@ function escapes(path: string): boolean {
   return isAbsolute(path) || normalize(path).split(/[\\/]/).includes("..");
 }
 
-// Explicit targets and pattern rules such as `test-%`, including multi-target headers and `##`
-// documented targets (`server: ## Build server`), but not `VAR := value`.
+// Explicit targets and pattern rules such as `test-%`, including multi-target headers, `##`
+// documented targets (`server: ## Build server`), and simple `$(VAR):` / `${VAR}:` target lists,
+// but not `VAR := value`.
 export function makeTargets(text: string | null): string[] {
   if (!text) return [];
-  const out: string[] = [];
-  for (const rawLine of text.split("\n")) {
+  const vars = new Map<string, string>();
+  const lines = text.split("\n");
+  for (const rawLine of lines) {
     const clean = rawLine.replace(/#.*$/, "");
-    const m = clean.match(/^([\w.%/-]+(?:\s+[\w.%/-]+)*)\s*:{1,2}(?![:=])/);
+    const assign = clean.match(/^\s*([A-Za-z_][\w-]*)\s*(?:::=|:=|\?=|\+=|=)\s*(.+?)\s*$/);
+    if (!assign) continue;
+    const prev = vars.get(assign[1]);
+    vars.set(assign[1], clean.includes("+=") && prev ? `${prev} ${assign[2]}` : assign[2]);
+  }
+  const out: string[] = [];
+  for (const rawLine of lines) {
+    const clean = rawLine.replace(/#.*$/, "");
+    const m = clean.match(/^((?:[\w.%/-]+|\$\([A-Za-z_][\w-]*\)|\$\{[A-Za-z_][\w-]*\})(?:\s+(?:[\w.%/-]+|\$\([A-Za-z_][\w-]*\)|\$\{[A-Za-z_][\w-]*\}))*)\s*:{1,2}(?![:=])/);
     if (!m) continue;
-    for (const t of m[1].split(/\s+/)) if (t) out.push(t);
+    const expanded = m[1].replace(/\$(?:\(([A-Za-z_][\w-]*)\)|\{([A-Za-z_][\w-]*)\})/g, (_, a, b) => vars.get(a ?? b) ?? "");
+    for (const t of expanded.split(/\s+/)) if (t) out.push(t);
   }
   return out;
 }

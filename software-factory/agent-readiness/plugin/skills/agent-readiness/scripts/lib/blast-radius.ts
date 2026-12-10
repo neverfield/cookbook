@@ -288,6 +288,7 @@ const SENSITIVE_CATEGORIES: { category: SensitivePathCategory; match: (f: string
   {
     category: "infra",
     match: (f) =>
+      !/\.(?:md|mdx|rst|txt)$/i.test(f) &&
       !/(?:^|\/)CODEOWNERS$/i.test(f) &&
       (/(^|\/)(?:\.github\/workflows|infra|infrastructure|terraform|k8s|kubernetes|helm|deploy)\//i.test(f) ||
         /(^|\/)(?:Dockerfile(?:\.[\w.-]+)?|[^/]+\.tf)$/.test(f)),

@@ -2,7 +2,7 @@ import { HOME_DIR, loginShell } from "./container.ts";
 import { serviceLabel } from "./diagnose.ts";
 import { currentEvidence } from "./evidence.ts";
 import { explanationsOf, imagesUsed, waiversOf } from "./explain.ts";
-import { fmtDuration, list } from "./format.ts";
+import { fmtDuration, list, recommendedBudgetComponentMinutes } from "./format.ts";
 import { heldOutReport } from "./heldout.ts";
 import { baselineAndLastAudits } from "./history.ts";
 import { pinnedRef } from "./images.ts";
@@ -1346,11 +1346,20 @@ export function buildReport(raw: ModelInput): ReportJson {
     ? `Decision needed: how the audit can check Level ${L + 1} in ${list(capComps(input))}, since ${lower(notMachineCause(input)!)}.`
     : unproven(input)
     ? (() => {
-        const blockedCaps = capReasons(input).filter((c) => c.state === "blocked");
-        const budgetOnly = blockedCaps.length > 0 && blockedCaps.every((c) => /time budget|budget/i.test(c.reason));
+        const caps = capReasons(input);
+        const blockedCaps = caps.filter((c) => c.state === "blocked");
+        const unknownCaps = caps.filter((c) => c.state === "unknown");
+        const allBlockedAreBudget = blockedCaps.length > 0 && blockedCaps.every((c) => /time budget|budget/i.test(c.reason));
+        const budgetOnly = allBlockedAreBudget && caps.every((c) => c.state === "blocked");
+        const nextBudget = recommendedBudgetComponentMinutes(audit.environment.budgetComponentMinutes);
+        const unknownNote = unknownCaps.length
+          ? ` Also settle ${list(unknownCaps.map((c) => `${lower(c.label)} (${lower(c.reason).replace(/\.$/, "")})`))} before Level ${L + 1} can pass.`
+          : "";
         const base = budgetOnly
-          ? `Decision needed: whether to rerun this audit with a larger time budget (for example --budget-component 30) so Level ${L + 1} can finish.`
-          : `Decision needed: where to rerun this audit so it can prove Level ${L + 1}, for example a CI job.`;
+          ? `Decision needed: whether to rerun this audit with a larger time budget (for example --budget-component ${nextBudget}) so Level ${L + 1} can finish.`
+          : allBlockedAreBudget
+            ? `Decision needed: whether to rerun this audit with a larger time budget (for example --budget-component ${nextBudget}) so Level ${L + 1} can finish.${unknownNote}`
+            : `Decision needed: where to rerun this audit so it can prove Level ${L + 1}, for example a CI job.`;
         return `${base}${top.some((t) => t.status === "start_now") ? ` Meanwhile, ${lower(gapText(top.find((t) => t.status === "start_now")!))} can start now.` : ""}`;
       })()
     : first?.decision
@@ -1831,7 +1840,8 @@ function assumptionsOf(input: ModelInput): ReportJson["assumptions"] {
       return true;
     });
   const bootstrappedTools = audit.environment.bootstrappedTools?.length ? audit.environment.bootstrappedTools : undefined;
-  return { components, commands, environment: { kind, text: replayEnvironment(input) }, toolchains, ...(bootstrappedTools ? { bootstrappedTools } : {}) };
+  const budgetComponentMinutes = audit.environment.budgetComponentMinutes;
+  return { components, commands, environment: { kind, text: replayEnvironment(input), ...(budgetComponentMinutes ? { budgetComponentMinutes } : {}) }, toolchains, ...(bootstrappedTools ? { bootstrappedTools } : {}) };
 }
 
 function plantedFaultsRecord(audit: Audit, rubric: Rubric): string {

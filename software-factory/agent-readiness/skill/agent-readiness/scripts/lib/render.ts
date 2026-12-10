@@ -1,6 +1,6 @@
 import type { Rubric } from "./rubric.ts";
 import type { Level, ReportJson } from "./types.ts";
-import { EXPERIMENTAL_NOTE, RERUN_NOTE, archetypeLine, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, truncateSummary, unownedLine, waiverHint } from "./format.ts";
+import { EXPERIMENTAL_NOTE, RERUN_NOTE, archetypeLine, assumptionLines, evidenceLog, faultReachLine, fmtDuration, levelResult, levelShort, levels3And4Scored, notAssessedLine, WAIVER_FILE, changeSummary, describeRate, fmtDate, fmtShortDate, groupedSteps, isExperimental, ladderLine, levelDefinition, levelText, list, markedLevel, nextMove, nowLevelText, pageNumbers, recommendedBudgetComponentMinutes, shortReason, signalsNote, sparkline, stateWord, stepOf, trendLine, truncateSummary, unownedLine, waiverHint } from "./format.ts";
 
 export { scaleLine } from "./format.ts";
 
@@ -190,11 +190,17 @@ export function renderMarkdown(r: ReportJson, rubric: Rubric): string {
     }
     out.push("");
   }
-  const blockedOnlyBudget =
-    r.maturity.outcome === "blocked" &&
-    r.maturity.capReasons.some((c) => c.state === "blocked") &&
-    r.maturity.capReasons.filter((c) => c.state === "blocked").every((c) => /time budget|budget/i.test(c.reason));
-  if (r.actions.length === 0) out.push(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked. Part 1 says why." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from. Part 1 says why." : r.maturity.outcome === "undetermined" ? "No actions can be planned yet: Level 1 is undetermined. Part 1 and Part 5 say what would settle it." : r.maturity.outcome === "blocked" ? (blockedOnlyBudget ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun with a larger time budget (for example \`--budget-component 30\`).` : `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.`) : "No actions are open.", "");
+  const blockedCaps = r.maturity.capReasons.filter((c) => c.state === "blocked");
+  const unknownCaps = r.maturity.capReasons.filter((c) => c.state === "unknown");
+  const allBlockedAreBudget = r.maturity.outcome === "blocked" && blockedCaps.length > 0 && blockedCaps.every((c) => /time budget|budget/i.test(c.reason));
+  const blockedOnlyBudget = allBlockedAreBudget && r.maturity.capReasons.every((c) => c.state === "blocked");
+  const nextBudget = recommendedBudgetComponentMinutes(r.assumptions?.environment.budgetComponentMinutes);
+  const blockedNoActions = blockedOnlyBudget
+    ? `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun with a larger time budget (for example \`--budget-component ${nextBudget}\`).`
+    : allBlockedAreBudget && unknownCaps.length > 0
+      ? `No repo actions are open yet, but Level ${(r.maturity.level ?? 0) + 1} still needs a rerun with a larger time budget (for example \`--budget-component ${nextBudget}\`) and still has unproven checks: ${unknownCaps.map((c) => `${c.label.toLowerCase()} (${c.reason})`).join("; ")}.`
+      : `No actions are open: nothing in the repo blocks Level ${(r.maturity.level ?? 0) + 1}. Proving it needs a rerun where this machine's limits don't apply, such as CI with Docker.`;
+  if (r.actions.length === 0) out.push(r.maturity.assessedComponents === 0 ? "No actions can be planned yet: no component could be assessed, so nothing was checked. Part 1 says why." : noResults ? "No actions can be planned yet: this audit has no real check results to plan from. Part 1 says why." : r.maturity.outcome === "undetermined" ? "No actions can be planned yet: Level 1 is undetermined. Part 1 and Part 5 say what would settle it." : r.maturity.outcome === "blocked" ? blockedNoActions : "No actions are open.", "");
 
   out.push("## 4. Roadmap to the max level", "");
   if (noResults) out.push("This audit added no steps, because it has no real check results to plan from. The roadmap is as the last audit left it.", "");

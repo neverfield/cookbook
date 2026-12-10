@@ -371,7 +371,12 @@ export function componentStates(audit: Audit, rubric: Rubric, componentId: strin
   // doesn't shadow a component's own install result (pass, fail, or its own block); a repo-wide
   // install that failed in the repo still holds.
   const repoBlocked = Boolean(repoInstall && (repoInstall.result === "blocked" || blockedBy(repoInstall)));
-  const install = ownInstall && (repoBlocked || !(repoInstall && repoInstall.result !== "pass")) ? ownInstall : (repoInstall ?? ownInstall);
+  const hasDirectOwnInstall = contract.some((c) => c.kind === "install" && c.component === componentId && !c.fallbackFor);
+  const install = hasDirectOwnInstall
+    ? ownInstall
+    : ownInstall && (repoBlocked || !(repoInstall && repoInstall.result !== "pass"))
+      ? ownInstall
+      : (repoInstall ?? ownInstall);
   states["clean.install"] = fromEvidence(rubric, install, "bootstrap.cold_replay", "the clean install hasn't run");
   const compLang = audit.profile?.components.find((c) => c.id === componentId)?.language;
   const builds = commandsFor(contract, componentId, "build", compLang);

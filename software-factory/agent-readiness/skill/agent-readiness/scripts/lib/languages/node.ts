@@ -3,7 +3,7 @@ import type { Component, ContractCommand, PackageManager } from "../types.ts";
 import { exists, lastNumber, listFiles, readJson, readText, shellQuote } from "../util.ts";
 import { isNonHermeticScript, isSecondaryCiTestSource } from "./ci-helpers.ts";
 import { quotedLines, sitesForLine } from "./fault-sites.ts";
-import { importedFiles, plantable, reachingTests } from "./imports.ts";
+import { importedFiles, isNodeSource, reachingTests } from "./imports.ts";
 import type { ContractContext, Ecosystem, LanguageDef, ToolSetup } from "./language.ts";
 import { typecheckProbe } from "./probes.ts";
 import { isNodeTestFile } from "./test-paths.ts";
@@ -236,7 +236,7 @@ export function rootTestRunner(tree: string): { script: string; runner: string }
 }
 
 function hasTestFiles(dir: string): boolean {
-  return exists(dir) && listFiles(dir).some(isNodeTestFile);
+  return exists(dir) && listFiles(dir).some((f) => isNodeTestFile(f));
 }
 
 function scopedRun(pm: string | null, script: string, path: string): string {
@@ -302,12 +302,19 @@ const ciTest = (c: Component, ctx: ContractContext) => ctx.ciTestScript(c.path, 
 // in the component's folder outranks the manifest's test script, when it is a different one. With
 // no test script, a Make target that runs the tests, such as `make test` calling a test:unit script:
 // the repo's own entry point is the test command.
+const WATCH_MODE_TEST = /(?:^|[\s;&|])vitest(?=\s|$)(?!\s+run\b)(?![^\n]*\s--run\b)|(?:^|[\s;&|])jest\b[^\n]*--watch\b/;
+const NON_WATCH_TEST_SCRIPTS = ["test:run", "test:ci", "test:once"];
+
 function nodeCommands(tree: string, c: Component, ctx: ContractContext): ContractCommand[] {
   const out: ContractCommand[] = [];
   const pm = ctx.profile.packageManager;
   const timeout = ctx.timeoutSec;
   for (const kind of ["build", "lint", "typecheck", "test"] as const) {
     let script = SCRIPT_ALIASES[kind].find((s) => c.scripts[s] && !(kind === "test" && PLACEHOLDER_TEST.test(c.scripts[s])));
+    if (kind === "test" && script && WATCH_MODE_TEST.test(c.scripts[script])) {
+      const nonWatch = NON_WATCH_TEST_SCRIPTS.find((s) => c.scripts[s] && !PLACEHOLDER_TEST.test(c.scripts[s]) && !WATCH_MODE_TEST.test(c.scripts[s]));
+      if (nonWatch) script = nonWatch;
+    }
     if (!script && kind === "typecheck") {
       if (c.scripts.type && /\btsc\b/.test(c.scripts.type)) script = "type";
       else if (c.scripts.check && /\btsc\b/.test(c.scripts.check)) script = "check";
@@ -481,7 +488,7 @@ export const node: LanguageDef = {
   },
   mutation: {
     isTest: isNodeTestFile,
-    isSource: plantable,
+    isSource: isNodeSource,
     covered: (tree, comp, tests) => importedFiles(tree, comp, tests, "js"),
     sites: (line) => sitesForLine(line, "ts"),
     quoted: (text) => quotedLines(text, "ts"),

@@ -136,10 +136,22 @@ export function repoLevel(levels: Map<string, LevelResult>, active: Set<string>)
   return { level: min, couldBe, setBy, ...(unproven ? { unproven } : {}), ...(undetermined ? { undetermined } : {}) };
 }
 
-// Under a rubric that counts them, changes no component holds aren't assessed either.
-export function partialCoverage(rubric: Rubric, components: Component[], ownership?: Profile["ownership"]): { partial: boolean; unassessedShare: number } {
-  const unowned = rubric.components.unowned === "counted" && ownership?.counted ? ownership.unownedShare : 0;
-  const unassessedShare = components.filter((c) => !c.assessed).reduce((s, c) => s + c.changeShare, 0) + unowned;
+// Under a rubric that counts them, changes no component holds (and excluded non-root satellites)
+// aren't assessed either.
+export function partialCoverage(
+  rubric: Rubric,
+  components: Component[],
+  ownership?: Profile["ownership"],
+  satellites?: Profile["satellites"],
+): { partial: boolean; unassessedShare: number } {
+  const counted = rubric.components.unowned === "counted" && Boolean(ownership?.counted);
+  const unowned = counted ? (ownership?.unownedShare ?? 0) : 0;
+  const satelliteShare = counted
+    ? (satellites ?? [])
+        .filter((s) => s.path !== "." && (s.changeShare ?? 0) > 0)
+        .reduce((sum, s) => sum + (s.changeShare ?? 0), 0)
+    : 0;
+  const unassessedShare = Math.min(1, Math.round((components.filter((c) => !c.assessed).reduce((s, c) => s + c.changeShare, 0) + unowned + satelliteShare) * 1000) / 1000);
   return { partial: unassessedShare > rubric.repoLevel.partialCoverageShare, unassessedShare };
 }
 

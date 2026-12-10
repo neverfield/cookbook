@@ -171,6 +171,7 @@ function networkOnDetail(detail: string): string {
   if (/\band tests run with the network off\b/.test(detail)) {
     return detail.replace(/\band tests run with the network off\b/, "even with the network on");
   }
+  if (/\b(?:even )?with the network on\b|\(with the network on\)/i.test(detail)) return detail;
   return `${detail} (with the network on)`;
 }
 

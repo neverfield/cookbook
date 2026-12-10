@@ -355,7 +355,9 @@ export interface SecretFinding {
 // The review hold is for the app's own code. CI workflows and scripts, a docs site's config, seed
 // data and generated files ship with the repo but not with the app, so a generic value there is
 // listed only. A provider-shaped token in them still blocks: this narrows the hold, not notShipped.
-const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)(docs?(?:[-._]v?\d+)?|codelabs?|examples?|vendor|locales?|i18n|l10n|translations?(?:-[a-z]{2,5})?)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\/|(^|\/)[^/]*schema[^/]*\.json$/i;
+const NOT_APP_CODE = /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|ci)\/|(^|\/)(seeds?|seeders?)\/|(^|\/)(docs?(?:[-._]v?\d+)?|codelabs?|examples?|vendor|locales?|i18n|l10n|messages|lang|translations?(?:-[a-z]{2,5})?)\/|(^|\/)mkdocs\.ya?ml$|[._-]generated\.[a-z]+$|(^|\/)(__)?generated(__)?\/|(^|\/)[^/]*schema[^/]*\.json$/i;
+
+const LOCALE_CATALOG_FILE = /(^|\/)(?:messages|locales?|i18n|l10n|lang|translations?(?:-[a-z]{2,5})?)\/[^/]+\.(?:json|ya?ml|po|pot|arb|xlf|xliff|ftl|properties)$/i;
 
 export function appCode(file: string): boolean {
   return !NOT_APP_CODE.test(file) && !/(^|\/)\.gitlab-ci\.ya?ml$/i.test(file);
@@ -426,14 +428,15 @@ function isSyntheticServiceAccountJson(file: string, text: string): boolean {
 }
 
 export function secretFindings(file: string, text: string, notShipped: string | null, blockingClasses?: readonly SecretClass[], reviewClasses?: readonly SecretClass[]): SecretFinding[] {
+  const effectiveNotShipped = notShipped ?? (LOCALE_CATALOG_FILE.test(file) ? "locale catalog" : null);
   const lines = text.split("\n");
-  const inlineTests = !notShipped && file.endsWith(".rs") ? rustTestLines(text) : null;
-  const inlineDocExamples = !notShipped ? inlineDocExampleLines(file, lines) : null;
+  const inlineTests = !effectiveNotShipped && file.endsWith(".rs") ? rustTestLines(text) : null;
+  const inlineDocExamples = !effectiveNotShipped ? inlineDocExampleLines(file, lines) : null;
   const isConfigFile = CONFIG_FILE_EXT.test(file);
-  const syntheticSaJson = !notShipped && isSyntheticServiceAccountJson(file, text);
+  const syntheticSaJson = !effectiveNotShipped && isSyntheticServiceAccountJson(file, text);
   return scanText(text).map((hit) => {
     const line = lines[hit.line - 1] ?? "";
-    const where = notShipped ?? (inlineTests?.has(hit.line - 1) ? "test" : inlineDocExamples?.has(hit.line - 1) ? "docs or example" : null);
+    const where = effectiveNotShipped ?? (inlineTests?.has(hit.line - 1) ? "test" : inlineDocExamples?.has(hit.line - 1) ? "docs or example" : null);
     const masked = hit.name ? `${hit.name} = "…" (${hit.length} characters)` : "";
     const base = { class: hit.class, type: hit.type, file, line: hit.line, masked, tracked: true as const, notShipped: where, ...(hit.name ? { name: hit.name } : {}) };
     if (where) return { ...base, blocking: false, rule: "secret-not-shipped" as const, detail: `${hit.type} in a ${where} file, listed for review` };

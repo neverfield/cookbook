@@ -90,7 +90,7 @@ const NETWORK: { re: RegExp; detail: string }[] = [
   // uv and other Rust tools: "Caused by: dns error" / "failed to lookup address information: Try again".
   { re: /failed to lookup address information|Caused by: dns error/, detail: "it tried to reach the network" },
   { re: /\bcurl: \((5|6|7|28|35|52|56)\)/, detail: "it tried to reach the network" },
-  { re: /ProxyError|407 Proxy Authentication|tunneling socket could not be established|proxy[^\n]{0,40}(refused|error|failed)/i, detail: "a proxy error on the network" },
+  { re: /ProxyError|407 Proxy Authentication|tunneling socket could not be established|(?:http|https|socks\d?|network|connect(?:ing)?\s+to(?:\s+the)?)\s+proxy[^\n]{0,40}(?:refused|error|failed)|proxy\s+(?:connection|connect|tunnel|request|server|handshake|auth(?:entication)?|timeout)\s*(?:refused|error|failed|timed out)|\bproxy\s+(?:refused|error|failed)\b/i, detail: "a proxy error on the network" },
   // uv and other reqwest clients: "error sending request for url (https://files.pythonhosted.org/...)"
   // ending in "tls handshake eof", which is a host that dropped the connection, not a bad certificate.
   { re: /error sending request for url[\s\u2502|]*\(https?:\/\/[^)\s]+\)(?![\s\S]*(invalid peer certificate|UnknownIssuer|certificate verify failed))/, detail: "an unreachable package registry on the network" },
@@ -277,10 +277,12 @@ const MISSING_MODULE = [
   /(?:ModuleNotFoundError|ImportError): No module named ([\w.-]+)/,
   /python[\d.]*: No module named ([\w.-]+)/,
   /ERR_MODULE_NOT_FOUND[^\n']*'([^'\n]+)'/,
+  /Failed to load url ([^\s(\n]+)(?:\s*\(resolved id:\s*([^)\n]+)\))?/i,
   /Could not resolve ["']([^"'\n]+)["']/,
   /[Ff]ailed to resolve (?:entry for package|import) ["']([^"'\n]+)["']/,
   /Module not found: Error: Can't resolve '([^'\n]+)'/,
   /["']([^"'\n]+)["'] is imported by [^\n]+, but could not be resolved/,
+  /Missing ["'][^"'\n]+["'] specifier in ["']([^"'\n]+)["'] package/,
 ];
 
 // Check marks as escapes: U+2714 is an emoji code point, which the skill's files never contain.
@@ -687,10 +689,11 @@ export function failingTests(output: string): string[] {
   const go = [...output.matchAll(/^\s*--- FAIL: (\S+)/gm)].map((m) => m[1]);
   const top = go.filter((t) => !go.some((p) => t.startsWith(`${p}/`)));
   const rust = [...output.matchAll(/^test (\S+) \.\.\. FAILED\s*$/gm)].map((m) => m[1]);
+  const pytest = [...output.matchAll(/^(?:FAILED|ERROR)\s+(\S+::\S+)/gm)].map((m) => m[1]);
   const dotnet = [...output.matchAll(/^\s*Failed ([\w.+`<>,]+(?:\([^)\n]*\))?) \[[^\]\n]+\]\s*$/gm)].map((m) => m[1]);
   const surefire = [...output.matchAll(/^\[ERROR\] (?:Failures|Errors): ?\n((?:\[ERROR\] {2,}\S[^\n]*\n?)+)/gm)].flatMap((m) => [...m[1].matchAll(/^\[ERROR\] {2,}([\w$.]+?)(?::\d+)?(?: |$)/gm)].map((x) => x[1]));
   const tap = tapFailingTests(output);
-  return [...new Set([...top, ...rust, ...dotnet, ...surefire, ...tap])];
+  return [...new Set([...top, ...rust, ...pytest, ...dotnet, ...surefire, ...tap])];
 }
 
 // Maven's [WARNING] lines and the tab-indented lines under them. Offline, Maven warns that it can't

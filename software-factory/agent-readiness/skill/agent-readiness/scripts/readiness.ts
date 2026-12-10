@@ -216,8 +216,10 @@ function cmdScan(a: Args): void {
   if (!(boundMinutes > 0)) fail("--budget-scan takes the scan's time bound in minutes, more than 0.");
   const rawMaxFiles = opt(a, "max-files");
   const maxFiles = resolveMaxFiles(rawMaxFiles !== undefined ? Number(rawMaxFiles) : undefined);
-  const bound: ScanBound = { until: Date.now() + boundMinutes * 60000, scope: { boundMinutes, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
+  // Refresh the exported tree before starting the scan time bound so multi-GB repo setup never
+  // consumes the scan's secret-scan / asset-history budget.
   refreshTree(repo, audit.repo.commit, local.tree);
+  const bound: ScanBound = { until: Date.now() + boundMinutes * 60000, scope: { boundMinutes, files: 0, fileCap: null, secrets: { scanned: 0, total: 0 }, assetHistory: { read: 0, total: 0 } } };
   const cliScope = opt(a, "scope");
   const savedScopes = local.scopes?.length ? local.scopes : local.scope ? [local.scope] : [];
   const activeScopes =
@@ -338,7 +340,7 @@ function cmdScan(a: Args): void {
   const unread = blocking.length ? null : secretScanShort(audit);
   addEvidence(audit, { checkId: "safety.execution_boundary", condition: "safety", strength: "static", where: "static", result: blocking.length ? "fail" : unread ? "not_run" : "pass", summary: blocking.length ? blocking.map((b) => `${b.file}${b.line ? ":" + b.line : ""} ${b.detail}`).join("; ") : cutShort ? `no blocking findings in the files read; ${cutShort}` : unread ? `no blocking findings: ${unread}` : `no blocking findings; ${audit.safety.length} ${audit.safety.length === 1 ? "item" : "items"} listed for review`, ...(cutShort ? { blocked: cutShort } : {}) });
   if (profile.components.some((c) => c.assessed)) addEvidence(audit, { checkId: "bootstrap.cold_replay", condition: "toolchain", component: "*", strength: "static", where: "static", result: profile.toolchain.pinned ? "pass" : "fail", summary: profile.toolchain.pinned ? `toolchain pinned in ${profile.toolchain.files.join(", ")}` : `missing ${profile.toolchain.missing.join(" and ")}` });
-  audit.assets = inventory(repo, local.tree, audit.instructions, bound);
+  audit.assets = inventory(repo, local.tree, audit.instructions, bound, activeScopes.length > 0 ? { scopes: activeScopes, files: scanTel.files } : undefined);
   if (activeScopes.length > 0 || scanTel.capped || scanTel.submodulesSkipped.length > 0) {
     log(`Scan telemetry: ${formatScanTelemetry(scanTel)}.`);
   }

@@ -1,6 +1,6 @@
-import { cpSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { statusFor } from "./assets.ts";
 import { ContainerSession, HOME_DIR, buildImage, detectRuntime, hostUser, probeLimits, reclaimCommand, removeOrphanedContainers, removeOrphanedNetworks } from "./container.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, SidecarCluster, detectTestcontainers, discoverEmulationPlan, evaluateSandboxSkips, isTestcontainersOutputFailure, parseSkippedTests, resolveTestcontainersPolicy, stopTrackedLoopbackProcesses, wrapLoopbackIsolatedCommand } from "./emulation.ts";
@@ -27,6 +27,7 @@ import type { SidecarServiceKey } from "./images.ts";
 import { replayInstructions } from "./instructions.ts";
 import { LANGUAGES, codesOfTool, ecosystemOf, languageOf } from "./languages/index.ts";
 import { goToolchainEnv } from "./languages/go.ts";
+import { crateNameForFile, scopeCargoCommandToCrate } from "./languages/rust.ts";
 import { refreshTargetedTestsSignal } from "./signals.ts";
 import { isPythonCommand, isRepoLocalPythonModule, isUnsupportedGroupOption, rewriteUnsupportedGroupInstall, withVenvPath } from "./languages/python.ts";
 import {
@@ -562,6 +563,27 @@ export function environmentLimit(
     const mod = missingModuleName(d) ?? d.detail.replace(/^module /, "").replace(/ is missing$/, "");
     const sibling = packages.find((p) => p.path !== cmd.cwd && p.path !== "." && (mod === p.name || mod.startsWith(`${p.name}/`) || mod.includes(`/node_modules/${p.name}/`) || mod.includes(`/${p.path}/`)));
     if (sibling) return `${sibling.name} is a sibling package the audit didn't build first, which isn't supported yet`;
+    // Vitest / Node ESM can fail to resolve a workspace sibling's unbuilt dist/ artifact even when
+    // `--scope` excluded the sibling from `packages`: detect a workspace symlink under `node_modules`
+    // pointing inside `ex.root` whose built output (`dist/`, `build/`, `lib/`, `out/`, `cjs/`, `esm/`) is missing.
+    const nmBuilt = mod.match(/(?:^|\/)node_modules\/(@[^/]+\/[^/]+|[^/]+)\/(?:dist|build|lib|out|cjs|esm)\//);
+    if (nmBuilt && ex.root) {
+      const pkgName = nmBuilt[1];
+      const probeRoots = cmd.cwd && cmd.cwd !== "." ? [join(ex.root, cmd.cwd, "node_modules", pkgName), join(ex.root, "node_modules", pkgName)] : [join(ex.root, "node_modules", pkgName)];
+      let repoRootReal: string | null = null;
+      try { repoRootReal = realpathSync(ex.root); } catch { repoRootReal = null; }
+      for (const linkPath of probeRoots) {
+        try {
+          if (!lstatSync(linkPath).isSymbolicLink()) continue;
+          const target = realpathSync(linkPath);
+          if (repoRootReal && (target === repoRootReal || target.startsWith(`${repoRootReal}/`)) && !target.includes("/node_modules/")) {
+            return `${pkgName} is a sibling package the audit didn't build first, which isn't supported yet`;
+          }
+        } catch {
+          // Not a resolvable symlink at this path; try next candidate.
+        }
+      }
+    }
     if (ex.where !== "container" && isPythonMissingModule(cmd, opts?.language, opts?.output) && !isRepoLocalPythonModule(ex.root, cmd.cwd, mod)) {
       return `Python module ${mod} is not installed on this machine`;
     }
@@ -772,8 +794,22 @@ export async function runContract(
     }
     return null;
   };
+  const standaloneUninstalled = (cmd: ContractCommand): boolean => {
+    if (cmd.kind !== "install" || cmd.component === "*" || cmd.cwd === ".") return false;
+    const compDir = join(ex.root, cmd.cwd);
+    const hasOwnNodeLock =
+      exists(join(compDir, "package-lock.json")) ||
+      exists(join(compDir, "pnpm-lock.yaml")) ||
+      exists(join(compDir, "yarn.lock")) ||
+      exists(join(compDir, "bun.lock")) ||
+      exists(join(compDir, "bun.lockb"));
+    if (hasOwnNodeLock && !exists(join(compDir, "node_modules"))) return true;
+    const hasOwnPyLock = exists(join(compDir, "uv.lock")) || exists(join(compDir, "poetry.lock"));
+    if (hasOwnPyLock && !exists(join(compDir, ".venv")) && !exists(join(compDir, ".readiness-venv"))) return true;
+    return false;
+  };
   const attempt = async (cmd: ContractCommand): Promise<PhaseResult | null> => {
-    if (cmd.fallbackFor && (ex.unavailable || !blockedIds.has(cmd.fallbackFor))) return null;
+    if (cmd.fallbackFor && (ex.unavailable || (!blockedIds.has(cmd.fallbackFor) && !standaloneUninstalled(cmd)))) return null;
     if (!cmd.command || !cmd.command.trim()) {
       if (cmd.kind === "install") failedInstalls.add(cmd.component);
       return { cmd, status: "not_run", outcome: null, diagnosis: null, note: "not run: empty command" };
@@ -1536,24 +1572,78 @@ export function lockfilesToCompare(profile: Profile, tree: string, installCmds: 
 
 const within = (dir: string, path: string) => dir === path || path.startsWith(`${dir}/`);
 
+const UNFROZEN_DECLARED_FLAG = /--no-frozen-lockfile\b|--frozen-lockfile\s*=\s*false\b|--config\.lockfile\s*=\s*false\b|--no-lockfile\b|--no-locked\b/i;
+
+function expandDeclaredInstallText(tree: string, cmd: ContractCommand): string {
+  const parts = [cmd.command];
+  for (const m of cmd.command.matchAll(/(?:^|[\s;&|])(?:\.\/)?((?:\.cursor|scripts?)\/[\w./-]+\.(?:sh|bash|zsh))/g)) {
+    const p = join(tree, m[1]);
+    if (exists(p)) parts.push(readText(p));
+  }
+  return parts.join("\n");
+}
+
+function declaredInstallRunsFrozen(text: string, ecoId: string | undefined): boolean {
+  if (UNFROZEN_DECLARED_FLAG.test(text)) return false;
+  switch (ecoId) {
+    case "npm":
+      return /\bnpm\s+ci\b/.test(text);
+    case "pnpm":
+      return /\bpnpm\s+(?:install|i)\b[^\n]*--frozen-lockfile\b/.test(text);
+    case "yarn":
+      return /\byarn(?:\s+install)?\b[^\n]*(?:--frozen-lockfile|--immutable)\b/.test(text);
+    case "bun":
+      return /\bbun\s+(?:install|i)\b[^\n]*--frozen-lockfile\b/.test(text);
+    case "uv":
+      return /\buv\s+sync\b[^\n]*(?:--frozen|--locked)\b/.test(text);
+    case "poetry":
+      return /\bpoetry\s+install\b/.test(text);
+    case "cargo":
+      return /\bcargo\s+(?:fetch|build|test|check)\b[^\n]*--locked\b/.test(text);
+    case "go":
+      return /\bgo\s+mod\s+(?:download|verify)\b/.test(text);
+    case "bundler":
+      return /\bbundle\s+install\b[^\n]*(?:--deployment|--frozen)\b/.test(text);
+    case "composer":
+      return /\bcomposer\s+install\b/.test(text);
+    case "dotnet":
+      return /\bdotnet\s+restore\b[^\n]*--locked-mode\b/.test(text);
+    default:
+      return /\b(?:npm\s+ci|(?:pnpm|yarn|bun)\s+(?:install|i)\b[^\n]*(?:--frozen-lockfile|--immutable)|uv\s+sync\b[^\n]*(?:--frozen|--locked)|cargo\s+(?:fetch|build|test|check)\b[^\n]*--locked)\b/.test(text);
+  }
+}
+
 // The lockfile condition, one row per component, by each ecosystem's rule (languages/): every
 // install that installs the component (its own, or the repo-wide one when it has none) pins what it
 // installs, is frozen, and leaves as committed the lockfiles in the component's folder and in the
 // folders those installs ran in. `tree` is the audited commit, so a lockfile the install wrote
 // doesn't count as committed.
-function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: string, before: Map<string, string>, installCmds: ContractCommand[], components: Set<string>): void {
+export function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: string, before: Map<string, string>, installCmds: ContractCommand[], components: Set<string>): void {
   for (const comp of profile.components.filter((c) => components.has(c.id))) {
     const cex = exs.forComponent(comp.id);
     const own = installCmds.filter((c) => c.component === comp.id);
     const allUnits = own.length ? own : installCmds.filter((c) => c.component === "*");
     const units = allUnits.filter((c) => c.source === "readiness");
-    let result: "pass" | "fail" = "pass";
+    let result: "pass" | "fail" | "not_run" = "pass";
     let summary = "frozen install reproduced the lockfile";
     const failWith = (why: string, cwd = ".") => {
       result = "fail";
       summary = units.length > 1 && cwd !== "." ? `${cwd}: ${why}` : why;
     };
-    if (units.length === 0 && profile.lockfiles.length === 0 && !comp.lockfile) failWith("no lockfile is committed");
+    if (units.length === 0) {
+      if (profile.lockfiles.length === 0 && !comp.lockfile) {
+        failWith("no lockfile is committed");
+      } else {
+        const compEco = ecosystemOf(comp.packageManager ?? profile.packageManager);
+        const declaredTexts = allUnits.map((u) => expandDeclaredInstallText(tree, u));
+        if (declaredTexts.some((t) => UNFROZEN_DECLARED_FLAG.test(t))) {
+          failWith("the declared install disables frozen lockfile enforcement");
+        } else if (!declaredTexts.some((t) => declaredInstallRunsFrozen(t, compEco?.id))) {
+          result = "not_run";
+          summary = "declared install ran without a verified frozen lockfile check for this component";
+        }
+      }
+    }
     for (const u of units) {
       const eco = installEcosystem(profile, u);
       const gemfile = eco?.id === "bundler" ? bundleGemfileOfCommand(u.command, u.env) : "";
@@ -1576,8 +1666,16 @@ function lockfileEvidence(audit: Audit, exs: Executors, profile: Profile, tree: 
     }
     if (result === "pass") {
       const folders = [comp.path, ...allUnits.map((u) => u.cwd)];
+      const compEco = ecosystemOf(comp.packageManager ?? profile.packageManager);
+      const allowedNames = new Set<string>([
+        ...(comp.lockfile ? [basename(comp.lockfile)] : []),
+        ...(compEco?.lockfiles ?? []),
+        ...(comp.language === "go" ? ["go.work.sum"] : []),
+        ...units.flatMap((u) => installEcosystem(profile, u)?.lockfiles ?? []),
+      ]);
       for (const [f, digest] of before) {
         if (!folders.some((d) => (d === "." ? dirname(f) === "." : within(d, dirname(f))))) continue;
+        if (allowedNames.size > 0 && f !== comp.lockfile && !allowedNames.has(basename(f))) continue;
         const bytes = readBytesOrNull(join(cex.root, f));
         const now = bytes !== null ? sha256(bytes) : "";
         if (now !== digest) failWith(`the install changed ${f}`);
@@ -2046,10 +2144,16 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
   const baseMutantCmd = failFastMutantCommand(testCmd.command);
   const testCommandFor = async (file: string): Promise<string> => {
     if (!rubric.mutation.scoped) return baseMutantCmd;
-    reach ??= testsReaching(tree, comp, childComponentDirs);
-    const tests = reach ? reach(file) : null;
-    const scopedRaw = tests ? scopedCommand(testCmd.command, testCmd.cwd, tests, ex.root) : null;
-    const scoped = scopedRaw ? failFastMutantCommand(scopedRaw) : null;
+    let scoped: string | null = null;
+    if (comp.language === "rust") {
+      const crate = crateNameForFile(ex.root, file);
+      scoped = crate ? scopeCargoCommandToCrate(baseMutantCmd, crate) : null;
+    } else {
+      reach ??= testsReaching(tree, comp, childComponentDirs);
+      const tests = reach ? reach(file) : null;
+      const scopedRaw = tests ? scopedCommand(testCmd.command, testCmd.cwd, tests, ex.root) : null;
+      scoped = scopedRaw ? failFastMutantCommand(scopedRaw) : null;
+    }
     if (!scoped) return baseMutantCmd;
     if (!scopes.has(scoped)) {
       const clean = await fresh(scoped, testCmd.cwd, capped(budget, comp.id, faultSec).sec);
@@ -2139,7 +2243,9 @@ export async function plantFaults(audit: Audit, repo: string, tree: string, ex: 
     let result: Mutant["result"] = "survived";
     try {
       if (probe) {
-        const compiled = await fresh(probe.command, probe.cwd, capped(budget, comp.id, runSec).sec);
+        const crate = comp.language === "rust" ? crateNameForFile(ex.root, site.file) : null;
+        const probeCmd = (crate ? scopeCargoCommandToCrate(probe.command, crate) : null) ?? probe.command;
+        const compiled = await fresh(probeCmd, probe.cwd, capped(budget, comp.id, runSec).sec);
         charge(budget, comp.id, compiled.durationMs);
         if (compiled.exitCode !== 0 && !compiled.timedOut && compileFailed(comp, compiled.output, "typecheck")) {
           codes.push(compiled.exitCode ?? -1);
@@ -2497,9 +2603,12 @@ export function revealMutants(audit: Audit, tree: string, repo?: string): void {
     const est = faultEv.estimate as CalibratedFaultEstimate;
     const compMutants = audit.mutants.filter((m) => m.component === comp.id);
     const compTarget = { platform: faultEv.where === "container" ? "linux" : process.platform, arch: process.arch };
-    const compSrc = exists(tree) ? sourceFiles(tree, comp, compTarget) : [];
+    const childComponentDirs = (audit.profile?.components ?? [])
+      .filter((c) => c.id !== comp.id && c.path !== "." && (comp.path === "." || c.path.startsWith(`${comp.path}/`)))
+      .map((c) => c.path);
+    const compSrc = exists(tree) ? sourceFiles(tree, comp, compTarget, childComponentDirs) : [];
     if (rubric.mutation.recordReach && (compMutants.length > 0 || compSrc.length > 0)) {
-      est.reach = sourceFileReach(compSrc, compMutants, exists(tree) ? targetFiles(tree, comp, compTarget) : undefined);
+      est.reach = sourceFileReach(compSrc, compMutants, exists(tree) ? targetFiles(tree, comp, compTarget, childComponentDirs) : undefined);
     }
     if (rubric.mutation.persistMissedSites) {
       let priorPersistent: MissedFaultSite[] = [];
@@ -3989,6 +4098,7 @@ async function replayIn(
   for (const g of exs.groups) progress.watch(g.ex);
   const registryValues = registryValuesOf(audit);
   const floors = isSubset ? Object.fromEntries(Object.entries(budgetFloors(profile)).filter(([id]) => components.has(id))) : budgetFloors(profile);
+  audit.environment.budgetComponentMinutes = opts.budgetComponentMinutes;
   const budget = newBudget(opts.budgetComponentMinutes, opts.budgetTotalMinutes, floors);
   const firstRow = audit.evidence.length;
   const treeFiles = rubric.serviceGates ? listFiles(tree, { includeHidden: true }) : [];

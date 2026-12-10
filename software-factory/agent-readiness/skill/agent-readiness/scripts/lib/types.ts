@@ -505,6 +505,8 @@ export interface Audit {
     imageDigest?: string;
     // The container's CPU, memory and process limits.
     limits?: { cpus: number | null; memoryMb: number; pids: number };
+    // Per-component replay time budget in minutes, when replay ran.
+    budgetComponentMinutes?: number;
     // The user allowed repo commands to run on this machine, outside a container.
     hostMode?: boolean;
     // The user's yes to that, as `readiness allow-host --note` recorded it; null when none was.
@@ -888,7 +890,7 @@ export interface BootstrappedTool {
 export interface ReportAssumptions {
   components: { id: string; path: string; manifest: string | null; assessed: boolean; note: string | null }[];
   commands: { component: string; kind: CommandKind; command: string; cwd: string; source: string; reason: string; tier?: CommandTier; confidence?: "declared" | "derived" | "guessed" }[];
-  environment: { kind: "container" | "disposable_vm" | "fresh_copy" | "none"; text: string };
+  environment: { kind: "container" | "disposable_vm" | "fresh_copy" | "none"; text: string; budgetComponentMinutes?: number };
   toolchains: { where: string; command: string; versions: string }[];
   bootstrappedTools?: BootstrappedTool[];
 }

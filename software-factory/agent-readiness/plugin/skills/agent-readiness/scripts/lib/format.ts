@@ -12,6 +12,13 @@ export const RERUN_NOTE = "Each command keeps the network on, where the audit ra
 
 export { EMOJI, WAIVER_FILE, describeRate, fmtDate, fmtShortDate, wordCount };
 
+// Recommended `--budget-component` when a replay exhausts its per-component time budget:
+// at least 30 minutes, and double the budget the run already used.
+export function recommendedBudgetComponentMinutes(currentBudgetMinutes?: number): number {
+  const cur = typeof currentBudgetMinutes === "number" && Number.isFinite(currentBudgetMinutes) && currentBudgetMinutes > 0 ? Math.round(currentBudgetMinutes) : 15;
+  return Math.max(30, cur * 2);
+}
+
 // A condition state in the words every report surface uses.
 export function stateWord(state: CondState): string {
   switch (state) {

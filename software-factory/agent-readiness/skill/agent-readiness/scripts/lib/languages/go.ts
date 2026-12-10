@@ -17,13 +17,28 @@ function requires(tree: string, path: string): boolean {
 
 const vendored = (tree: string, path: string) => exists(join(tree, path, "vendor", "modules.txt"));
 
+// A polyglot repo can have both a root `go.work` and a root `vendor/` directory that is NOT a Go
+// workspace vendor (either no `vendor/modules.txt` or one without the `## workspace` header).
+// In Go workspace mode, bare `go build`/`go vet`/`go test` fails with
+// `(In workspace mode, but vendor directory is not for a workspace)` unless `-mod=readonly` is set.
+export function hasNonWorkspaceRootVendor(tree: string): boolean {
+  if (!exists(join(tree, "go.work")) || !exists(join(tree, "vendor"))) return false;
+  const modTxt = join(tree, "vendor", "modules.txt");
+  if (!exists(modTxt)) return true;
+  return !/^## workspace\b/m.test(readText(modTxt));
+}
+
 const goModules: Ecosystem = {
   id: "go",
   label: "Go modules",
   lockfiles: ["go.sum", "go.mod"],
   rule: "`go mod download` with `-mod=readonly`, from a committed `go.sum` that covers every module `go.mod` requires; a committed `vendor/modules.txt` counts as the lock",
   install: (tree, path) => {
-    if (vendored(tree, path)) return { command: "go mod verify && go list -mod=vendor ./... >/dev/null", reason: "vendored modules in vendor/, checked against go.sum", frozen: true };
+    if (vendored(tree, path)) {
+      const workspaceConflict = exists(join(tree, "go.work")) && !/^## workspace\b/m.test(readText(join(tree, path, "vendor", "modules.txt")));
+      const prefix = workspaceConflict ? "GOWORK=off " : "";
+      return { command: `${prefix}go mod verify && ${prefix}go list -mod=vendor ./... >/dev/null`, reason: "vendored modules in vendor/, checked against go.sum", frozen: true };
+    }
     if (!requires(tree, path)) return { command: "GOFLAGS=-mod=readonly go mod download", reason: "go.mod requires no modules", frozen: true };
     return exists(join(tree, path, "go.sum"))
       ? { command: "GOFLAGS=-mod=readonly go mod download", reason: "download of the modules go.sum pins, without changing go.mod", frozen: true }
@@ -588,16 +603,17 @@ export const go: LanguageDef = {
         ? ([".golangci.yml", ".golangci.yaml"].map((f) => (comp.path === "." ? f : `${comp.path}/${f}`)).find((p) => exists(join(tree, p))) ??
           [".golangci.yml", ".golangci.yaml"].find((p) => exists(join(tree, p))) ?? null)
         : null;
+      const modReadonlyEnv = hasNonWorkspaceRootVendor(tree) && !vendored(tree, comp.path) ? { env: { GOFLAGS: "-mod=readonly" } } : {};
       return [
-        { kind: "build", command: "go build ./...", source: "readiness", reason: "the Go toolchain's build of every package in the module" },
+        { kind: "build", command: "go build ./...", source: "readiness", reason: "the Go toolchain's build of every package in the module", ...modReadonlyEnv },
         ...(vet
-          ? [{ kind: "lint" as const, command: "go vet ./...", source: vet, reason: `the repo runs go vet in ${vet}; it reports and never rewrites` }]
+          ? [{ kind: "lint" as const, command: "go vet ./...", source: vet, reason: `the repo runs go vet in ${vet}; it reports and never rewrites`, ...modReadonlyEnv }]
           : gclTool
-            ? [{ kind: "lint" as const, command: "go tool golangci-lint run", source: gclTool, reason: `the repo declares golangci-lint in go.mod tools and runs it in ${gclTool}; it reports and never rewrites` }]
+            ? [{ kind: "lint" as const, command: "go tool golangci-lint run", source: gclTool, reason: `the repo declares golangci-lint in go.mod tools and runs it in ${gclTool}; it reports and never rewrites`, ...modReadonlyEnv }]
             : gclConfig
-              ? [{ kind: "lint" as const, command: "go vet ./...", source: gclConfig, reason: `the repo configures Go linting in ${gclConfig}; go vet runs hermetically with the standard Go toolchain` }]
+              ? [{ kind: "lint" as const, command: "go vet ./...", source: gclConfig, reason: `the repo configures Go linting in ${gclConfig}; go vet runs hermetically with the standard Go toolchain`, ...modReadonlyEnv }]
               : []),
-        { kind: "test", command: "go test -count=1 -v ./...", source: "readiness", reason: "every package's tests, uncached, listed one per line so the report can count them; go test also runs vet's high-confidence checks" },
+        { kind: "test", command: "go test -count=1 -v ./...", source: "readiness", reason: "every package's tests, uncached, listed one per line so the report can count them; go test also runs vet's high-confidence checks", ...modReadonlyEnv },
       ];
     },
     testCounts: goTestCounts,

@@ -3,7 +3,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
-import { diagnose, failingTestHost, failingTestNetworkHost, testCounts } from "./diagnose.ts";
+import { diagnose, failingTestHost, failingTestNetworkHost, failingTests, testCounts } from "./diagnose.ts";
 import { structuralArtifacts } from "./discover/inventory.ts";
 import { NESTED_RUNTIME_UNAVAILABLE, evaluateSandboxSkips } from "./emulation.ts";
 import type { SandboxSkipEvaluation, TestcontainersPolicy } from "./emulation.ts";
@@ -163,8 +163,18 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
       testFiles: input.testFiles,
       hasDependencies: input.classification.backingStores.length > 0 || input.hasEmulatedDeps,
     });
-    runs.push({ run: idx, exitCode: out.exitCode, timedOut: out.timedOut, durationMs: out.durationMs, skipCheck });
     const passed = out.exitCode === 0 && !out.timedOut && skipCheck.ok;
+    const failedNames = !passed ? failingTests(out.output) : [];
+    const outputTail = !passed && out.output ? out.output.replace(/\x1b\[[0-9;]*m/g, "").trim().slice(-1000) : undefined;
+    runs.push({
+      run: idx,
+      exitCode: out.exitCode,
+      timedOut: out.timedOut,
+      durationMs: out.durationMs,
+      skipCheck,
+      ...(failedNames.length > 0 ? { failingTests: failedNames.slice(0, 10) } : {}),
+      ...(outputTail ? { outputTail } : {}),
+    });
     if (!passed) {
       if (out.timedOut && out.byBudget) {
         return {
@@ -173,7 +183,7 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
           outcome: "blocked",
           blockedReason: "time_budget",
           summary: `emulated-dependency check blocked: offline run ${idx} hit the audit time budget`,
-          details: { runs, stateResetVerified: false, networkOff: true },
+          details: { runs, stateResetVerified: false, networkOff: true, ...(outputTail ? { outputTail } : {}) },
         };
       }
       if (out.timedOut) {
@@ -185,7 +195,7 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
             idx === 2
               ? "run 1 passed, but run 2 timed out after state reset; emulated state is not cleanly resettable"
               : "offline run 1 against emulated dependencies timed out",
-          details: { runs, stateResetVerified: false, networkOff: true },
+          details: { runs, stateResetVerified: false, networkOff: true, ...(outputTail ? { outputTail } : {}) },
         };
       }
       const diag = diagnose(out.output, out.timedOut, "test", out.exitCode);
@@ -196,20 +206,27 @@ export async function checkEmulatedDeps(input: EmulatedDepsRunInput): Promise<Se
           outcome: "blocked",
           blockedReason: "missing_ref",
           summary: `emulated-dependency check blocked: ${diag.detail}`,
-          details: { runs, stateResetVerified: false, networkOff: true },
+          details: { runs, stateResetVerified: false, networkOff: true, ...(outputTail ? { outputTail } : {}) },
         };
       }
+      const failedHint = failedNames.length > 0 && !diag.detail.includes(failedNames[0]) ? ` (${failedNames[0]})` : "";
       const reason = !skipCheck.ok
         ? skipCheck.reason
         : idx === 2
-          ? `run 1 passed, but run 2 failed after state reset (${diag.detail}); emulated state is not cleanly resettable`
-          : `offline run 1 against emulated dependencies did not pass (${diag.detail})`;
+          ? `run 1 passed, but run 2 failed after state reset (${diag.detail}${failedHint}); emulated state is not cleanly resettable`
+          : `offline run 1 against emulated dependencies did not pass (${diag.detail}${failedHint})`;
       return {
         checkId: "service.emulated_deps",
         component: input.classification.component,
         outcome: "not_met",
         summary: reason,
-        details: { runs, stateResetVerified: false, networkOff: true },
+        details: {
+          runs,
+          stateResetVerified: false,
+          networkOff: true,
+          ...(failedNames.length > 0 ? { failingTests: failedNames.slice(0, 10) } : {}),
+          ...(outputTail ? { outputTail } : {}),
+        },
       };
     }
     const parsedCounts = testCounts(out.output);
@@ -1180,13 +1197,19 @@ export interface RootApiSpecContext {
   siblingHttpServicePaths?: readonly string[];
 }
 
+const SHARED_ROOT_SPEC_PATH = /^(?:[^/]+|(?:docs?|api|apis|spec|specs|openapi|contracts|schemas|swagger)\/.+)$/i;
+
 export function discoverApiSpecs(files: string[], compPath: string, opts: RootApiSpecContext = {}): DiscoveredSpec[] {
   const own = structuralArtifacts(files, compPath).apiSpecs;
   let paths = own;
   if (paths.length === 0 && compPath !== "." && opts.allowRootFallback) {
     const others = (opts.otherComponentPaths ?? []).filter((p) => p !== compPath);
     if (!others.includes(".")) {
-      const rootSpecs = structuralArtifacts(files, ".", [compPath, ...others]).apiSpecs;
+      // Only consider specs at the repo root, inside shared top-level spec directories, or
+      // explicitly named after this component so unrelated sibling folders never leak into scope.
+      const rootSpecs = structuralArtifacts(files, ".", [compPath, ...others]).apiSpecs.filter(
+        (rel) => SHARED_ROOT_SPEC_PATH.test(rel) || rootSpecMatchesComponent(rel, compPath),
+      );
       const otherHttpWithoutOwnSpec = (opts.siblingHttpServicePaths ?? []).filter(
         (p) => p !== compPath && p !== "." && structuralArtifacts(files, p, [compPath, ...others].filter((x) => x !== p)).apiSpecs.length === 0,
       );

@@ -519,6 +519,32 @@ function crateOf(tree: string, file: string): string | null {
   }
 }
 
+// The `[package] name` of the Cargo crate that owns `file`, or null when outside a package crate.
+export function crateNameForFile(tree: string, file: string): string | null {
+  const dir = crateOf(tree, file);
+  if (dir === null) return null;
+  const text = manifestOf(tree, dir);
+  const pkgSection = text.match(/^\[package\][^\n]*\n([\s\S]*?)(?=^\[|(?![\s\S]))/m)?.[1];
+  const name = pkgSection?.match(/^\s*name\s*=\s*["']([^"']+)["']/m)?.[1]?.trim();
+  return name && /^[\w.-]+$/.test(name) ? name : null;
+}
+
+// Scopes a workspace-wide `cargo check` or `cargo test` command down to a single mutated crate
+// (`-p <crate>`) so each fault doesn't rebuild/retest unrelated workspace members.
+export function scopeCargoCommandToCrate(command: string, crateName: string): string | null {
+  if (!/^[\w.-]+$/.test(crateName)) return null;
+  if (!/\bcargo\s+(?:check|test)\b/.test(command)) return null;
+  if (/(?:^|\s)(?:-p|--package)(?:\s|=)/.test(command)) return null;
+  if (/(?:^|\s)--workspace(?:\s|$)/.test(command)) {
+    return command.replace(/--workspace\b/, `-p ${crateName}`);
+  }
+  const sepIdx = command.indexOf(" -- ");
+  if (sepIdx >= 0) {
+    return `${command.slice(0, sepIdx)} -p ${crateName}${command.slice(sepIdx)}`;
+  }
+  return `${command} -p ${crateName}`;
+}
+
 // What a crate's tests cover: files that hold their own #[cfg(test)] tests, plus every compiled
 // source file in any crate that has integration tests under tests/*.rs (which exercise the crate
 // through its public API regardless of whether some modules also have inline #[cfg(test)] blocks),

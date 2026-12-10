@@ -32,7 +32,7 @@ const INSTALL = /^(npm (ci|install|i)\b|pnpm (install|i)\b|yarn( install)?\s*$|y
 // a command segment (optionally preceded by env vars or a runner wrapper) so path arguments like
 // `pytest tests/serve` or `cd docs/dev && make html` are never falsely skipped.
 const LONG_RUNNING =
-  /(?:^|[\s:])(?:run\s+)?(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|(?:^|(?:&&|\|\||;)\s*)(?:(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:bundle\s+exec|(?:npm|pnpm|yarn|bun)\s+exec|(?:poetry|pipenv|uv)\s+run|(?:ba|z)?sh|exec|npx|pnpx|bunx|ruby|node|python3?)\s+)*)?(?:\.{1,2}\/|\/)?(?:[\w.-]+\/)+(?:(?:start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|dev(?:[:_-][\w:.-]*)?(?=\s*(?:$|&&|\|\||;|-(?!-?help\b|-?version\b|h\b|V\b)|(?!(?:build|test|tests|lint|check|fmt|format|typecheck|bench|gen|generate|doc|docs|help|version|doctor|setup|init|clean|install|deps|compile|package|info|status|list|ls|diff|verify|audit|migrate|seed)(?=\s|$|&&|\|\||;))\w)))|--watch\b|compose up\b|docker run\b/;
+  /(?:^|[\s:])(?:run\s+)?(?:dev|start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|(?:^|(?:&&|\|\||;)\s*)(?:(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:(?:bundle\s+exec|(?:npm|pnpm|yarn|bun)\s+exec|(?:poetry|pipenv|uv)\s+run|(?:ba|z)?sh|exec|npx|pnpx|bunx|ruby|node|python3?)\s+)*)?(?:\.{1,2}\/|\/)?(?:[\w.-]+\/)+(?:(?:start|serve|watch)(?:[:_-][\w:.-]*)?(?=\s|$|&&|\|\||;)|dev(?:[:_-][\w:.-]*)?(?=\s*(?:$|&&|\|\||;|-(?!-?help\b|-?version\b|h\b|V\b)|(?!(?:build|test[\w-]*|lint|check|fmt|format|typecheck|bench|gen|generate|doc|docs|help|version|doctor|setup|init|clean|install|deps|compile|package|info|status|list|ls|diff|verify|audit|migrate|seed)(?=\s|$|&&|\|\||;))\w)))|--watch\b|compose up\b|docker run\b/;
 const NETWORK_PIPED = /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z)?sh\b/;
 const DESTRUCTIVE = /\brm\s+(?:(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|-[a-z]*r[a-z]*\s+-[a-z]*f[a-z]*|-[a-z]*f[a-z]*\s+-[a-z]*r[a-z]*|--recursive\s+--force|--force\s+--recursive)\s+)+(?:--\s+)?['"]?(?:\/|~|\*|\$HOME|\$\{?HOME\}?)|\bkill\s+(?:-(?:9|KILL|SIGKILL)|-s\s+(?:9|KILL|SIGKILL))\b|\bkillall\b|\bpkill\b|\bumount\b|\bmkfs\b|\bdd\s+if=|\bdocker(?:\s+compose|-compose)\s+down\b[^\n;&|]*(?:-v\b|--volumes\b)|\bdocker\s+system\s+prune\b|\bdrop (database|table)\b|db:(reset|drop)|migrate(:| )reset|\btruncate\b|prisma migrate reset/i;
 const DESTRUCTIVE_TARGET_NAME = /^(?:cleanup|clean|destroy|nuke|reset|purge|teardown|wipe)(?:[-:_].*)?$/i;
@@ -418,7 +418,7 @@ interface Extracted {
 }
 
 const EXAMPLE_CUE = /\b(like|such as|e\.g\.|eg\.|for example|for instance|i\.e\.|say|as in)[\s,:]*[("'`]*$/i;
-const NEGATED_CUE = /\b(never|don't|do not|doesn't|does not|must not|mustn't|should not|shouldn't|avoid|instead of|rather than|not with|not by|nor)\b|\(\s*not\s*$/i;
+const NEGATED_CUE = /\b(never|don't|do not|doesn't|does not|must not|mustn't|should not|shouldn't|avoid|instead of|rather than|not with|not by|nor)\b|(?:^|[.;:!?\-–—]\s*|\(\s*)not\s*$/i;
 const DELETED_CUE = /\b(is|are|was|were|has been|have been|got)\s+(now\s+)?(gone|deleted|removed|retired|dropped)\b|\((deleted|removed|gone|retired)\)|\bno longer (exists?|used|there)\b|\bused to (be|live)\b/i;
 // A folder named right after a span, for that span only: "`go generate ./...` in the `tsc` module",
 // or "`pnpm run test:prepare` in `dev-packages/e2e-tests`" at the end of a clause.
@@ -788,7 +788,13 @@ function makeTargets(tree: string, dir: string): { targets: string[]; open: bool
       if (seen.has(rel)) return;
       seen.add(rel);
       const text = readText(join(tree, rel));
-      targets.push(...targetsIn(text));
+      const found = targetsIn(text);
+      targets.push(...found);
+      // A Makefile with variable-computed target headers (e.g. `$(TARGETS):` from `$(shell ...)` or
+      // an included file) cannot be statically enumerated in full.
+      if (/^[ \t]*(?:[\w.%/-]*\$(?:\([^)]+\)|\{[^}]+\})[\w.%/-]*)(?:\s+(?:[\w.%/-]*\$(?:\([^)]+\)|\{[^}]+\})[\w.%/-]*|[\w.%/-]+))*\s*:{1,2}(?![:=])/m.test(text)) {
+        open = true;
+      }
       for (const m of text.matchAll(/^[ \t]*-?s?include[ \t]+(.+)$/gm)) {
         for (const name of m[1].replace(/#.*$/, "").trim().split(/\s+/).filter(Boolean)) {
           const inc = normalize(join(d, name));
@@ -1711,6 +1717,15 @@ export function safetyScan(tree: string, profile: Profile, bound?: ScanBound, bl
         // Setting or deleting the variable in a test mocks the environment rather than requiring a live secret.
         if (ENV_MUTATION_AFTER.test(after) || ENV_DELETE_BEFORE.test(before)) return;
         const name = read[1];
+        // Saving a variable into a local binding (`const saved = process.env.X`) in a test file that
+        // also deletes or assigns that same env var isolates the environment rather than requiring a live secret.
+        const savesToLocal = /(?:const|let|var)\s+\w+\s*=\s*$|\b(?:saved|orig(?:inal)?|prev(?:ious)?|old|backup)\w*\s*=\s*$/i.test(before);
+        if (savesToLocal) {
+          const mutatesSameEnv = new RegExp(
+            `(?:delete\\s+process\\.env(?:\\.${name}\\b|\\[['"]${name}['"]\\])|process\\.env(?:\\.${name}\\b|\\[['"]${name}['"]\\])\\s*=[^=]|del\\s+os\\.environ\\[['"]${name}['"]\\]|os\\.environ\\.pop\\(\\s*['"]${name}['"]|os\\.environ\\[['"]${name}['"]\\]\\s*=[^=])`,
+          );
+          if (mutatesSameEnv.test(text)) return;
+        }
         const local = LOCAL_DEFAULT.test(after) || TEST_SKIP_GUARD.test(l);
         add({ kind: "credential_needed", file, line: i + 1, detail: fixture ? `a test fixture reads ${name}, listed for review` : local ? `tests read ${name}, with a local default, listed for review` : `tests read ${name}`, blocking: !fixture && !local, rule: fixture ? "credential-fixture" : local ? "credential-default" : "credential-needed" });
       });

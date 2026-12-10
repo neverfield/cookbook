@@ -46,7 +46,7 @@ const TARGETED: { re: RegExp; how: string }[] = [
   { re: /\brspec\b/, how: "rspec takes a spec file path" },
   { re: /\bruby\b[^&|;]*-I\s*test\b|\brails\s+test\b|\brake\s+test\b/, how: "minitest runs one file with ruby -Itest, rails test or rake test TEST=" },
 ];
-const FIXED_PORT = /(?:--port[= ]|\s-p\s+|\bPORT=|localhost:|127\.0\.0\.1:|0\.0\.0\.0:)(\d{2,5})\b/;
+const FIXED_PORT = /(?:--port[= ]|\s-p\s+(?!(?:\d{1,3}\.){3}\d{1,3}:)|\bPORT=|localhost:|127\.0\.0\.1:|0\.0\.0\.0:)(\d{2,5})(?!\.\d)\b/;
 const COMPOSE_PORT = /^\s*-\s*["']?(?:[\d.]+:)?(\d{2,5}):\d{2,5}/m;
 const ABSOLUTE_PATH = /(\/Users\/[\w.-]+\/|\/home\/[\w.-]+\/|[A-Z]:\\{1,2}Users\\{1,2})/;
 const LONG_AGENTS_MD = 900;
@@ -103,13 +103,18 @@ function isolationSignal(tree: string, files: string[], profile: Profile): Signa
     const abs = text.match(ABSOLUTE_PATH);
     if (abs) hits.push(`${where} uses the absolute path ${abs[1]}`);
   };
-  for (const m of profile.manifests.filter((x) => x.endsWith("package.json") && !isExcludedSignalPath(x, profile))) {
+  const activeScopes = (profile.scope?.scopePaths ?? (profile.scope?.scopePath ? [profile.scope.scopePath] : [])).filter((s) => s && s !== ".");
+  const inActiveScope = (rel: string) =>
+    activeScopes.length === 0 || activeScopes.some((sp) => rel === sp || rel.startsWith(`${sp}/`));
+  for (const m of profile.manifests.filter((x) => x.endsWith("package.json") && !isExcludedSignalPath(x, profile) && inActiveScope(x))) {
     const pkg = readPackageJson(join(tree, m.replace(/\/?package\.json$/, "") || "."));
     for (const [name, cmd] of Object.entries(pkg?.scripts ?? {})) check(`${m} scripts.${name}`, cmd);
   }
-  const env = profile.environmentJson;
-  if (env?.install) check(`${env.path} install`, env.install);
-  if (env?.start) check(`${env.path} start`, env.start);
+  if (activeScopes.length === 0) {
+    const env = profile.environmentJson;
+    if (env?.install) check(`${env.path} install`, env.install);
+    if (env?.start) check(`${env.path} start`, env.start);
+  }
   const stripNonExecLines = (text: string) =>
     text
       .split("\n")
@@ -118,8 +123,8 @@ function isolationSignal(tree: string, files: string[], profile: Profile): Signa
         return !trimmed.startsWith("#") && !/^(?:echo|printf)\b/.test(trimmed);
       })
       .join("\n");
-  for (const f of files.filter((x) => (/(^|\/)Makefile$/.test(x) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(x)) && !isExcludedSignalPath(x, profile))) check(f, stripNonExecLines(readText(join(tree, f))));
-  for (const f of files.filter((x) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(x) && !isExcludedSignalPath(x, profile))) {
+  for (const f of files.filter((x) => (/(^|\/)Makefile$/.test(x) || /^(scripts|\.cursor)\/[^/]+\.sh$/.test(x)) && !isExcludedSignalPath(x, profile) && inActiveScope(x))) check(f, stripNonExecLines(readText(join(tree, f))));
+  for (const f of files.filter((x) => /(^|\/)(docker-)?compose[^/]*\.ya?ml$/.test(x) && !isExcludedSignalPath(x, profile) && inActiveScope(x))) {
     for (const port of readText(join(tree, f)).matchAll(new RegExp(COMPOSE_PORT.source, "gm"))) {
       hits.push(`${f} publishes fixed host port ${port[1]}`);
     }

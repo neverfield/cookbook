@@ -328,25 +328,65 @@ function treeGit(args: string[], cwd: string, hooks: string): { ok: boolean; std
   return { ok: r.status === 0, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
+const MAX_BULK_TAGS = 500;
+const MAX_MERGED_TAGS = 100;
+const MAX_BULK_BRANCHES = 200;
+
 function cloneCommit(repo: string, commit: string, dest: string, hooks: string, opts: { shallowOnly?: boolean } = {}): boolean {
   const initOk = treeGit(["init", "-q", "-b", INIT_TMP_BRANCH, dest], repo, hooks).ok || treeGit(["init", "-q", dest], repo, hooks).ok;
   if (!initOk) return false;
 
+  const anchorRef = "refs/readiness-head";
   let preservedHistory = !opts.shallowOnly;
   let fetched = preservedHistory
-    ? treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, commit], dest, hooks).ok
-    : treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
+    ? treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, `${commit}:${anchorRef}`], dest, hooks).ok ||
+      (treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, commit], dest, hooks).ok &&
+        treeGit(["update-ref", anchorRef, "FETCH_HEAD"], dest, hooks).ok)
+    : treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, `${commit}:${anchorRef}`], dest, hooks).ok ||
+      treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
   if (!fetched && preservedHistory) {
     preservedHistory = false;
-    fetched = treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
+    fetched =
+      treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, `${commit}:${anchorRef}`], dest, hooks).ok ||
+      treeGit(["fetch", "-q", "--depth", "1", "--no-tags", repo, commit], dest, hooks).ok;
   }
 
   if (fetched) {
     if (preservedHistory) {
-      // Best-effort preservation of tags, local branches, and bounded origin tracking refs without
-      // adding any `[remote]` section or copying `.git/config` from the source checkout.
-      treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/tags/*:refs/tags/*"], dest, hooks);
-      treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/heads/*:refs/heads/*"], dest, hooks);
+      // Best-effort preservation of bounded tags, local branches, and origin tracking refs without
+      // adding any `[remote]` section or copying `.git/config` from the source checkout. Because
+      // `anchorRef` is already a named ref at `commit`, git negotiates `have` refs and avoids
+      // double-transferring the pack.
+      const tagProbe = git(["for-each-ref", `--count=${MAX_BULK_TAGS + 1}`, "--format=%(refname)", "refs/tags"], repo);
+      const tagCount = tagProbe.ok ? tagProbe.stdout.split("\n").filter(Boolean).length : 0;
+      if (tagCount > 0 && tagCount <= MAX_BULK_TAGS) {
+        treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/tags/*:refs/tags/*"], dest, hooks);
+      } else if (tagCount > MAX_BULK_TAGS) {
+        const merged = git(["tag", "--merged", commit, "--sort=-creatordate"], repo);
+        const keep = merged.ok
+          ? merged.stdout
+              .split("\n")
+              .map((t) => t.trim())
+              .filter(Boolean)
+              .slice(0, MAX_MERGED_TAGS)
+          : [];
+        if (keep.length > 0) {
+          treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, ...keep.map((t) => `+refs/tags/${t}:refs/tags/${t}`)], dest, hooks);
+        }
+      }
+
+      const branchProbe = git(["for-each-ref", `--count=${MAX_BULK_BRANCHES + 1}`, "--format=%(refname)", "refs/heads"], repo);
+      const branchCount = branchProbe.ok ? branchProbe.stdout.split("\n").filter(Boolean).length : 0;
+      if (branchCount > 0 && branchCount <= MAX_BULK_BRANCHES) {
+        treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, "+refs/heads/*:refs/heads/*"], dest, hooks);
+      } else if (branchCount > MAX_BULK_BRANCHES) {
+        const symBranch = git(["symbolic-ref", "-q", "HEAD"], repo);
+        const headRef = symBranch.ok ? symBranch.stdout.trim() : "";
+        if (headRef.startsWith("refs/heads/")) {
+          treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, `+${headRef}:${headRef}`], dest, hooks);
+        }
+      }
+
       const origin = boundedOriginRefs(repo);
       if (origin.refs.length > 0) {
         treeGit(["fetch", "-q", "--update-shallow", "--no-tags", repo, ...origin.refs.map((r) => `+${r}:${r}`)], dest, hooks);
@@ -375,6 +415,7 @@ function cloneCommit(repo: string, commit: string, dest: string, hooks: string, 
       checkedOut = treeGit(["checkout", "-q", "-f", "--detach", commit], dest, hooks).ok;
     }
     if (checkedOut) {
+      treeGit(["update-ref", "-d", anchorRef], dest, hooks);
       treeGit(["update-ref", "-d", `refs/heads/${INIT_TMP_BRANCH}`], dest, hooks);
       return true;
     }
@@ -565,8 +606,35 @@ export function exportTree(repo: string, commit: string, dest: string): TreeInfo
 }
 
 // The audit tree's path is printed and anything can write to it, so every step that reads or
-// runs the repo starts again from the recorded commit.
+// runs the repo starts again from the recorded commit. When `dest` is already an exported git
+// checkout at `commit` (with no submodules or remotes), reset and clean it in place instead of
+// wiping and re-cloning a multi-GB tree.
 export function refreshTree(repo: string, commit: string, dest: string): string {
+  const destGit = join(dest, ".git");
+  if (exists(destGit) && !exists(join(dest, ".gitmodules"))) {
+    let distinctRepo = true;
+    try {
+      const repoGit = join(repo, ".git");
+      if (exists(repoGit) && realpathSync(destGit) === realpathSync(repoGit)) distinctRepo = false;
+    } catch {
+      distinctRepo = false;
+    }
+    if (distinctRepo) {
+      const hooksDir = tempDir(cleanTempPrefix("nohooks", commit.slice(0, 7)));
+      try {
+        const hooks = hooksDir.path;
+        const head = treeGit(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], dest, hooks);
+        const remotes = treeGit(["remote"], dest, hooks);
+        if (head.ok && head.stdout.trim() === commit && remotes.ok && remotes.stdout.trim() === "") {
+          const resetOk = treeGit(["reset", "--hard", "-q", commit], dest, hooks).ok;
+          const cleanOk = resetOk && treeGit(["clean", "-fdx", "-q"], dest, hooks).ok;
+          if (cleanOk) return dest;
+        }
+      } finally {
+        hooksDir.dispose();
+      }
+    }
+  }
   removeTree(dest);
   exportTree(repo, commit, dest);
   return dest;

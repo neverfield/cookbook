@@ -85,10 +85,48 @@ export function refreshAssetStatus(assets: Asset[], items: InstructionItem[]): v
   for (const a of assets) Object.assign(a, statusFor(a, items));
 }
 
+export interface InventoryOptions {
+  scopes?: readonly string[];
+  files?: readonly string[];
+}
+
+const ROOT_AGENT_PATH = /^(?:(?:AGENTS|CLAUDE)\.md|\.cursorrules|\.(?:cursor|claude|agents|github|devcontainer|cursor-plugin)\/.+|skills\/[^/]+\/(?:SKILL\.md|features\/.+))$/;
+
+function collectScopedAssetFiles(tree: string, scopes: readonly string[], scopedFiles?: readonly string[]): string[] {
+  const out = new Set<string>();
+  const normScopes = scopes.map((s) => s.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "")).filter((s) => s && s !== ".");
+  const addFile = (f: string) => {
+    if (!ownSkillPath(f) && !/(^|\/)vendor\//.test(f)) out.add(f);
+  };
+  for (const f of scopedFiles ?? []) addFile(f);
+  // Walk root-level files and root agent metadata directories without traversing the entire repo.
+  for (const name of ["AGENTS.md", "CLAUDE.md", ".cursorrules"]) {
+    if (inTreePath(tree, name) !== null) addFile(name);
+  }
+  for (const dir of [".cursor", ".claude", ".agents", ".github", ".devcontainer", ".cursor-plugin", "skills"]) {
+    const full = join(tree, dir);
+    if (inTreePath(tree, dir) === null) continue;
+    for (const rel of listFiles(full, { includeHidden: true })) addFile(`${dir}/${rel}`);
+  }
+  // If no pre-scanned files were supplied, walk each scoped subtree directly.
+  if (!scopedFiles) {
+    for (const sp of normScopes) {
+      const full = join(tree, sp);
+      if (inTreePath(tree, sp) === null) continue;
+      for (const rel of listFiles(full, { includeHidden: true })) addFile(`${sp}/${rel}`);
+    }
+  }
+  return [...out].filter((f) => ROOT_AGENT_PATH.test(f) || normScopes.some((sp) => f === sp || f.startsWith(`${sp}/`))).sort();
+}
+
 // Each asset's authors and last change come from git history, which `--follow` makes slow on a
 // large repo. Past the scan's time bound an asset is still listed and checked, without its history.
-export function inventory(repo: string, tree: string, items: InstructionItem[], bound?: ScanBound): Asset[] {
-  const files = listFiles(tree, { includeHidden: true }).filter((f) => !ownSkillPath(f) && !/(^|\/)vendor\//.test(f));
+export function inventory(repo: string, tree: string, items: InstructionItem[], bound?: ScanBound, opts?: InventoryOptions): Asset[] {
+  const activeScopes = (opts?.scopes ?? []).filter((s) => s && s !== ".");
+  const files =
+    activeScopes.length > 0
+      ? collectScopedAssetFiles(tree, activeScopes, opts?.files)
+      : listFiles(tree, { includeHidden: true }).filter((f) => !ownSkillPath(f) && !/(^|\/)vendor\//.test(f));
   const assets: Asset[] = [];
   const listed = new Set(files);
   const dates = lastChanged(repo, files.filter((f) => KINDS.some((k) => k.re.test(f))), bound ? { timeoutMs: Math.max(1000, bound.until - Date.now()) } : {});
