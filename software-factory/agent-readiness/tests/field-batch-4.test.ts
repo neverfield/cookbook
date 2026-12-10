@@ -29,8 +29,8 @@ import { listFiles } from "../skill/agent-readiness/scripts/lib/util.ts";
 import { judge, verdictWord } from "../skill/agent-readiness/scripts/lib/verdict.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
-// Regressions from Set 4 blind end-user audits of 0.3.1 on public repositories
-// (Wave 4 universal fixes): every test guards a general root-cause fix with minimal synthetic fixtures.
+// Regressions for TERM passthrough, CI pip install, install failure diagnosis,
+// blockedCauses, archetypes, and safety/report hygiene.
 
 const rubric = loadRubric(latestRubricVersion());
 const tempDirs: string[] = [];
@@ -49,7 +49,7 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
-describe("Wave 4 P0-1: TERM=dumb passthrough in scrubbedEnv", () => {
+describe("TERM=dumb passthrough in scrubbedEnv", () => {
   test("normalizes TERM=dumb to xterm-256color while leaving unset TERM unset and preserving valid TERM / explicit overrides", () => {
     const prevTerm = process.env.TERM;
     try {
@@ -72,7 +72,7 @@ describe("Wave 4 P0-1: TERM=dumb passthrough in scrubbedEnv", () => {
   });
 });
 
-describe("Wave 4 P0-2: GitHub Actions ${{ ... }} expressions in CI pip install", () => {
+describe("GitHub Actions ${{ ... }} expressions in CI pip install", () => {
   test("strips spaced ${{ env.DEPENDENCY_GROUP }} expressions before shellWords so no literal tokens leak into cmd-repo-install", () => {
     const dir = repo({
       "pyproject.toml": [
@@ -112,7 +112,7 @@ describe("Wave 4 P0-2: GitHub Actions ${{ ... }} expressions in CI pip install",
   });
 });
 
-describe("Wave 4 P0-3: install failure diagnosis & npm 10 stderr handling", () => {
+describe("install failure diagnosis & npm 10 stderr handling", () => {
   test("non-fatal npm warn EBADENGINE does not mask fatal npm error code EUSAGE lockfile mismatch", () => {
     const output = [
       "npm warn EBADENGINE Unsupported engine {",
@@ -196,7 +196,7 @@ describe("Wave 4 P0-3: install failure diagnosis & npm 10 stderr handling", () =
   });
 });
 
-describe("Wave 4 P0-4: blockedCauses, settleBy on unproven, toolchain attribution & per-component blocked install", () => {
+describe("blockedCauses, settleBy on unproven, toolchain attribution & per-component blocked install", () => {
   test("blockedCauses humanizes internal service/evidence blocked codes and never emits raw snake_case tokens", () => {
     const rawCodes = [
       "install_blocked",
@@ -469,7 +469,7 @@ describe("Wave 4 P0-4: blockedCauses, settleBy on unproven, toolchain attributio
   });
 });
 
-describe("Wave 4 Item 5: archetype & discovery accuracy", () => {
+describe("archetype & discovery accuracy", () => {
   test("excludes scripts/ compose dev shells from product service anchors", () => {
     const dir = repo({
       "pyproject.toml": '[project]\nname = "typer-like"\nversion = "0.1.0"\n',
@@ -661,7 +661,7 @@ describe("Wave 4 Item 5: archetype & discovery accuracy", () => {
   });
 });
 
-describe("Wave 4 Item 6: safety, instructions, CI ranking, blast-radius, redact, verdict & report hygiene", () => {
+describe("safety, instructions, CI ranking, blast-radius, redact, verdict & report hygiene", () => {
   test("marks node release scripts and release targets risky in isRiskyCommand and instructionItems", () => {
     const dir = repo({
       "package.json": JSON.stringify({

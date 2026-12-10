@@ -159,7 +159,7 @@ function baseProfile(comp: Partial<Profile["components"][number]> = {}): Profile
   };
 }
 
-describe("Wave 6b: disposable-VM auto-bootstrap safety guard", () => {
+describe("disposable-VM auto-bootstrap safety guard", () => {
   test("enables auto-bootstrap ONLY in disposable_vm clean_replay mode when not disabled", () => {
     const cleanVm = { where: "disposable_vm" as const, strength: "clean_replay" as const };
     assert.equal(isAutoBootstrapEnabled(cleanVm, {}, "local-exec"), true);
@@ -218,7 +218,7 @@ describe("Wave 6b: disposable-VM auto-bootstrap safety guard", () => {
   });
 });
 
-describe("Wave 6b: disposable-VM bootstrap paths (uv, python3-venv, rustc)", () => {
+describe("disposable-VM bootstrap paths (uv, python3-venv, rustc)", () => {
   test("proactively bootstraps missing uv into replay bin dir, prepends PATH, and records metadata", async () => {
     const copyDir = makeRepoFiles({ "pyproject.toml": '[project]\nname = "demo"\n', "uv.lock": "version = 1\n" });
     const profile = baseProfile();
@@ -608,7 +608,7 @@ describe("Wave 6b: disposable-VM bootstrap paths (uv, python3-venv, rustc)", () 
   });
 });
 
-describe("Wave 6b: Cloud Environment setup reporting, non-gating capability & seal compliance", () => {
+describe("Cloud Environment setup reporting, non-gating capability & seal compliance", () => {
   test("surfaces Cloud Environment setup efficiency gap without capping Level 2 or confidence, and passes audit/report schemas and verify-seal", () => {
     const repoDir = makeRepoFiles({
       "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n',
@@ -649,7 +649,7 @@ describe("Wave 6b: Cloud Environment setup reporting, non-gating capability & se
       kind: "disposable_vm",
       id: "cursor_cloud_agent",
       imageSource: null,
-      detectedBy: ["the agent daemon in /exec-daemon"],
+      detectedBy: ["a cloud agent pod cgroup"],
       network: "cut",
       canary: { ok: true, checks: [{ id: "mount_visible", ok: true, detail: "ok" }] },
       proves: true,
@@ -744,8 +744,8 @@ describe("Wave 6b: Cloud Environment setup reporting, non-gating capability & se
   });
 });
 
-describe("Wave 6b R2: review hardening & regression tests", () => {
-  test("P1-1: default bootstrapper runCmd never exposes --registry-env secrets to third-party installers", async () => {
+describe("disposable-VM bootstrap hardening & regression tests", () => {
+  test("default bootstrapper runCmd never exposes --registry-env secrets to third-party installers", async () => {
     const secretKey = "READINESS_TEST_BOOTSTRAP_SECRET";
     const secretVal = "super-secret-registry-token-98765";
     const prev = process.env[secretKey];
@@ -792,7 +792,7 @@ describe("Wave 6b R2: review hardening & regression tests", () => {
     }
   });
 
-  test("P1-2 / P2-1: rewritePythonVenvToUv parses flags safely, rejects unsafe paths, and preserves ensurepip diagnosis on retry failure", async () => {
+  test("rewritePythonVenvToUv parses flags safely, rejects unsafe paths, and preserves ensurepip diagnosis on retry failure", async () => {
     // Adversarial & unsafe paths must ALL return null.
     for (const bad of [
       "python3 -m venv .",
@@ -868,7 +868,7 @@ describe("Wave 6b R2: review hardening & regression tests", () => {
     assert.match(res[0].blocked ?? res[0].diagnosis?.detail ?? "", /python3-venv|ensurepip/i);
   });
 
-  test("P1-3: RUSTUP_TOOLCHAIN=stable is scoped to unpinned crates and never leaks into pinned sibling crates", async () => {
+  test("RUSTUP_TOOLCHAIN=stable is scoped to unpinned crates and never leaks into pinned sibling crates", async () => {
     const twoCrateTree = makeRepoFiles({
       "crate-a/Cargo.toml": '[package]\nname = "crate-a"\nedition = "2024"\n',
       "crate-b/Cargo.toml": '[package]\nname = "crate-b"\nedition = "2021"\n',

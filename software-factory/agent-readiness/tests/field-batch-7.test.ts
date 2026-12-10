@@ -33,7 +33,7 @@ import { loadDraft, saveDraft } from "../skill/agent-readiness/scripts/lib/works
 import { readiness } from "../support/tools/fixture.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
-// Regressions from Set 7 blind audits + Wave 6b/6c verification retests (Wave 7 universal fixes).
+// Regressions for attribution, verdicts, service checks, diagnostics, and ecosystem edge cases.
 
 const rubric = loadRubric(latestRubricVersion());
 const tempDirs: string[] = [];
@@ -82,7 +82,7 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
-describe("Wave 7 P0: core attribution, verdicts, and execution", () => {
+describe("core attribution, verdicts, and execution", () => {
   test("1. per-component compPinned and grounds.toolchain scoping does not bleed across ecosystems or pinned siblings", () => {
     const dir = repo({
       "go.mod": "module example.com/app\n\ngo 1.24.0\n",
@@ -352,7 +352,7 @@ describe("Wave 7 P0: core attribution, verdicts, and execution", () => {
   });
 });
 
-describe("Wave 7 P1: service checks, diagnostics, ecosystem edge cases, and report polish", () => {
+describe("service checks, diagnostics, ecosystem edge cases, and report polish", () => {
   test("10. service-checks handles timed-out tests, Rust doc-test 0-tests, build.rs compile failures, and Vitest .skip tests cleanly", async () => {
     const svcTree = repo({ "src/api.ts": "export const x = 1;\n", "Cargo.toml": "[package]\nname = \"svc\"\nversion = \"0.1.0\"\n" });
     const svcClassification = {
@@ -581,8 +581,8 @@ describe("Wave 7 P1: service checks, diagnostics, ecosystem edge cases, and repo
   });
 });
 
-describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
-  test("R2-P1-1: rewritePythonVenvToUv strips python.ts's real nested-paren makeVenv prefix and retry-failed bootstrapNote is accurate", async () => {
+describe("venv bootstrap, subset replay, EBADENGINE, and ecosystem edge-case regressions", () => {
+  test("rewritePythonVenvToUv strips python.ts's real nested-paren makeVenv prefix and retry-failed bootstrapNote is accurate", async () => {
     const pyDir = repo({
       "pyproject.toml": `[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = ["requests"]\n`,
       "tests/test_demo.py": "def test_ok(): assert True\n",
@@ -627,7 +627,7 @@ describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
     assert.match(res.note, /\(retry failed\)/, `failed retry note must not read as recovered: ${res.note}`);
   });
 
-  test("R2-P1-2: --component subset replay never supersedes shared '*' install needed by sibling components; non-subset supersedes only blocked '*' rows", () => {
+  test("--component subset replay never supersedes shared '*' install needed by sibling components; non-subset supersedes only blocked '*' rows", () => {
     const dir = repo(
       {
         "package.json": JSON.stringify({ name: "mono", private: true, workspaces: ["apps/*"] }, null, 2),
@@ -810,7 +810,7 @@ describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
     assert.ok(afterFail.evidence.find((e) => e.id === priorBlockedStar.id)?.supersededBy, "blocked '*' install MUST be superseded on non-subset replay");
   });
 
-  test("R2-P1-3: EBADENGINE gates Node arm on nodeMajorOlder, reports npm when npm is older, and ignores upper-bound `<` ranges", () => {
+  test("EBADENGINE gates Node arm on nodeMajorOlder, reports npm when npm is older, and ignores upper-bound `<` ranges", () => {
     const npmOlderOut =
       "npm warn EBADENGINE Unsupported engine { package: 'app@1.0.0', required: { node: '>=20', npm: '>=11' }, current: { node: 'v22.14.0', npm: '10.9.2' } }\nnpm error code EUSAGE\n";
     const dNpm = diagnose(npmOlderOut, false, "install");
@@ -823,7 +823,7 @@ describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
     assert.notEqual(dUpper.cause, "missing_tool", `upper-bound '<11' must not trigger npmMajorOlder, got: ${JSON.stringify(dUpper)}`);
   });
 
-  test("R2-P1-4: missingPinAppliesTo matches real nodePins() messages with trailing parenthetical", () => {
+  test("missingPinAppliesTo matches real nodePins() messages with trailing parenthetical", () => {
     const dir = repo({
       "apps/api/.nvmrc": "22.14.0\n",
       "apps/api/package.json": JSON.stringify({ name: "api", scripts: { test: "node --test" } }),
@@ -859,7 +859,7 @@ describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
     assert.equal(groundContext(audit, ex, webPhase).pinned, false, "unpinned web must remain unpinned");
   });
 
-  test("R2-P2-5 & P2-7 & P2-10: imperative 'Run the `npm test` command' stays verified, bin/dev web is long_running, shell (a || b) is not regex alternation, and Make ::= is not a target", () => {
+  test("imperative 'Run the `npm test` command' stays verified, bin/dev web is long_running, shell (a || b) is not regex alternation, and Make ::= is not a target", () => {
     const md = [
       "Run the `npm test` command before committing.",
       "Use the `pnpm lint` tool to lint everything.",
@@ -896,8 +896,8 @@ describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
     assert.deepEqual(targets, ["ut", "dbl"], "GNU Make ::= and :::= assignments must not be parsed as targets");
   });
 
-  test("R2-P2-6, P2-8, P2-9: dotnet tools/ stays portable, --no-mutants is not labeled inconclusive, and setuptoolsPackageDirs does not cross TOML sections", () => {
-    // P2-6: WPF app + portable src/Tools/Gen/Gen.csproj in solution stays assessed (not dotnet-windows).
+  test("dotnet tools/ stays portable, --no-mutants is not labeled inconclusive, and setuptoolsPackageDirs does not cross TOML sections", () => {
+    // WPF app + portable src/Tools/Gen/Gen.csproj in solution stays assessed (not dotnet-windows).
     const dotnetDir = repo({
       "App.sln":
         'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WpfApp", "src\\WpfApp\\WpfApp.csproj", "{1}"\nEndProject\nProject("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Gen", "src\\Tools\\Gen\\Gen.csproj", "{2}"\nEndProject\n',
@@ -907,7 +907,7 @@ describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
     const dotnetProf = buildProfile(dotnetDir, dotnetDir, rubric);
     assert.ok(dotnetProf.components.some((c) => c.assessed), "WPF solution with portable src/Tools/Gen project must remain assessed");
 
-    // P2-8: --no-mutants skipped faults must not be labeled 'planted faults were inconclusive'.
+    // --no-mutants skipped faults must not be labeled 'planted faults were inconclusive'.
     const noMutAudit = makeAudit({
       components: [{ id: "app", share: 1, test: "pass", lint: "pass", faults: "not_run" }],
       lockfile: "fail",
@@ -927,7 +927,7 @@ describe("Wave 7 R2: review fixes (P1 + P2 + nits)", () => {
     assert.ok(!noMutReport.executive.headline.includes("were inconclusive"), `--no-mutants must not say inconclusive: ${noMutReport.executive.headline}`);
     assert.ok(noMutReport.executive.headline.includes("planted faults were skipped"), `expected 'planted faults were skipped', got: ${noMutReport.executive.headline}`);
 
-    // P2-9: setuptoolsPackageDirs inline regex must not cross TOML [section] headers.
+    // setuptoolsPackageDirs inline regex must not cross TOML [section] headers.
     const tomlDir = repo({
       "pyproject.toml": `[project]\nname = "pkg"\nversion = "0.1.0"\n\n[tool.setuptools]\nzip-safe = false\n\n[tool.other]\npackage-dir = {"" = "wrong"}\n`,
       "wrong/helper.py": "def add(a, b): return a + b\n",

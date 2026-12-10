@@ -39,8 +39,8 @@ import { listFiles } from "../skill/agent-readiness/scripts/lib/util.ts";
 import { validatePart1 } from "../support/evals/lib/part1.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
-// Regressions from Set 5 blind end-user audits of 0.3.1 on public repositories
-// (Wave 5 universal fixes): every test guards a general root-cause fix with minimal synthetic fixtures.
+// Regressions for Go failure slicing, Python CI ranking, command scoping,
+// mutant execution, diagnostics, and report accuracy.
 
 const rubric = loadRubric(latestRubricVersion());
 const tempDirs: string[] = [];
@@ -59,7 +59,7 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
-describe("Wave 5 P0-1: Go failure slicing, no cross-test regex bridging, and outputTail preservation", () => {
+describe("Go failure slicing, no cross-test regex bridging, and outputTail preservation", () => {
   test("failingPart extracts only failing Go blocks and never bridges host:port across passing tests", () => {
     const padding = Array.from({ length: 180 }, (_, i) => `    verbose log line ${i}`).join("\n");
     const goLog = [
@@ -103,7 +103,7 @@ describe("Wave 5 P0-1: Go failure slicing, no cross-test regex bridging, and out
   });
 });
 
-describe("Wave 5 P0-2: PEP 508 extras in extractPyprojectRuntimeDeps", () => {
+describe("PEP 508 extras in extractPyprojectRuntimeDeps", () => {
   test("does not terminate [project] dependencies or [tool.flit.metadata] requires at quoted bracket extras", () => {
     const py = [
       "[project]",
@@ -138,7 +138,7 @@ describe("Wave 5 P0-2: PEP 508 extras in extractPyprojectRuntimeDeps", () => {
   });
 });
 
-describe("Wave 5 P0-3: Repo-wide language-specific command scoping across languages", () => {
+describe("Repo-wide language-specific command scoping across languages", () => {
   test("repo-wide Python ruff/mypy lint does not block a TypeScript frontend component's Level 2 commands gate", () => {
     assert.equal(commandLanguage("ruff check ."), "py");
     assert.equal(commandLanguage("mypy src/"), "py");
@@ -183,7 +183,7 @@ describe("Wave 5 P0-3: Repo-wide language-specific command scoping across langua
   });
 });
 
-describe("Wave 5 P0-4: Non-JS/Python lockfiles recognized with .cursor/environment.json install", () => {
+describe("Non-JS/Python lockfiles recognized with .cursor/environment.json install", () => {
   test("go.sum and Cargo.lock appear in profile.lockfiles and lockfilesToCompare even when environment.json overrides install", () => {
     const dir = repo({
       "go.mod": "module example.com/svc\n\ngo 1.23\n",
@@ -200,7 +200,7 @@ describe("Wave 5 P0-4: Non-JS/Python lockfiles recognized with .cursor/environme
   });
 });
 
-describe("Wave 5 P0-5: Python CI workflow ranking, tox filtering, and install/test discovery", () => {
+describe("Python CI workflow ranking, tox filtering, and install/test discovery", () => {
   test("workflowRank filters doc-* and performance workflows, and parseWorkflowCommands flags schedule/dispatch-only workflows", () => {
     assert.equal(workflowRank(".github/workflows/doc-check-links.yml"), 3);
     assert.equal(workflowRank(".github/workflows/performance.yml"), 3);
@@ -279,7 +279,7 @@ describe("Wave 5 P0-5: Python CI workflow ranking, tox filtering, and install/te
   });
 });
 
-describe("Wave 5 P0-6: Post-build beforeBuild lint retry preserves retry result", () => {
+describe("Post-build beforeBuild lint retry preserves retry result", () => {
   test("when post-build lint retry still fails, keeps post-build output and diagnosis instead of stale pre-build failure", async () => {
     let lintRuns = 0;
     const ex: Executor = {
@@ -314,7 +314,7 @@ describe("Wave 5 P0-6: Post-build beforeBuild lint retry preserves retry result"
   });
 });
 
-describe("Wave 5 P1-7: revealMutants() without $ anchor", () => {
+describe("revealMutants() without $ anchor", () => {
   test("reveals missed fault file:line even when an online-faults suffix follows MISSED_AFTER_SEAL", () => {
     const dir = repo({ "tree/src/a.ts": "export const f = () => 1;\n" });
     const tree = join(dir, "tree");
@@ -349,7 +349,7 @@ describe("Wave 5 P1-7: revealMutants() without $ anchor", () => {
   });
 });
 
-describe("Wave 5 P1-8: Re-replay after contract add", () => {
+describe("Re-replay after contract add", () => {
   test("replacement test command supersedes old failing test evidence, preserves -short in testRunKey, injects -v -count=1 on go test, and re-evaluates skipped same-as-check instructions", async () => {
     assert.notEqual(testRunKey("go test ./..."), testRunKey("go test -short ./..."));
 
@@ -418,7 +418,7 @@ describe("Wave 5 P1-8: Re-replay after contract add", () => {
   });
 });
 
-describe("Wave 5 P1-9: Fast mutant execution and unkillable mutant filters", () => {
+describe("Fast mutant execution and unkillable mutant filters", () => {
   test("failFastMutantCommand adds -x to pytest, scopedCommand narrows vitest scripts safely, and fault filters skip version guards & Go return 0, err", () => {
     assert.equal(failFastMutantCommand(".venv/bin/python -m pytest -q"), ".venv/bin/python -m pytest -x -q");
     assert.equal(failFastMutantCommand(".venv/bin/python -m pytest -x -q"), ".venv/bin/python -m pytest -x -q");
@@ -466,7 +466,7 @@ describe("Wave 5 P1-9: Fast mutant execution and unkillable mutant filters", () 
   });
 });
 
-describe("Wave 5 P1-10: Diagnose, groundContext, and networkExperiment delta", () => {
+describe("Diagnose, groundContext, and networkExperiment delta", () => {
   test("diagnoses Docker daemon missing, shallow setuptools_scm, npm ERESOLVE without eresolve-report.txt noise, and pnpm 12 ERR_PNPM_IGNORED_BUILDS", () => {
     const dockerDiag = diagnose("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?", false, "test", 1);
     assert.equal(dockerDiag.cause, "missing_tool");
@@ -538,7 +538,7 @@ describe("Wave 5 P1-10: Diagnose, groundContext, and networkExperiment delta", (
   });
 });
 
-describe("Wave 5 P1-11: Archetype, service-checks, static, test-paths, secrets, and signals hygiene", () => {
+describe("Archetype, service-checks, static, test-paths, secrets, and signals hygiene", () => {
   test("Python framework does not self-classify as app; Vite SPA start script does not classify as service; standalone py with 0 tests emits no pytest", () => {
     const pyFramework = repo({
       "pyproject.toml": '[project]\nname = "streamlit-workspace"\ndependencies = ["streamlit"]\n\n[tool.uv.sources]\nstreamlit = { path = "lib" }\n',
@@ -629,7 +629,7 @@ describe("Wave 5 P1-11: Archetype, service-checks, static, test-paths, secrets, 
   });
 });
 
-describe("Wave 5 P1-12: Report accuracy, budget-cutoff prose, toolchain pins, and excluded-component capping", () => {
+describe("Report accuracy, budget-cutoff prose, toolchain pins, and excluded-component capping", () => {
   test("fixes unproven L1 blocked count, budget-cutoff prose, duplicate prefix, toolchain dedup, and excluded component capping", () => {
     const mixed = repo({
       "package.json": JSON.stringify({ name: "mixed", scripts: { test: "node --test" } }),
@@ -715,8 +715,8 @@ describe("Wave 5 P1-12: Report accuracy, budget-cutoff prose, toolchain pins, an
   });
 });
 
-describe("Wave 5 R2: Neon & Opus review regressions", () => {
-  test("P0-1: commandLanguage and commandsFor match all 10 supported Component languages", () => {
+describe("language matching, Go failure extraction, toolchain pins, and lockfile hardening", () => {
+  test("commandLanguage and commandsFor match all 10 supported Component languages", () => {
     const cases: Array<{ cmd: string; lang: Component["language"]; expectedCmdLang: string; wrongLang: Component["language"] }> = [
       { cmd: "npm test", lang: "js", expectedCmdLang: "js_ts", wrongLang: "py" },
       { cmd: "npx vitest run", lang: "ts", expectedCmdLang: "js_ts", wrongLang: "go" },
@@ -739,7 +739,7 @@ describe("Wave 5 R2: Neon & Opus review regressions", () => {
     }
   });
 
-  test("P0-2: extractGoFailingPart preserves TestMain connection-refused and # <pkg> compile error lines", () => {
+  test("extractGoFailingPart preserves TestMain connection-refused and # <pkg> compile error lines", () => {
     const testMainLog = [
       "=== RUN   TestPass",
       "    ok_test.go:5: listening on localhost:8002",
@@ -768,7 +768,7 @@ describe("Wave 5 R2: Neon & Opus review regressions", () => {
     assert.ok(slicedBuild.includes("no required module provides package"), `keeps missing module line: ${slicedBuild}`);
   });
 
-  test("P0-3: toolchain honors root package.json pins in Node workspace monorepos while skipping unused root tooling package.json in non-Node repos", () => {
+  test("toolchain honors root package.json pins in Node workspace monorepos while skipping unused root tooling package.json in non-Node repos", () => {
     const wsMonorepo = repo({
       "package.json": JSON.stringify({
         name: "mono",
@@ -797,7 +797,7 @@ describe("Wave 5 R2: Neon & Opus review regressions", () => {
     assert.equal(goProfile.toolchain.pinned, true, `unused root tooling package.json must not fail Go repo: ${JSON.stringify(goProfile.toolchain)}`);
   });
 
-  test("P1-5: go.mod alone without go.sum and Directory.Packages.props alone are not treated as committed lockfiles", () => {
+  test("go.mod alone without go.sum and Directory.Packages.props alone are not treated as committed lockfiles", () => {
     const goNoSum = repo({
       "go.mod": "module example.com/svc\n\ngo 1.23\n\nrequire github.com/pkg/errors v0.9.1\n",
       "main.go": "package main\nfunc main() {}\n",
@@ -815,7 +815,7 @@ describe("Wave 5 R2: Neon & Opus review regressions", () => {
     assert.ok(!cpmProfile.lockfiles.includes("Directory.Packages.props"), `Directory.Packages.props must not be in profile.lockfiles: ${JSON.stringify(cpmProfile.lockfiles)}`);
   });
 
-  test("P2: failFastMutantCommand wrapper anchoring, scopedCommand bun/corepack, test-compat/--force-reinstall CI hints, and bare written-to static check", () => {
+  test("failFastMutantCommand wrapper anchoring, scopedCommand bun/corepack, test-compat/--force-reinstall CI hints, and bare written-to static check", () => {
     assert.equal(failFastMutantCommand("uv run --with pytest pytest tests/"), "uv run --with pytest pytest -x tests/");
     assert.equal(failFastMutantCommand("cd pytest && pytest tests/"), "cd pytest && pytest -x tests/");
     assert.equal(failFastMutantCommand("uv run --frozen --extra test pytest -q"), "uv run --frozen --extra test pytest -x -q");

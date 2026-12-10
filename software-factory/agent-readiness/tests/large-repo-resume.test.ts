@@ -282,7 +282,7 @@ describe("replay --component Level 0 isolation and per-component --resume", () =
         instructions: false,
         runtime: "none",
         allowHost: true,
-        vm: { kind: "cursor_cloud_agent", label: "Cursor Cloud Agent VM", signals: ["/exec-daemon"] },
+        vm: { kind: "cursor_cloud_agent", label: "Cursor Cloud Agent VM", signals: ["a cloud agent pod cgroup"] },
         budgetComponentMinutes: 5,
         budgetTotalMinutes: 10,
         log: () => {},

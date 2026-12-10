@@ -36,8 +36,8 @@ import type { ArchetypeClassification } from "../skill/agent-readiness/scripts/l
 import type { ContractCommand, Profile } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
-// Regressions from Set 6 blind end-user audits of 0.3.1 on public repositories
-// (Wave 6 universal fixes): every test guards a general root-cause fix with minimal synthetic fixtures.
+// Regressions for zero-assessed components, package managers, instructions,
+// service checks, API specs, Rust coverage, and report accuracy.
 
 const rubric = loadRubric(latestRubricVersion());
 const tempDirs: string[] = [];
@@ -56,7 +56,7 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
-describe("Wave 6: zero-assessed-components correctness", () => {
+describe("zero-assessed-components correctness", () => {
   test("0 assessed components emits not-assessed checks (never green passed badges), fixes coverageLine, defaultAsk, Level 1 roadmap copy, and blast_radius", () => {
     const audit = makeAudit({ components: [{ id: "app", share: 1, assessed: false }] });
     audit.blastRadius = {
@@ -188,7 +188,7 @@ describe("Wave 6: zero-assessed-components correctness", () => {
   });
 });
 
-describe("Wave 6: package manager, lockfile drift, test signals & attribution", () => {
+describe("package manager, lockfile drift, test signals & attribution", () => {
   test("detectPackageManager uses CI workflow signals to disambiguate stale bun.lockb vs active package-lock.json", () => {
     const dir = repo({
       "package.json": JSON.stringify({ name: "app", scripts: { build: "tsc" } }),
@@ -279,7 +279,7 @@ describe("Wave 6: package manager, lockfile drift, test signals & attribution", 
   });
 });
 
-describe("Wave 6: instruction verification, static evidence & safety", () => {
+describe("instruction verification, static evidence & safety", () => {
   test("README phantom npm run script fails with script-exists (not consumer skip), dev heading overrides earlier consumer occurrence, and publish/upgrade/--live are blocked from replay", () => {
     const dir = repo({
       "package.json": JSON.stringify({
@@ -397,7 +397,7 @@ describe("Wave 6: instruction verification, static evidence & safety", () => {
   });
 });
 
-describe("Wave 6: service checks, API specs & Rust coverage", () => {
+describe("service checks, API specs & Rust coverage", () => {
   test("NON_APPLY_MIGRATION_SCRIPT excludes helper scripts, componentMigrationFiles checks root supabase/migrations, and docs/api/openapi.yml is discovered", async () => {
     const dir = repo({
       "backend/package.json": JSON.stringify({ name: "backend" }),
@@ -582,7 +582,7 @@ describe("Wave 6: service checks, API specs & Rust coverage", () => {
   });
 });
 
-describe("Wave 6: universal signals & report polish", () => {
+describe("universal signals & report polish", () => {
   test("env_sample supports Rust/Swift, ignores GITHUB_STEP_SUMMARY, recognizes # KEY= templates; isolation ignores shell comments/echo; targetedSignal resolves npm run <script>", () => {
     const dir = repo({
       "package.json": JSON.stringify({ name: "app", scripts: { "test:unit": "vitest run", test: "echo placeholder" } }),

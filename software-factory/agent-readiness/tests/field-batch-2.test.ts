@@ -33,8 +33,8 @@ import type { Component, ContractCommand, Evidence, Profile } from "../skill/age
 import { listFiles } from "../skill/agent-readiness/scripts/lib/util.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
-// Regressions from the second batch of blinded end-user audits of 0.3.1 on public repositories
-// plus Wave 2 reviewer findings: each test guards a universal root-cause fix with minimal synthetic fixtures.
+// Regressions for headline limits, verdict reconciliation, exclusions, dual-root manifests,
+// archetypes, service gating, and report/roadmap accuracy.
 
 const rubric = loadRubric(latestRubricVersion());
 const tempDirs: string[] = [];
@@ -79,7 +79,7 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
-describe("P0: seal headline limit, Undetermined reconciliation, loopback 5xx, ENOSPC, worktree cleanup, JSON Schema arrays, minified secrets", () => {
+describe("seal headline limit, Undetermined reconciliation, loopback 5xx, ENOSPC, worktree cleanup, JSON Schema arrays, minified secrets", () => {
   test("executive.headline stays <= 400 chars with no double periods or unclosed backticks even with many failing Level 2 conditions", () => {
     const audit = makeAudit({
       rubric: rubric.version,
@@ -325,7 +325,7 @@ describe("P0: seal headline limit, Undetermined reconciliation, loopback 5xx, EN
   });
 });
 
-describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fidelity, service gating, CI/contract/blast-radius/MSRV", () => {
+describe("exclusions, dual-root manifests, archetypes/drive_app/external_fidelity, service gating, CI/contract/blast-radius/MSRV", () => {
   test("codelab/, vendor/, docs-v2/ are excluded from artifacts and isolation while scripts/ remains eligible for sensitive-path CODEOWNERS", () => {
     const dir = repo({
       ".gitignore": ".triage/\n",
@@ -755,7 +755,7 @@ describe("P1: exclusions, dual-root manifests, archetypes/drive_app/external_fid
   });
 });
 
-describe("P2: Opus R2 fixes, report/roadmap/capReasons/maturity.next/instructions/inconclusive faults/exempt/semver/proto", () => {
+describe("report/roadmap/capReasons/maturity.next/instructions/inconclusive faults/exempt/semver/proto", () => {
   test("namesPackage retains github.com/redis/rueidis and github.com/slack-go/slack, and scopedCommand preserves venv export prefix", () => {
     const dir = repo({
       "go.mod": "module example.com/app\ngo 1.24\nrequire (\n\tgithub.com/redis/rueidis v1.0.50\n\tgithub.com/slack-go/slack v0.15.0\n)\n",

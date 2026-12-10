@@ -34,7 +34,7 @@ after(() => {
 });
 
 function makeTree(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "readiness-wave6c-"));
+  const dir = mkdtempSync(join(tmpdir(), "readiness-migrations-"));
   tmps.push(dir);
   for (const [rel, body] of Object.entries(files)) {
     const full = join(dir, rel);
@@ -60,7 +60,7 @@ function serviceCls(component: string, path: string, extra: Partial<ArchetypeCla
   };
 }
 
-describe("Wave 6c Item 1: shared root migrations across DB subfolders & root API spec visibility", () => {
+describe("shared root migrations across DB subfolders & root API spec visibility", () => {
   test("attributes shared root migrations to the subfolder with a migration command without failing non-migrating DB sibling", async () => {
     const files = [
       "prisma/migrations/001_init.sql",
@@ -202,7 +202,7 @@ describe("Wave 6c Item 1: shared root migrations across DB subfolders & root API
     assert.equal(appDiff.outcome, "exempt");
   });
 
-  test("Wave 6c R2 P2-1: sibling with local migrations does not claim root migrations away from non-migrating DB api", async () => {
+  test("sibling with local migrations does not claim root migrations away from non-migrating DB api", async () => {
     const files = [
       "prisma/migrations/001_init.sql",
       "auth/migrations/001_auth.sql",
@@ -254,7 +254,7 @@ describe("Wave 6c Item 1: shared root migrations across DB subfolders & root API
     assert.equal(hasRootMigratingSibling(rootOnlyFiles, comps, "api", cmds, tree), true);
   });
 
-  test("Wave 6c R2 P2-2: root OpenAPI spec inherits onto HTTP API service only, not background workers or unrelated multi-HTTP siblings", async () => {
+  test("root OpenAPI spec inherits onto HTTP API service only, not background workers or unrelated multi-HTTP siblings", async () => {
     const openapi = "openapi: 3.0.3\ninfo:\n  title: Demo API\n  version: 1.0.0\npaths:\n  /health:\n    get:\n      responses:\n        '200':\n          description: ok\n";
     const files = [
       "docs/api/openapi.yml",
@@ -351,7 +351,7 @@ describe("Wave 6c Item 1: shared root migrations across DB subfolders & root API
   });
 });
 
-describe("Wave 6c Item 2: Rust build.rs compile-time env reads & assessed-only otherComponentPaths", () => {
+describe("Rust build.rs compile-time env reads & assessed-only otherComponentPaths", () => {
   test("excludes Cargo compile-time env reads in build.rs from env_sample while keeping custom and src/ runtime env reads", () => {
     const tree = makeTree({
       "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
@@ -414,7 +414,7 @@ describe("Wave 6c Item 2: Rust build.rs compile-time env reads & assessed-only o
   });
 });
 
-describe("Wave 6c Item 3: failFastMutantCommand wrappers & test-timeout scaling cap", () => {
+describe("failFastMutantCommand wrappers & test-timeout scaling cap", () => {
   test("injects -x for coverage run, python -m coverage run, and uv run -m pytest without mangling non-pytest commands", () => {
     assert.equal(failFastMutantCommand("coverage run -m pytest"), "coverage run -m pytest -x");
     assert.equal(
@@ -470,7 +470,7 @@ describe("Wave 6c Item 3: failFastMutantCommand wrappers & test-timeout scaling 
   });
 });
 
-describe("Wave 6c Item 4: LONG_RUNNING path-argument precision & tests/ compose visibility", () => {
+describe("LONG_RUNNING path-argument precision & tests/ compose visibility", () => {
   test("does not mark path arguments like pytest tests/serve or cd docs/dev && make html as long_running, while keeping real dev/serve scripts", () => {
     const tree = makeTree({
       "package.json": JSON.stringify({
@@ -536,7 +536,7 @@ describe("Wave 6c Item 4: LONG_RUNNING path-argument precision & tests/ compose 
     assert.equal(byCmd.get("make serve"), "long_running");
   });
 
-  test("Wave 6c R2 P1-1: keeps tests/ compose files in testComposeFiles (for emulation only) so Go/Rust/Python/npm libraries stay libraries", () => {
+  test("keeps tests/ compose files in testComposeFiles (for emulation only) so Go/Rust/Python/npm libraries stay libraries", () => {
     const files = [
       "docker-compose.yml",
       "tests/docker-compose.yml",
@@ -618,7 +618,7 @@ describe("Wave 6c Item 4: LONG_RUNNING path-argument precision & tests/ compose 
   });
 });
 
-describe("Wave 6c Item 5 & Item 7: byte-budgeted hasWsServer, Go .ListenAndServe(), and Supabase SDK", () => {
+describe("byte-budgeted hasWsServer, Go .ListenAndServe(), and Supabase SDK", () => {
   const rubric = loadRubric("2027-01");
 
   test("scans past 80 JS/TS files for ws server usage and ignores non-ws MCP new Server()", () => {
@@ -663,7 +663,7 @@ describe("Wave 6c Item 5 & Item 7: byte-budgeted hasWsServer, Go .ListenAndServe
     assert.equal(mcpCls.archetype, "cli");
     assert.ok(!mcpCls.signals.some((s) => /runtime server dependency \(ws\)/.test(s)));
 
-    // 3. Wave 6c R2 Nit 2: `$`-containing alias in `import $ws from "ws"` is regex-escaped safely.
+    // 3. `$`-containing alias in `import $ws from "ws"` is regex-escaped safely.
     const dollarTree = makeTree({
       "package.json": JSON.stringify({
         name: "dollar-ws-svc",
@@ -735,7 +735,7 @@ describe("Wave 6c Item 5 & Item 7: byte-budgeted hasWsServer, Go .ListenAndServe
   });
 });
 
-describe("Wave 6c Item 6: executive report clarity fixes", () => {
+describe("executive report clarity fixes", () => {
   const rubric = loadRubric("2027-01");
 
   test("aligns blockedHeld count with nextLine when a component has no build command", () => {

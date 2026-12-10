@@ -29,7 +29,7 @@ function fakeOk(stdout: string): OriginCmdResult {
 }
 
 function makeTree(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "ar-wave7f-"));
+  const dir = mkdtempSync(join(tmpdir(), "ar-origin-pr-"));
   for (const [rel, body] of Object.entries(files)) {
     const full = join(dir, rel);
     mkdirSync(dirname(full), { recursive: true });
@@ -38,7 +38,7 @@ function makeTree(files: Record<string, string>): string {
   return dir;
 }
 
-describe("Wave 7f: lean Origin PR list, --search fast fallback & --label routing", () => {
+describe("lean Origin PR list, --search fast fallback & --label routing", () => {
   test("ORIGIN_PR_LIST_FIELDS keeps reviews while dropping latestReviews/commits/files/labels; ORIGIN_PR_SEARCH_FIELDS keeps labels and only search-safe fields", () => {
     const listFields = ORIGIN_PR_LIST_FIELDS.split(",");
     for (const heavyOrInvalid of ["latestReviews", "commits", "files", "labels"]) {
@@ -292,7 +292,7 @@ describe("Wave 7f: lean Origin PR list, --search fast fallback & --label routing
   });
 });
 
-describe("Wave 7f: bounded concurrency in hydrateOriginAgentPrFiles and Origin ruleset issue label", () => {
+describe("bounded concurrency in hydrateOriginAgentPrFiles and Origin ruleset issue label", () => {
   test("hydrateOriginAgentPrFiles runs with bounded concurrency and separates skippedByBudget from failed", async () => {
     const recentDate = `${addDays(today(), -1)}T12:00:00Z`;
     const filter: Filter = { branchPrefixes: ["cursor/"], labels: [], authors: [], coAuthorTrailers: [] };

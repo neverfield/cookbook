@@ -28,8 +28,8 @@ import type { ContractCommand, Evidence, Signal } from "../skill/agent-readiness
 import { listFiles } from "../skill/agent-readiness/scripts/lib/util.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
-// Regressions from the third batch of blinded end-user audits of 0.3.1 on public repositories
-// (Wave 3 universal fixes): every test guards a general root-cause fix with minimal synthetic fixtures.
+// Regressions for destructive instruction replay, Go GOTOOLCHAIN, service archetype
+// classification, satellites, lockfile checks, and report rendering.
 
 const rubric = loadRubric(latestRubricVersion());
 const tempDirs: string[] = [];
@@ -62,7 +62,7 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
-describe("Wave 3 P0-1: destructive instruction replay & bare prose commands", () => {
+describe("destructive instruction replay & bare prose commands", () => {
   test("blocks destructive make target names, Makefile recipes, package.json scripts, and shell scripts", () => {
     const dir = repo({
       Makefile: [
@@ -133,7 +133,7 @@ describe("Wave 3 P0-1: destructive instruction replay & bare prose commands", ()
   });
 });
 
-describe("Wave 3 P0-2: Go two-component GOTOOLCHAIN & sub-component doctor cwd", () => {
+describe("Go two-component GOTOOLCHAIN & sub-component doctor cwd", () => {
   test("goToolchainEnv sets GOTOOLCHAIN=go1.X.0+auto when go.mod uses two-component go X.Y newer than host and respects GOTOOLCHAIN=local", () => {
     const newerTwoComp = repo({ "go.mod": "module example.com/app\n\ngo 1.24 // minimum version\n" });
     assert.deepEqual(goToolchainEnv(newerTwoComp, ".", 22, undefined), { GOTOOLCHAIN: "go1.24.0+auto" });
@@ -163,7 +163,7 @@ describe("Wave 3 P0-2: Go two-component GOTOOLCHAIN & sub-component doctor cwd",
   });
 });
 
-describe("Wave 3 P0-3: systemic service archetype over-classification & DB migration detection", () => {
+describe("systemic service archetype over-classification & DB migration detection", () => {
   test("stripGoCommentsAndStrings ignores ListenAndServe inside comments and string literals", () => {
     const src = [
       '// Example: http.ListenAndServe(":8080", r)',
@@ -261,7 +261,7 @@ describe("Wave 3 P0-3: systemic service archetype over-classification & DB migra
   });
 });
 
-describe("Wave 3 P1-5, P1-6, P1-7: satellites, vendor exclusions, lockfile truth, OS-aware Go faults", () => {
+describe("satellites, vendor exclusions, lockfile truth, OS-aware Go faults", () => {
   test("classifies _examples, script (singular), and tests2 as satellites and excludes vendor/ from assets & safetyScan", () => {
     const dir = repo({
       "go.mod": "module example.com/proj\n\ngo 1.23\n",
@@ -345,7 +345,7 @@ describe("Wave 3 P1-5, P1-6, P1-7: satellites, vendor exclusions, lockfile truth
   });
 });
 
-describe("Wave 3 P1-8 & P1-9: contract add, targeted_tests refresh, toolchain & script discovery", () => {
+describe("contract add, targeted_tests refresh, toolchain & script discovery", () => {
   test("contract add accepts package.json:<line>, YAML folded/block run scalars with env prefixes, and per-kind dedup", () => {
     const dir = repo({
       "package.json": [
@@ -494,7 +494,7 @@ describe("Wave 3 P1-8 & P1-9: contract add, targeted_tests refresh, toolchain & 
   });
 });
 
-describe("Wave 3 P1-10 / P2: offline stubs, diagnose, tail, blast-radius, counts, roadmap & render", () => {
+describe("offline stubs, diagnose, tail, blast-radius, counts, roadmap & render", () => {
   test("checkOfflineStubs avoids false Python 'responses' credit and extracts contactedHost from tracebacks", () => {
     const goDir = repo({
       "go.mod": "module example.com/svc\n\ngo 1.23\n",
@@ -644,7 +644,7 @@ describe("Wave 3 P1-10 / P2: offline stubs, diagnose, tail, blast-radius, counts
   });
 });
 
-describe("Wave 3 R2 review regressions: anti-spoofing, Python services, pip-compile, Go build tags, exempt counts & guards", () => {
+describe("anti-spoofing, Python services, pip-compile, Go build tags, exempt counts & guards", () => {
   test("contract add rejects arbitrary unverified leading VAR=val env assignments while allowing repo-declared env", () => {
     const dir = repo({
       "package.json": JSON.stringify({ name: "demo", scripts: { test: "node --test" } }),

@@ -40,7 +40,7 @@ import type { Component, ContractCommand, Profile } from "../skill/agent-readine
 import { exportTree, refreshTree } from "../skill/agent-readiness/scripts/lib/workspace.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
-// Regressions for Wave 7b: mega-monorepo scale & --scope isolation, Cloud Agent VM env &
+// Regressions for mega-monorepo scale & --scope isolation, Cloud Agent VM env &
 // fallbackFor honesty, fault/Q6 & test runner accuracy, and diagnostics/static/report accuracy.
 
 const rubric = loadRubric(latestRubricVersion());
@@ -118,7 +118,7 @@ after(() => {
   for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
 });
 
-describe("Wave 7b Area 1: mega-monorepo scale & --scope isolation", () => {
+describe("mega-monorepo scale & --scope isolation", () => {
   test("refreshTree resets and cleans in place when exported tree is already at commit", () => {
     const { dir: origin, commit } = initGitRepo({
       "package.json": JSON.stringify({ name: "demo", version: "1.0.0" }),
@@ -266,7 +266,7 @@ describe("Wave 7b Area 1: mega-monorepo scale & --scope isolation", () => {
   });
 });
 
-describe("Wave 7b Area 2: Cloud Agent VM env, fallbackFor honesty & runnable docs apps", () => {
+describe("Cloud Agent VM env, fallbackFor honesty & runnable docs apps", () => {
   test("toolchainHomes preserves NVM_DIR and standard version manager home variables", () => {
     const sampleEnv: NodeJS.ProcessEnv = Object.fromEntries([
       ["HOME", "/home/dev"],
@@ -475,7 +475,7 @@ describe("Wave 7b Area 2: Cloud Agent VM env, fallbackFor honesty & runnable doc
   });
 });
 
-describe("Wave 7b Area 3: fault planting, held-out Q6 & test runner accuracy", () => {
+describe("fault planting, held-out Q6 & test runner accuracy", () => {
   test("sourceFiles and importedFiles filter by ecosystem extension and ignore TypeScript import/export type", () => {
     const dir = repo({
       "package.json": JSON.stringify({ name: "app", scripts: { test: "node --test" } }),
@@ -567,7 +567,7 @@ describe("Wave 7b Area 3: fault planting, held-out Q6 & test runner accuracy", (
   });
 });
 
-describe("Wave 7b Area 4: diagnostics, static analysis, safety & report accuracy", () => {
+describe("diagnostics, static analysis, safety & report accuracy", () => {
   test("diagnose does not misclassify proxy filenames or command-not-found as network proxy errors", () => {
     const tsErr = diagnose("src/proxy.ts(12,5): error TS2345: Argument of type 'string' is not assignable", false, "typecheck", 2);
     assert.notEqual(tsErr.cause, "network");
@@ -802,8 +802,8 @@ describe("Wave 7b Area 4: diagnostics, static analysis, safety & report accuracy
   });
 });
 
-describe("Wave 7b R2: review fixes (P1 + P2)", () => {
-  test("Opus P1-1 & Neon P2-3: refreshTree refuses malicious local git filter config and removes nested untracked git repos (-ffdx)", () => {
+describe("workspace isolation, lifecycle hooks, satellites, and lockfile hardening", () => {
+  test("refreshTree refuses malicious local git filter config and removes nested untracked git repos (-ffdx)", () => {
     const { dir: origin, commit } = initGitRepo({
       ".gitattributes": "*.txt filter=evil\n",
       "a.txt": "original-content\n",
@@ -831,7 +831,7 @@ describe("Wave 7b R2: review fixes (P1 + P2)", () => {
     assert.equal(existsSync(nested), false, "refreshTree must clean nested untracked git repositories via -ffdx");
   });
 
-  test("Neon P1-1 & Neon P2-2: declaredCoversStandalone uses path boundaries (not substring id) and enforces containedPath", () => {
+  test("declaredCoversStandalone uses path boundaries (not substring id) and enforces containedPath", () => {
     const parent = mkdtempSync(join(tmpdir(), "field-batch-7b-r2-contain-"));
     tempDirs.push(parent);
     // Place an outside script that mentions `go mod download` so a path escape would falsely match Go.
@@ -868,7 +868,7 @@ describe("Wave 7b R2: review fixes (P1 + P2)", () => {
     assert.equal(apiInstall.fallbackFor, undefined, "`api` must not be marked fallbackFor by Node-only environment.json");
   });
 
-  test("Neon P1-2 & Opus P2-5: package scripts with pre/post lifecycle hooks are never unwrapped to bare node --test", () => {
+  test("package scripts with pre/post lifecycle hooks are never unwrapped to bare node --test", () => {
     const scriptsWithPre = { pretest: "tsc", test: "node --test dist/*.test.js" };
     const scriptsWithPost = { test: "node --test test/*.test.js", posttest: "node cleanup.js" };
     const dirPre = repo({
@@ -887,7 +887,7 @@ describe("Wave 7b R2: review fixes (P1 + P2)", () => {
     assert.equal(narrowRunnerCommand("npm run test", ".", ["test/a.test.js"], { scripts: scriptsWithPost }), null, "narrowRunnerCommand must not unwrap when posttest exists");
   });
 
-  test("Opus P2-1: partialCoverage ignores passive docs/examples/benches satellites while counting excluded runnable-app satellites", () => {
+  test("partialCoverage ignores passive docs/examples/benches satellites while counting excluded runnable-app satellites", () => {
     const passiveOnly = partialCoverage(
       rubric,
       [makeComponent({ id: "app", path: "apps/app", changeShare: 0.6 })],
@@ -901,7 +901,7 @@ describe("Wave 7b R2: review fixes (P1 + P2)", () => {
     assert.ok(Math.abs(passiveOnly.unassessedShare - 0.05) < 1e-6);
   });
 
-  test("Neon P2-1: scopeCargoCommandToCrate handles --all and rejects shell metacharacters", () => {
+  test("scopeCargoCommandToCrate handles --all and rejects shell metacharacters", () => {
     assert.equal(scopeCargoCommandToCrate("cargo test --all", "rate-limiter"), "cargo test -p rate-limiter");
     assert.equal(scopeCargoCommandToCrate("cargo check --all --locked", "rate-limiter"), "cargo check -p rate-limiter --locked");
     assert.equal(scopeCargoCommandToCrate("cargo test | tee out.log", "rate-limiter"), null);
@@ -909,7 +909,7 @@ describe("Wave 7b R2: review fixes (P1 + P2)", () => {
     assert.equal(scopeCargoCommandToCrate("cargo test > out.log", "rate-limiter"), null);
   });
 
-  test("Opus P2-3: component with direct own install is judged solely on its own install (independent of unrelated `*` install)", () => {
+  test("component with direct own install is judged solely on its own install (independent of unrelated `*` install)", () => {
     const audit = makeAudit({ components: [{ id: "web", share: 0.5 }, { id: "worker", share: 0.5 }] });
     audit.evidence = [];
     audit.contract = [
@@ -945,7 +945,7 @@ describe("Wave 7b R2: review fixes (P1 + P2)", () => {
     assert.equal(componentStates(audit, rubric, "worker")["clean.install"].state, "met");
   });
 
-  test("Opus P2-4: declared pip install passes lockfile with --require-hashes and emits actionable hint without it", () => {
+  test("declared pip install passes lockfile with --require-hashes and emits actionable hint without it", () => {
     const dir = repo({
       "requirements.txt": "requests==2.32.3 --hash=sha256:abc\n",
     });

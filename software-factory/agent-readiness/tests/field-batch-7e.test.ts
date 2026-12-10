@@ -31,7 +31,7 @@ import { makeAudit } from "./helpers.ts";
 const rubric = loadRubric("2027-01");
 
 function makeTree(files: Record<string, string>): string {
-  const dir = mkdtempSync(join(tmpdir(), "ar-wave7e-"));
+  const dir = mkdtempSync(join(tmpdir(), "ar-origin-schema-"));
   for (const [rel, body] of Object.entries(files)) {
     const full = join(dir, rel);
     mkdirSync(dirname(full), { recursive: true });
@@ -63,7 +63,7 @@ function fakeExecutor(
   };
 }
 
-describe("Wave 7e P0-1: Origin PR list schema, CI-at-HEAD search-safe fields, error isolation, and app author kind", () => {
+describe("Origin PR list schema, CI-at-HEAD search-safe fields, error isolation, and app author kind", () => {
   test("fetchOriginPrs drops --search, omits files from --json, filters by window client-side, and preserves changedFiles", () => {
     const calls: string[][] = [];
     const recentDate = `${addDays(today(), -5)}T12:00:00Z`;
@@ -444,7 +444,7 @@ describe("Wave 7e P0-1: Origin PR list schema, CI-at-HEAD search-safe fields, er
   });
 });
 
-describe("Wave 7e P0-2: fallback-install and sibling blocked install scoring inversion", () => {
+describe("fallback-install and sibling blocked install scoring inversion", () => {
   test("not_run declared install blocked by declaredScriptEscape is emitted before passing fallback and reaches Level 1", async () => {
     const dir = makeTree({ "package.json": JSON.stringify({ name: "demo", scripts: { test: "node -e 'process.exit(0)'" } }) });
     try {
@@ -564,7 +564,7 @@ describe("Wave 7e P0-2: fallback-install and sibling blocked install scoring inv
   });
 });
 
-describe("Wave 7e P2-1: Buildkite test/fixture subdirectories excluded under .buildkite/", () => {
+describe("Buildkite test/fixture subdirectories excluded under .buildkite/", () => {
   test("nested tests/testdata/fixtures/__fixtures__/__tests__ under .buildkite/ do not downgrade CI permissions check", () => {
     const dir = makeTree({
       ".github/workflows/ci.yml": [
@@ -618,7 +618,7 @@ describe("Wave 7e P2-1: Buildkite test/fixture subdirectories excluded under .bu
   });
 });
 
-describe("Wave 7e P2-2: declaredScriptEscape preserves shell-fed heredoc bodies", () => {
+describe("declaredScriptEscape preserves shell-fed heredoc bodies", () => {
   test("catches escape commands inside bash/sh/zsh and piped-to-shell heredocs while stripping non-shell heredocs", () => {
     const dir = makeTree({
       "scripts/bash-heredoc.sh": [

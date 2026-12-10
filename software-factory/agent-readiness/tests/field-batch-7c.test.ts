@@ -63,7 +63,7 @@ function fakeExecutor(root: string, opts: { where?: Executor["where"]; homeDir?:
   };
 }
 
-describe("Wave 7c item 1: refreshTree allows safe in-place reset with uninitialized .gitmodules", () => {
+describe("refreshTree allows safe in-place reset with uninitialized .gitmodules", () => {
   test("reuses exported gitdir in-place when .gitmodules exists but zero submodules are initialized", () => {
     const { dir: repo, commit } = initGitRepo({
       ".gitmodules": '[submodule "vendor/lib"]\n\tpath = vendor/lib\n\turl = https://example.com/lib.git\n',
@@ -111,7 +111,7 @@ describe("Wave 7c item 1: refreshTree allows safe in-place reset with uninitiali
   });
 });
 
-describe("Wave 7c item 2: declared environment script escape guard and zero-artifact check", () => {
+describe("declared environment script escape guard and zero-artifact check", () => {
   test("declaredScriptEscape blocks hardcoded cd into source repo or outside absolute path in script file", () => {
     const liveRepo = makeTempDir("live-repo");
     const replayWork = makeTempDir("replay-work");
@@ -260,7 +260,7 @@ describe("Wave 7c item 2: declared environment script escape guard and zero-arti
   });
 });
 
-describe("Wave 7c item 3: detectMigrationCommand avoids false positives and uses detected package manager", () => {
+describe("detectMigrationCommand avoids false positives and uses detected package manager", () => {
   test("ignores non-DB migrate:* scripts and respects pnpm/yarn/bun package managers", () => {
     const pnpmDir = makeTempDir("mig-pnpm");
     const yarnDir = makeTempDir("mig-yarn");
@@ -287,7 +287,7 @@ describe("Wave 7c item 3: detectMigrationCommand avoids false positives and uses
   });
 });
 
-describe("Wave 7c item 4: indented Not `path/` negation guard in static instruction checks", () => {
+describe("indented Not `path/` negation guard in static instruction checks", () => {
   test("tags space-indented Markdown continuation lines starting with Not `path/` as negated", () => {
     const md = [
       "# Guide",
@@ -303,7 +303,7 @@ describe("Wave 7c item 4: indented Not `path/` negation guard in static instruct
   });
 });
 
-describe("Wave 7c item 5: exclude evals/ harness files from Q3 mutants and Q6 production denominators", () => {
+describe("exclude evals/ harness files from Q3 mutants and Q6 production denominators", () => {
   test("evals/ directories and *.eval.* files are non-product but not unit tests", () => {
     assert.equal(isNonProductPath("evals/grading.ts"), true);
     assert.equal(isNonProductPath("packages/app/evals/runner.py"), true);
@@ -359,7 +359,7 @@ describe("Wave 7c item 5: exclude evals/ harness files from Q3 mutants and Q6 pr
   });
 });
 
-describe("Wave 7c item 6: --scope asset scan cap and scoped replay isolation", () => {
+describe("--scope asset scan cap and scoped replay isolation", () => {
   test("prioritizeScopedAssetFiles puts in-scope and core root assets first and caps bulk root rules/skills", () => {
     const files: Record<string, string> = {
       "AGENTS.md": "# Root\n",
@@ -453,7 +453,7 @@ describe("Wave 7c item 6: --scope asset scan cap and scoped replay isolation", (
   });
 });
 
-describe("Wave 7c item 7: diagnose.ts proxy precedence and fallbackFor wording", () => {
+describe("diagnose.ts proxy precedence and fallbackFor wording", () => {
   test("missing binary and HTTP 401/403 take precedence over incidental proxy words", () => {
     const missingWithProxy = [
       "configuring package-proxy helper failed",
@@ -529,7 +529,7 @@ describe("Wave 7c item 7: diagnose.ts proxy precedence and fallbackFor wording",
   });
 });
 
-describe("Wave 7c item 8: runners.ts narrowDirect empty targets and cargo --exclude guard", () => {
+describe("runners.ts narrowDirect empty targets and cargo --exclude guard", () => {
   test("narrowRunnerCommand returns trimmed command when node-test targets are empty", () => {
     const cmd = "node --test test/**/*.test.js";
     const res = narrowRunnerCommand(cmd, ".", []);
@@ -551,8 +551,8 @@ describe("Wave 7c item 8: runners.ts narrowDirect empty targets and cargo --excl
   });
 });
 
-describe("Wave 7c R2 review fixes", () => {
-  test("P1-1: detectMigrationCommand detects custom JS migration runners when migration files exist while rejecting non-DB migrations", async () => {
+describe("migration, escape guard, and diagnostic hardening regressions", () => {
+  test("detectMigrationCommand detects custom JS migration runners when migration files exist while rejecting non-DB migrations", async () => {
     const dir = makeTempDir("mig-custom");
     try {
       writeTree(dir, {
@@ -595,7 +595,7 @@ describe("Wave 7c R2 review fixes", () => {
     }
   });
 
-  test("P2-1: declaredScriptEscape allows /opt and /usr/local tool installs and heredoc bodies, while catching git -C, --prefix, and live checkout ancestors", () => {
+  test("declaredScriptEscape allows /opt and /usr/local tool installs and heredoc bodies, while catching git -C, --prefix, and live checkout ancestors", () => {
     const liveParent = makeTempDir("live-parent");
     const liveRepo = join(liveParent, "app");
     const replayWork = makeTempDir("replay-r2");
@@ -637,7 +637,7 @@ describe("Wave 7c R2 review fixes", () => {
     }
   });
 
-  test("P2-2: declaredInstallMissingArtifacts honors XDG_CACHE_HOME poetry virtualenvs and system-installed Python packages", () => {
+  test("declaredInstallMissingArtifacts honors XDG_CACHE_HOME poetry virtualenvs and system-installed Python packages", () => {
     const replayWork = makeTempDir("py-artifacts");
     const homeDir = makeTempDir("py-home");
     try {
@@ -683,7 +683,7 @@ describe("Wave 7c R2 review fixes", () => {
     }
   });
 
-  test("P2-3: diagnose does not let warning: <tool> not installed override TS/compiler errors", () => {
+  test("diagnose does not let warning: <tool> not installed override TS/compiler errors", () => {
     const out = [
       "warning: fsevents not installed",
       "src/a.ts(3,1): error TS2304: Cannot find name 'x'.",

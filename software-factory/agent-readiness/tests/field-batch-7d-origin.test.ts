@@ -62,7 +62,7 @@ function cliFail(exitCode: number | null, opts: { stdout?: string; stderr?: stri
   };
 }
 
-describe("Wave 7d: Origin forge detection & CLI contract (no origin api)", () => {
+describe("Origin forge detection & CLI contract (no origin api)", () => {
   test("parses Origin and GitHub remote URLs cleanly (HTTPS, /git/ prefix, and SCP)", () => {
     assert.deepEqual(parseRemoteSlug("https://origin.example.com/acme/platform-app.git"), {
       host: "origin.example.com",
@@ -193,7 +193,7 @@ describe("Wave 7d: Origin forge detection & CLI contract (no origin api)", () =>
   });
 });
 
-describe("Wave 7d: Origin PR outcomes, CI-at-HEAD, and rulesets", () => {
+describe("Origin PR outcomes, CI-at-HEAD, and rulesets", () => {
   const samplePrs: OriginPrJson[] = [
     {
       id: "chg_01",
@@ -442,7 +442,7 @@ describe("Wave 7d: Origin PR outcomes, CI-at-HEAD, and rulesets", () => {
   });
 });
 
-describe("Wave 7d: ORIGIN_CODEOWNERS and distributed .agentic-owners/policy.yml", () => {
+describe("ORIGIN_CODEOWNERS and distributed .agentic-owners/policy.yml", () => {
   test("ORIGIN_CODEOWNERS takes precedence over .github/CODEOWNERS, skips sections, and supports un-owned lines", () => {
     const parsed = parseCodeowners(
       [
@@ -606,7 +606,7 @@ describe("Wave 7d: ORIGIN_CODEOWNERS and distributed .agentic-owners/policy.yml"
   });
 });
 
-describe("Wave 7d: Origin CI (`origin.ci.ts`) and Buildkite (`.buildkite/`) static extraction & permissions", () => {
+describe("Origin CI (`origin.ci.ts`) and Buildkite (`.buildkite/`) static extraction & permissions", () => {
   test("extracts commands statically from root and nested origin.ci.ts without executing TypeScript", () => {
     const dir = makeTree({
       "origin.ci.ts": [
@@ -766,7 +766,7 @@ describe("Wave 7d: Origin CI (`origin.ci.ts`) and Buildkite (`.buildkite/`) stat
   });
 });
 
-describe("Wave 7d R2: review hardening regressions", () => {
+describe("Origin forge & CI hardening regressions", () => {
   test("Buildkite ciPermissions returns unknown (not pass) for bare pipelines without OIDC or explicit isolation", () => {
     const dir = makeTree({
       ".buildkite/pipeline.yml": "steps:\n  - command: make test\n",
