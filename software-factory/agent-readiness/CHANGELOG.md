@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+The release tag is `agent-readiness-v0.3.2`, the one `skill/agent-readiness/RELEASE.json` names and the README Quickstart clones. Until it is tagged with `release-manifest --release`, `RELEASE.json` marks this branch as a release candidate (`"candidate": true`).
+
+Non-rubric-breaking patch on `Rubric 2027-01` (keeps `rubric/2027-01.json` and `scoringDigest()` untouched):
+
+- **`service.boot_smoke` `/healthz` fallback warning, upgraded `drive_app`, & `draft-skill` `## Drive`:** `service.boot_smoke` preserves `2027-01` pass/fail semantics while emitting a diagnostic warning when the smoke check falls back to re-probing the readiness HTTP URL (e.g. `/healthz`) only. `drive_app` recognizes optional `.agent-readiness/policy.json` `components.<id>.driveCommand`, `anydev`-style unified driver CLIs, `control-ui`/`control-cli` harnesses, and offline capture readiness, while flagging bare browser-framework dependencies as weak and keeping CLI exemptions intact. `readiness draft-skill` populates a concrete `## Drive` template covering non-health flows, `verify-<app>/features/*.md` feature maps, companion proof skills (`control-ui`, `control-cli`, `walkthrough-artifacts`), and zero-orphan teardown (audit, prove, and point only; no CLI generator).
+- **Inline suppression hygiene (`suppression_hygiene`) & `readiness diff` regression warning:** Adds an informational static signal counting inline lint/type suppressions (`eslint-disable`, `@ts-ignore`, `@ts-nocheck`, `biome-ignore`, `# type: ignore`, `# noqa`, `#[allow]`, `//nolint`, `#pragma warning disable`, `@SuppressWarnings`, `# rubocop:disable`, `@phpstan-ignore`) and density per 1k non-test product source lines, a non-gating `readiness diff` regression warning when commits add net-new suppressions in product code, and a post-Level-2 / Layer 0 tip when density is high (informational only; no L3/L4 ratchet gate).
+- **Always-loaded instruction context budget (`instruction_context_budget`):** Adds an informational static signal totaling always-loaded words across root instruction files (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`) and always-applied `.cursor/rules/` files (`alwaysApply: true` or unscoped), surfacing a non-gating tip to ablate, glob-scope, or promote mechanical rules into lint/CI when over budget.
+- **Level 4 review-capacity roadmap pointer:** When `audit.level4Outcomes` trips the Level 4 review-capacity guard (observed merge latency ratio or open PR backlog ratio > 1.5x), adds a Level 4 rollout roadmap item and post-Level-2 engineering gap pointing to companion reviewer proof skills (`walkthrough-artifacts`, `control-ui`, `control-cli`) and `verify-<app>` feature maps to compress human review time.
+
 ## 0.3.1 (unreleased)
 
 The release tag is `agent-readiness-v0.3.1`, the one `skill/agent-readiness/RELEASE.json` names and the README Quickstart clones. Until it is tagged with `release-manifest --release`, `RELEASE.json` marks this branch as a release candidate (`"candidate": true`).

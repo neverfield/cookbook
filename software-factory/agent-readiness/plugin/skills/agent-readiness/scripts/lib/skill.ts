@@ -64,22 +64,35 @@ export function renderVerifySkill(audit: Audit, rubric: Rubric, include: string[
   }
   if (playbook.length === 0) playbook.push("- Rerun the failing command on its own and read its output. Every command here passed in the audit, so a new failure most likely comes from the change you made.");
   const driveLines: string[] = [];
+  const driveSig = audit.signals?.find((s) => s.id === "drive_app");
+  const verifySkillAsset = audit.assets.find((a) => a.kind === "skill" && a.features !== undefined);
+  const featureMapHint = verifySkillAsset
+    ? `- Follow the feature map under \`${verifySkillAsset.path.replace(/\/SKILL\.md$/, "/features/")}\` to reach the changed feature and assert its expected end state.`
+    : "- Maintain a `features/*.md` map beside your verify skill documenting how to reach each key user journey and what observable state proves it works.";
+  const proofSkillsHint =
+    "- Capture compact offline evidence that survives teardown (screenshots, DOM/ARIA snapshots, terminal transcripts, or walkthrough videos via companion skills such as `control-ui`, `control-cli`, or `walkthrough-artifacts`).";
   if (startCmd) {
     driveLines.push("Start the app locally in the background and wait for its readiness probe before exercising a real end-to-end path:");
     driveLines.push("```bash\n" + startCmd + "\n```");
-    driveLines.push("- Verify the health/readiness endpoint responds before sending requests.");
-    driveLines.push("- Run at least one end-to-end smoke check (HTTP request, browser spec, or CLI flow) against the running app.");
-    driveLines.push("- Stop the background server and confirm no orphan processes remain.");
-  } else {
-    const driveSig = audit.signals?.find((s) => s.id === "drive_app");
     if (driveSig?.found) {
-      driveLines.push(`Exercise the app end to end using the repository's configured driver (${driveSig.detail}) before opening a PR.`);
-    } else if (driveSig?.undriven?.length) {
-      const names = driveSig.undriven.map((u) => u.id).join(", ");
-      driveLines.push(`No app-driving smoke command passed in this audit for ${names}. Add a non-interactive smoke script or Playwright/Cypress/CLI E2E harness, verify it offline against local services, and re-audit to populate exact commands here.`);
+      driveLines.push(`- Drive the running app using the repository's configured driver (${driveSig.detail}) rather than checking only \`/healthz\`.`);
     } else {
-      driveLines.push("This repository has no standalone runtime app surface detected in the audit; verify changes using the commands under Verify above.");
+      driveLines.push("- Verify the readiness endpoint responds, then exercise at least one distinct non-health user journey (HTTP flow, browser spec, or CLI flow) against local emulated state.");
     }
+    driveLines.push(featureMapHint);
+    driveLines.push(proofSkillsHint);
+    driveLines.push("- Stop the background server and confirm no orphan processes remain.");
+  } else if (driveSig?.found) {
+    driveLines.push(`Exercise the app end to end offline using the repository's configured driver (${driveSig.detail}) before opening a PR:`);
+    driveLines.push("- Confirm the app is usable (not only answering `/healthz`) and exercise the user journey affected by your change.");
+    driveLines.push(featureMapHint);
+    driveLines.push(proofSkillsHint);
+    driveLines.push("- Tear down any background server or driver processes cleanly and confirm zero orphans remain.");
+  } else if (driveSig?.undriven?.length) {
+    const names = driveSig.undriven.map((u) => u.id).join(", ");
+    driveLines.push(`No app-driving smoke command passed in this audit for ${names}. Add a unified driver CLI (with \`--help\`, non-health smoke check, and clean teardown), a Playwright/Cypress/CLI E2E harness, or a \`verify-<app>/features/*.md\` feature map, verify it offline against local services (using \`control-ui\` or \`control-cli\` for proof capture), and re-audit to populate exact commands here.`);
+  } else {
+    driveLines.push("This repository has no standalone runtime app surface detected in the audit; verify changes using the commands under Verify above.");
   }
   const template = readText(join(SKILL_ROOT, "templates", "verify-skill.md"));
   const text = template

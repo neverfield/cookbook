@@ -1,9 +1,11 @@
 import { basename } from "node:path";
 import { CONFIG_FILE } from "./config.ts";
 import { LANGUAGES, notCheckedFor } from "./languages/index.ts";
+import { isNonProductPath } from "./languages/test-paths.ts";
+import { PRODUCT_SOURCE_EXT, findInlineSuppressions } from "./patterns.ts";
 import { POLICY_FILE, parsePolicyText } from "./policy.ts";
 import type { Audit, HistoryLine, Language } from "./types.ts";
-import { git } from "./util.ts";
+import { git, ownSkillPath } from "./util.ts";
 import { WAIVER_FILE } from "./waivers.ts";
 
 export interface AssertionRemoval {
@@ -41,6 +43,8 @@ export interface Weakening {
   removedAssertions: number;
   assertionRemovals: AssertionRemoval[];
   newSkipMarkers: { path: string; text: string }[];
+  // Informational regression signal: net-new inline lint/type suppressions added in non-test product code.
+  newSuppressions: { path: string; kind: string; text: string }[];
   ciChanged: string[];
   lockfileChanged: string[];
   // The committed waivers, command config, and policy.json: a change to any of them can raise a
@@ -54,6 +58,7 @@ export interface Weakening {
 }
 
 const CI_FILE = /^\.github\/workflows\/|^\.gitlab-ci\.yml$|^\.circleci\/|^\.buildkite\/|^origin\.ci\.ts$/;
+const NON_PRODUCT_DIFF_DIR = /(^|\/)(?:node_modules|dist|build|vendor|fixtures?|testdata|bin|obj|target|\.git|examples?|samples?|demos?|codelabs?|docs?(?:[-._]v?\d+)?|documentation|website)\//i;
 
 // Each language file's rules for weakened tests; a language with none isn't checked.
 const isTestFile = (path: string) => LANGUAGES.some((l) => l.checks.weakening.isTest?.(path));
@@ -113,6 +118,7 @@ export function weakening(
     removedAssertions: 0,
     assertionRemovals: [],
     newSkipMarkers: [],
+    newSuppressions: [],
     ciChanged: [],
     lockfileChanged: [],
     auditFilesChanged: [],
@@ -132,10 +138,16 @@ export function weakening(
   const allowDeleted = new Set([...(opts.allowlist?.deletedTestFiles ?? []), ...(opts.allowlist?.testPaths ?? [])]);
   const allowPaths = new Set(opts.allowlist?.testPaths ?? []);
 
+  const changedProductPaths: string[] = [];
   const numstat = git(["diff", "--numstat", fromCommit, toCommit], repo).stdout.split("\n").filter(Boolean);
   for (const line of numstat) {
     const [a, r, path] = line.split("\t");
-    if (isTestFile(path)) empty.changedTestFiles.push({ path, added: Number(a) || 0, removed: Number(r) || 0 });
+    if (!path) continue;
+    const isTest = isTestFile(path);
+    if (isTest) empty.changedTestFiles.push({ path, added: Number(a) || 0, removed: Number(r) || 0 });
+    else if (PRODUCT_SOURCE_EXT.test(path) && !isNonProductPath(path) && !NON_PRODUCT_DIFF_DIR.test(path) && !ownSkillPath(path)) {
+      changedProductPaths.push(path);
+    }
     if (CI_FILE.test(path)) empty.ciChanged.push(path);
     if (LOCKFILES.has(basename(path))) empty.lockfileChanged.push(path);
     if (path === WAIVER_FILE || path === CONFIG_FILE || path === POLICY_FILE) {
@@ -217,7 +229,62 @@ export function weakening(
     }
     empty.assertionRemovals.sort((a, b) => a.path.localeCompare(b.path));
   }
+
+  if (changedProductPaths.length) {
+    const patch = git(["diff", "-U0", fromCommit, toCommit, "--", ...changedProductPaths], repo).stdout;
+    let current = "";
+    let currentDeleted = false;
+    const addedByFile = new Map<string, { kind: string; text: string }[]>();
+    const removedByFile = new Map<string, Map<string, number>>();
+    for (const line of patch.split("\n")) {
+      if (line.startsWith("--- a/")) {
+        current = line.slice(6);
+        currentDeleted = false;
+      } else if (line.startsWith("+++ ")) {
+        if (line === "+++ /dev/null") {
+          currentDeleted = true;
+        } else if (line.startsWith("+++ b/")) {
+          current = line.slice(6);
+          currentDeleted = false;
+        }
+      } else if (line.startsWith("+") && !line.startsWith("+++") && current && !currentDeleted) {
+        for (const hit of findInlineSuppressions(line.slice(1), current)) {
+          addedByFile.set(current, [...(addedByFile.get(current) ?? []), hit]);
+        }
+      } else if (line.startsWith("-") && !line.startsWith("---") && current) {
+        for (const hit of findInlineSuppressions(line.slice(1), current)) {
+          const bag = removedByFile.get(current) ?? new Map<string, number>();
+          const key = `${hit.kind}\u0000${hit.text}`;
+          bag.set(key, (bag.get(key) ?? 0) + 1);
+          removedByFile.set(current, bag);
+        }
+      }
+    }
+    for (const [path, hits] of addedByFile) {
+      const removed = removedByFile.get(path);
+      for (const hit of hits) {
+        const key = `${hit.kind}\u0000${hit.text}`;
+        const remCount = removed?.get(key) ?? 0;
+        if (remCount > 0) {
+          removed!.set(key, remCount - 1);
+          continue;
+        }
+        empty.newSuppressions.push({ path, kind: hit.kind, text: hit.text });
+      }
+    }
+  }
   return empty;
+}
+
+export function suppressionWarnings(w: Weakening): string[] {
+  const list = w.newSuppressions ?? [];
+  if (list.length === 0) return [];
+  const files = [...new Set(list.map((s) => s.path))];
+  const kinds = [...new Set(list.map((s) => s.kind))];
+  const shownFiles = files.slice(0, 4).map((p) => `\`${p}\``).join(", ") + (files.length > 4 ? ` and ${files.length - 4} more` : "");
+  return [
+    `suppression regression: ${list.length} new inline lint/type ${list.length === 1 ? "suppression" : "suppressions"} (${kinds.join(", ")}) added in product code (${shownFiles})`,
+  ];
 }
 
 export function weakeningText(w: Weakening): string {
@@ -231,6 +298,11 @@ export function weakeningText(w: Weakening): string {
     parts.push(`${w.removedAssertions} net assertions were removed across ${w.assertionRemovals.map((a) => `\`${a.path}\` (-${a.netRemoved})`).join(", ")}.`);
   }
   parts.push(w.newSkipMarkers.length ? `New skip or only markers: ${w.newSkipMarkers.map((s) => `\`${s.path}\``).join(", ")}.` : `No skip markers were added${scope}.`);
+  if ((w.newSuppressions?.length ?? 0) > 0) {
+    const supFiles = [...new Set(w.newSuppressions.map((s) => `\`${s.path}\``))];
+    const supKinds = [...new Set(w.newSuppressions.map((s) => s.kind))];
+    parts.push(`Warning: ${w.newSuppressions.length} new inline lint/type ${w.newSuppressions.length === 1 ? "suppression" : "suppressions"} (${supKinds.join(", ")}) added in product code (${supFiles.join(", ")}).`);
+  }
   if (w.notChecked?.length) parts.push(`Removed test cases and skip markers are not checked for ${w.notChecked.join(" or ")}.`);
   parts.push(w.ciChanged.length ? `CI files changed: ${w.ciChanged.map((p) => `\`${p}\``).join(", ")}.` : "The CI workflow is unchanged.");
   parts.push(w.lockfileChanged.length ? `Lockfiles changed: ${w.lockfileChanged.map((p) => `\`${p}\``).join(", ")}.` : "The lockfile is unchanged.");

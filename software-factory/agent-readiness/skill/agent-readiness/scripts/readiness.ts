@@ -4,7 +4,7 @@ import { inventory, orgSkillBuilders } from "./lib/assets.ts";
 import { applySelectiveRepoWideAttribution } from "./lib/attribute.ts";
 import { evaluateBlastRadius } from "./lib/blast-radius.ts";
 import { addContractCommand, applyOverrides, checkComponent, discoverContract } from "./lib/contract.ts";
-import { compareAudits, weakeningFlags } from "./lib/diff.ts";
+import { compareAudits, suppressionWarnings, weakeningFlags } from "./lib/diff.ts";
 import { changeCounts } from "./lib/discover/ownership.ts";
 import { DEFAULT_MAX_FILES, formatScanTelemetry, resolveMaxFiles, scanTreeFiles } from "./lib/discover/scan.ts";
 import { addEvidence, recordObservation } from "./lib/evidence.ts";
@@ -1145,6 +1145,7 @@ function cmdDiff(a: Args): void {
     for (const l of d.levels) log(`  ${l.component} ${l.activity}: ${l.from} -> ${l.to}`);
     const flags = weakeningFlags(d.weakening);
     log(flags.length ? `  Review: ${flags.join(", ")}` : "  No weakened-test flags.");
+    for (const warn of suppressionWarnings(d.weakening)) log(`  Warning: ${warn}`);
   }
   if (weakeningFlags(d.weakening).some((f) => f !== "CI changed")) process.exitCode = 1;
 }

@@ -11,7 +11,7 @@ import { level3Run, previousAtLevel3 } from "./levels.ts";
 import type { LevelResult, OutcomeReason } from "./levels.ts";
 import { describeRate, rate, windowLabel } from "./outcomes.ts";
 import { PREVIEW } from "./preview.ts";
-import { watchFor } from "./roadmap.ts";
+import { trippedReviewCapacityDetail, watchFor } from "./roadmap.ts";
 import type { Rubric } from "./rubric.ts";
 import { evidenceLabel, provingPlace } from "./rubric.ts";
 import { vmBasis } from "./proofenv.ts";
@@ -160,6 +160,7 @@ function itemLevel(rubric: Rubric, item: RoadmapItem): Level | null {
   // Targets define Level 3 on legacy rubrics (and optional Level 4 bars under 2027-01), and giving
   // agents work produces the PRs it is measured on. A way to drive the app isn't scored.
   if (item.template === "drive") return null;
+  if (item.template === "review_capacity") return 4;
   if (item.template === "targets") return rubric.level3.teamTargetsDecide === false ? 4 : 3;
   if (item.kind === "rollout") return 3;
   const conds = item.fixes.map((f) => f.condition);
@@ -2273,6 +2274,42 @@ function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
       why: `Unreproducible installs (${states.get(unlocked[0].id)!.lockfile.reason}) let transitive package updates break agent runs independently of code changes.`,
       payoff: "Guarantees identical dependency trees across agents, CI, and developer machines.",
       action: "Commit the package manager lockfile and install with frozen/locked flags.",
+    });
+  }
+
+  const suppressionSig = signals.find((s) => s.id === "suppression_hygiene");
+  if (suppressionSig && suppressionSig.found === false) {
+    gaps.push({
+      id: "eng:suppression_hygiene",
+      kind: "suppression_hygiene",
+      title: "Reduce inline lint and type suppression sprawl",
+      why: `${suppressionSig.detail}. Coding agents copy existing suppression comments as local idioms, silently weakening Level 2 static checks.`,
+      payoff: "Keeps lint and type-check gates trustworthy on new agent PRs without adding hard legacy-debt blockers.",
+      action: "Fix high-churn suppressions at the source, tighten lint/type rules where appropriate, and watch `readiness diff` suppression regression warnings on new changes.",
+    });
+  }
+
+  const contextBudgetSig = signals.find((s) => s.id === "instruction_context_budget");
+  if (contextBudgetSig && contextBudgetSig.found === false) {
+    gaps.push({
+      id: "eng:instruction_context_budget",
+      kind: "instruction_context_budget",
+      title: "Trim always-loaded agent instruction context",
+      why: `${contextBudgetSig.detail}. Large always-applied rule sets crowd every agent session and dilute critical constraints.`,
+      payoff: "Improves instruction adherence and lowers per-task token overhead across all agent runs.",
+      action: "Ablate low-impact always-applied `.cursor/rules/` files, scope path-specific rules with `globs`, and promote mechanical rules into lint or CI checks.",
+    });
+  }
+
+  const reviewCapDetail = trippedReviewCapacityDetail(audit, input.active);
+  if (reviewCapDetail) {
+    gaps.push({
+      id: "eng:review_capacity",
+      kind: "review_capacity",
+      title: "Adopt reviewer proof artifacts to compress Level 4 review latency",
+      why: `Observed Level 4 review capacity exceeded its 1.5x guard (${reviewCapDetail}).`,
+      payoff: "Compresses human review turnaround and prevents open PR backlog from bottlenecking autonomous throughput.",
+      action: "Have agents attach compact offline proof artifacts via `walkthrough-artifacts`, `control-ui`, and `control-cli`, backed by `.cursor/skills/verify-<app>/features/*.md` feature maps.",
     });
   }
 

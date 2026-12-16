@@ -25,3 +25,46 @@ export function insideString(line: string, index: number): boolean {
   }
   return quote !== null;
 }
+
+// Product source file extensions across all supported languages (used by suppression hygiene & diff).
+export const PRODUCT_SOURCE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|cs|php|rb|swift)$/i;
+
+export interface InlineSuppressionHit {
+  kind: string;
+  text: string;
+}
+
+interface SuppressionRule {
+  kind: string;
+  ext: RegExp;
+  re: RegExp;
+  checkString?: boolean;
+}
+
+const SUPPRESSION_RULES: readonly SuppressionRule[] = [
+  { kind: "eslint-disable", ext: /\.[cm]?[jt]sx?$/i, re: /(?:^|[^\w:\\/])(?:\/\/|\/\*|\*)\s*eslint-disable(?:-next-line|-line)?\b/, checkString: true },
+  { kind: "@ts-ignore", ext: /\.[cm]?[jt]sx?$/i, re: /(?:^|[^\w:\\/])(?:\/\/|\/\*|\*)\s*@ts-ignore\b/, checkString: true },
+  { kind: "@ts-nocheck", ext: /\.[cm]?[jt]sx?$/i, re: /(?:^|[^\w:\\/])(?:\/\/|\/\*|\*)\s*@ts-nocheck\b/, checkString: true },
+  { kind: "biome-ignore", ext: /\.[cm]?[jt]sx?$/i, re: /(?:^|[^\w:\\/])(?:\/\/|\/\*|\*)\s*biome-ignore\b/, checkString: true },
+  { kind: "# type: ignore", ext: /\.py$/i, re: /(?:^|\s)#\s*type:\s*ignore\b/, checkString: true },
+  { kind: "# noqa", ext: /\.py$/i, re: /(?:^|\s)#\s*noqa\b/i, checkString: true },
+  { kind: "#[allow]", ext: /\.rs$/i, re: /^\s*#!?\[allow\s*\(/ },
+  { kind: "//nolint", ext: /\.go$/i, re: /(?:^|[^\w:\\/])\/\/\s*nolint\b/, checkString: true },
+  { kind: "#pragma warning disable", ext: /\.cs$/i, re: /^\s*#pragma\s+warning\s+disable\b/i },
+  { kind: "@SuppressWarnings", ext: /\.(?:java|kts?)$/i, re: /^\s*@SuppressWarnings\b/ },
+  { kind: "# rubocop:disable", ext: /\.rb$/i, re: /(?:^|\s)#\s*rubocop:disable\b/, checkString: true },
+  { kind: "@phpstan-ignore", ext: /\.php$/i, re: /(?:^|[^\w:\\/])(?:\/\/|\/\*|\*)\s*(?:@phpstan-ignore|phpcs:ignore)\b/, checkString: true },
+];
+
+// Detects inline lint/type suppression directives on one line of non-test product source code.
+export function findInlineSuppressions(line: string, filePath: string): InlineSuppressionHit[] {
+  const hits: InlineSuppressionHit[] = [];
+  for (const rule of SUPPRESSION_RULES) {
+    if (!rule.ext.test(filePath)) continue;
+    const m = rule.re.exec(line);
+    if (!m) continue;
+    if (rule.checkString && insideString(line, m.index + m[0].length - 1)) continue;
+    hits.push({ kind: rule.kind, text: line.trim().slice(0, 120) });
+  }
+  return hits;
+}
