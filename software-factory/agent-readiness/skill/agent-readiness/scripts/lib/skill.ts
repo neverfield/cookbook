@@ -65,7 +65,7 @@ export function renderVerifySkill(audit: Audit, rubric: Rubric, include: string[
   if (playbook.length === 0) playbook.push("- Rerun the failing command on its own and read its output. Every command here passed in the audit, so a new failure most likely comes from the change you made.");
   const driveLines: string[] = [];
   const driveSig = audit.signals?.find((s) => s.id === "drive_app");
-  const verifySkillAsset = audit.assets.find((a) => a.kind === "skill" && a.features !== undefined);
+  const verifySkillAsset = audit.assets.find((a) => a.kind === "skill" && typeof a.features === "number" && a.features > 0);
   const featureMapHint = verifySkillAsset
     ? `- Follow the feature map under \`${verifySkillAsset.path.replace(/\/SKILL\.md$/, "/features/")}\` to reach the changed feature and assert its expected end state.`
     : "- Maintain a `features/*.md` map beside your verify skill documenting how to reach each key user journey and what observable state proves it works.";

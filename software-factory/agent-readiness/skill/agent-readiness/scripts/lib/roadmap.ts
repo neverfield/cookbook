@@ -75,17 +75,20 @@ export function trippedReviewCapacityDetail(audit: Audit, active?: ReadonlySet<s
     const rec = map[key];
     const rc = rec?.reviewCapacity;
     if (!rc || rc.met) continue;
-    const latencyOver = typeof rc.latencyRatio === "number" && rc.latencyRatio > (rc.maxLatencyRatio ?? 1.5);
-    const backlogOver = typeof rc.backlogRatio === "number" && rc.backlogRatio > (rc.maxBacklogRatio ?? 1.5);
-    const reasonMatches = (rc.reasons ?? []).some((r) => /latency|backlog|review-capacity|capacity guard/i.test(r));
-    if (latencyOver || backlogOver || reasonMatches) {
-      for (const r of rc.reasons ?? []) {
-        if (!reasons.includes(r)) reasons.push(r);
+    for (const r of rc.reasons ?? []) {
+      if (!reasons.includes(r)) reasons.push(r);
+    }
+    if ((rc.reasons ?? []).length === 0) {
+      if (typeof rc.latencyRatio === "number" && rc.latencyRatio > (rc.maxLatencyRatio ?? 1.5)) {
+        reasons.push(`merge latency ratio ${rc.latencyRatio}x exceeds ${rc.maxLatencyRatio ?? 1.5}x`);
       }
-      if ((rc.reasons ?? []).length === 0) {
-        if (latencyOver) reasons.push(`merge latency ratio ${rc.latencyRatio}x exceeds ${rc.maxLatencyRatio ?? 1.5}x`);
-        if (backlogOver) reasons.push(`PR backlog ratio ${rc.backlogRatio}x exceeds ${rc.maxBacklogRatio ?? 1.5}x`);
+      if (typeof rc.backlogRatio === "number" && rc.backlogRatio > (rc.maxBacklogRatio ?? 1.5)) {
+        reasons.push(`PR backlog ratio ${rc.backlogRatio}x exceeds ${rc.maxBacklogRatio ?? 1.5}x`);
       }
+      if (typeof rc.staleOpenRate === "number" && rc.staleOpenRate > (rc.maxStaleOpenRate ?? 0.15)) {
+        reasons.push(`stale open PR share ${Math.round(rc.staleOpenRate * 100)}% exceeds ${Math.round((rc.maxStaleOpenRate ?? 0.15) * 100)}%`);
+      }
+      if (reasons.length === 0) reasons.push("Level 4 review-capacity guard was not met");
     }
   }
   return reasons.length > 0 ? reasons.join("; ") : null;
@@ -489,7 +492,8 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
   const decisions: Candidate[] = [];
   decisions.push({ id: "owner", template: "owner", kind: "decision", component: "*", fixes: [], vars: {}, evidence: [] });
   const drive = rubric.templates.drive ? audit.signals?.find((s) => s.id === "drive_app") : undefined;
-  const reviewCapDetail = !ctx.decisionsOnly ? trippedReviewCapacityDetail(audit, ctx.active) : null;
+  const anyAtLevel3Plus = ctx.components.some((x) => ctx.active.has(x.id) && (effectiveLevels.get(x.id) ?? 0) >= 3);
+  const reviewCapDetail = !ctx.decisionsOnly && anyAtLevel3Plus ? trippedReviewCapacityDetail(audit, ctx.active) : null;
   if (!ctx.decisionsOnly) {
     for (const c of ctx.components.filter((x) => ctx.active.has(x.id) && provenLevels.get(x.id) === 2)) {
       if ((effectiveLevels.get(c.id) ?? 2) === 2) {

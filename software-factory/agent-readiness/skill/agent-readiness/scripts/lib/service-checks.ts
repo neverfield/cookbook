@@ -934,7 +934,17 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
     };
   }
 
-  const normalizeHttpUrl = (u: string) => u.trim().replace(/\/+$/, "");
+  const normalizeHttpUrl = (raw: string): string => {
+    try {
+      const u = new URL(raw.trim());
+      const host = u.hostname.toLowerCase() === "localhost" || u.hostname === "[::1]" ? "127.0.0.1" : u.hostname.toLowerCase();
+      const port = u.port || (u.protocol === "https:" ? "443" : "80");
+      const path = (u.pathname || "/").replace(/\/+$/, "") || "/";
+      return `${u.protocol}//${host}:${port}${path}${u.search}`;
+    } catch {
+      return raw.trim().replace(/\/+$/, "").toLowerCase();
+    }
+  };
   const smokeFallbackToReadiness =
     "url" in probe &&
     (!input.smoke ||
@@ -944,7 +954,7 @@ export async function checkBootSmoke(input: BootSmokeInput): Promise<ServiceChec
         normalizeHttpUrl(input.smoke.url) === normalizeHttpUrl(probe.url)));
   const fallbackWarning =
     smokeFallbackToReadiness && "url" in probe
-      ? `smoke check fell back to readiness probe URL (${probe.url}) only — configure a distinct non-health smoke request or driver command to verify application behavior`
+      ? `smoke check reused the readiness probe URL (${probe.url}) rather than a separate smoke path; verify a real user or API journey offline (for example via a verify-<app> skill or unified driver CLI)`
       : null;
   const smoke: SmokeRequestSpec | null =
     input.smoke ?? ("url" in probe ? { kind: "http", url: probe.url, expectedStatus: probe.expectedStatus ?? 200 } : null);

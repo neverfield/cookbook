@@ -4330,10 +4330,10 @@ export async function runServiceChecks(
     const startCwd = contractStart?.cwd ?? comp.path;
     const probe = policy.readinessProbe ?? null;
     const smokeSpec =
-      comp.scripts?.smoke
-        ? { kind: "command" as const, cmd: comp.scripts.smoke, cwd: comp.path }
-        : probe && "url" in probe
-          ? { kind: "http" as const, url: probe.url, expectedStatus: probe.expectedStatus ?? 200 }
+      probe && "url" in probe
+        ? { kind: "http" as const, url: probe.url, expectedStatus: probe.expectedStatus ?? 200 }
+        : comp.scripts?.smoke
+          ? { kind: "command" as const, cmd: comp.scripts.smoke, cwd: comp.path }
           : null;
 
     if (cex.unavailable) {

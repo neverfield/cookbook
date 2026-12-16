@@ -1,8 +1,8 @@
 import { basename } from "node:path";
 import { CONFIG_FILE } from "./config.ts";
 import { LANGUAGES, notCheckedFor } from "./languages/index.ts";
-import { isNonProductPath } from "./languages/test-paths.ts";
-import { PRODUCT_SOURCE_EXT, findInlineSuppressions } from "./patterns.ts";
+import { isNonProductPath, isTestFile as isCanonicalTestFile } from "./languages/test-paths.ts";
+import { PRODUCT_SOURCE_EXT, findInlineSuppressions, hasGeneratedHeader, isGeneratedPath } from "./patterns.ts";
 import { POLICY_FILE, parsePolicyText } from "./policy.ts";
 import type { Audit, HistoryLine, Language } from "./types.ts";
 import { git, ownSkillPath } from "./util.ts";
@@ -59,6 +59,24 @@ export interface Weakening {
 
 const CI_FILE = /^\.github\/workflows\/|^\.gitlab-ci\.yml$|^\.circleci\/|^\.buildkite\/|^origin\.ci\.ts$/;
 const NON_PRODUCT_DIFF_DIR = /(^|\/)(?:node_modules|dist|build|vendor|fixtures?|testdata|bin|obj|target|\.git|examples?|samples?|demos?|codelabs?|docs?(?:[-._]v?\d+)?|documentation|website)\//i;
+
+// Resolves `git diff --numstat` rename syntax (`src/{a.ts => b.ts}` or `old.ts => new.ts`) to its source and destination paths.
+export function parseNumstatPaths(raw: string): { oldPath: string; newPath: string } {
+  const clean = (s: string) => s.replace(/\/+/g, "/").replace(/^\/+/, "");
+  const braced = raw.match(/^(.*)\{([^{}]*?) => ([^{}]*?)\}(.*)$/);
+  if (braced) {
+    return { oldPath: clean(`${braced[1]}${braced[2]}${braced[4]}`), newPath: clean(`${braced[1]}${braced[3]}${braced[4]}`) };
+  }
+  if (raw.includes(" => ")) {
+    const [a, b] = raw.split(" => ");
+    return { oldPath: clean(a), newPath: clean(b) };
+  }
+  return { oldPath: clean(raw), newPath: clean(raw) };
+}
+
+export function parseNumstatPath(raw: string): string {
+  return parseNumstatPaths(raw).newPath;
+}
 
 // Each language file's rules for weakened tests; a language with none isn't checked.
 const isTestFile = (path: string) => LANGUAGES.some((l) => l.checks.weakening.isTest?.(path));
@@ -138,15 +156,17 @@ export function weakening(
   const allowDeleted = new Set([...(opts.allowlist?.deletedTestFiles ?? []), ...(opts.allowlist?.testPaths ?? [])]);
   const allowPaths = new Set(opts.allowlist?.testPaths ?? []);
 
-  const changedProductPaths: string[] = [];
+  const changedProductPaths = new Set<string>();
   const numstat = git(["diff", "--numstat", fromCommit, toCommit], repo).stdout.split("\n").filter(Boolean);
   for (const line of numstat) {
-    const [a, r, path] = line.split("\t");
-    if (!path) continue;
-    const isTest = isTestFile(path);
-    if (isTest) empty.changedTestFiles.push({ path, added: Number(a) || 0, removed: Number(r) || 0 });
-    else if (PRODUCT_SOURCE_EXT.test(path) && !isNonProductPath(path) && !NON_PRODUCT_DIFF_DIR.test(path) && !ownSkillPath(path)) {
-      changedProductPaths.push(path);
+    const [a, r, rawPath] = line.split("\t");
+    if (!rawPath) continue;
+    const { oldPath, newPath: path } = parseNumstatPaths(rawPath);
+    const isTest = isTestFile(path) || isCanonicalTestFile(path);
+    if (isTestFile(path)) empty.changedTestFiles.push({ path, added: Number(a) || 0, removed: Number(r) || 0 });
+    if (!isTest && PRODUCT_SOURCE_EXT.test(path) && !isNonProductPath(path) && !NON_PRODUCT_DIFF_DIR.test(path) && !isGeneratedPath(path) && !ownSkillPath(path)) {
+      changedProductPaths.add(path);
+      if (oldPath !== path) changedProductPaths.add(oldPath);
     }
     if (CI_FILE.test(path)) empty.ciChanged.push(path);
     if (LOCKFILES.has(basename(path))) empty.lockfileChanged.push(path);
@@ -230,12 +250,12 @@ export function weakening(
     empty.assertionRemovals.sort((a, b) => a.path.localeCompare(b.path));
   }
 
-  if (changedProductPaths.length) {
-    const patch = git(["diff", "-U0", fromCommit, toCommit, "--", ...changedProductPaths], repo).stdout;
+  if (changedProductPaths.size) {
+    const patch = git(["diff", "-U0", "-M", fromCommit, toCommit, "--", ...changedProductPaths], repo).stdout;
     let current = "";
     let currentDeleted = false;
     const addedByFile = new Map<string, { kind: string; text: string }[]>();
-    const removedByFile = new Map<string, Map<string, number>>();
+    const removedKindCountByFile = new Map<string, Map<string, number>>();
     for (const line of patch.split("\n")) {
       if (line.startsWith("--- a/")) {
         current = line.slice(6);
@@ -253,24 +273,30 @@ export function weakening(
         }
       } else if (line.startsWith("-") && !line.startsWith("---") && current) {
         for (const hit of findInlineSuppressions(line.slice(1), current)) {
-          const bag = removedByFile.get(current) ?? new Map<string, number>();
-          const key = `${hit.kind}\u0000${hit.text}`;
-          bag.set(key, (bag.get(key) ?? 0) + 1);
-          removedByFile.set(current, bag);
+          const bag = removedKindCountByFile.get(current) ?? new Map<string, number>();
+          bag.set(hit.kind, (bag.get(hit.kind) ?? 0) + 1);
+          removedKindCountByFile.set(current, bag);
         }
       }
     }
     for (const [path, hits] of addedByFile) {
-      const removed = removedByFile.get(path);
+      // Cancel per-file suppressions by kind count delta so editing code on an already-suppressed
+      // line does not report a false regression.
+      const removed = removedKindCountByFile.get(path);
+      const netHits: { kind: string; text: string }[] = [];
       for (const hit of hits) {
-        const key = `${hit.kind}\u0000${hit.text}`;
-        const remCount = removed?.get(key) ?? 0;
+        const remCount = removed?.get(hit.kind) ?? 0;
         if (remCount > 0) {
-          removed!.set(key, remCount - 1);
+          removed!.set(hit.kind, remCount - 1);
           continue;
         }
-        empty.newSuppressions.push({ path, kind: hit.kind, text: hit.text });
+        netHits.push(hit);
       }
+      if (netHits.length === 0) continue;
+      // Exclude files carrying generated-code headers (`@generated`, `Code generated ... DO NOT EDIT`).
+      const blob = git(["show", `${toCommit}:${path}`], repo);
+      if (blob.ok && hasGeneratedHeader(blob.stdout)) continue;
+      for (const hit of netHits) empty.newSuppressions.push({ path, kind: hit.kind, text: hit.text });
     }
   }
   return empty;

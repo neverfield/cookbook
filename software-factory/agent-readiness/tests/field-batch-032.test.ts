@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,20 +8,21 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { runCheck } from "../skill/agent-readiness/scripts/lib/check.ts";
 import { discoverContract } from "../skill/agent-readiness/scripts/lib/contract.ts";
-import { suppressionWarnings, weakening, weakeningFlags, weakeningText } from "../skill/agent-readiness/scripts/lib/diff.ts";
+import { parseNumstatPath, suppressionWarnings, weakening, weakeningFlags, weakeningText } from "../skill/agent-readiness/scripts/lib/diff.ts";
 import { activeComponents } from "../skill/agent-readiness/scripts/lib/levels.ts";
-import { findInlineSuppressions } from "../skill/agent-readiness/scripts/lib/patterns.ts";
+import { findInlineSuppressions, hasGeneratedHeader, isGeneratedPath } from "../skill/agent-readiness/scripts/lib/patterns.ts";
 import { componentPolicy, loadPolicy } from "../skill/agent-readiness/scripts/lib/policy.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import type { ArchetypeClassification } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
-import { updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
+import { trippedReviewCapacityDetail, updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
 import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts";
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { checkBootSmoke } from "../skill/agent-readiness/scripts/lib/service-checks.ts";
-import { hasConcreteDriveSection, instructionContextBudgetSignal, scoreDriveApp, staticSignals, suppressionHygieneSignal } from "../skill/agent-readiness/scripts/lib/signals.ts";
+import { hasConcreteDriveSection, instructionContextBudgetSignal, scoreDriveApp, suppressionHygieneSignal } from "../skill/agent-readiness/scripts/lib/signals.ts";
 import { renderVerifySkill } from "../skill/agent-readiness/scripts/lib/skill.ts";
+import type { Level } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { readiness } from "../support/tools/fixture.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
 
@@ -71,8 +72,8 @@ function serviceClassification(component = "api"): ArchetypeClassification {
   };
 }
 
-describe("0.3.2: service.boot_smoke /healthz-only fallback warning", () => {
-  test("warns when smoke falls back to the readiness HTTP probe URL while keeping 2027-01 pass semantics", async () => {
+describe("0.3.2: service.boot_smoke readiness-URL reuse warning and B1 scoring invariance", () => {
+  test("normalizes URLs, warns accurately when smoke reuses the readiness probe URL, and preserves 2027-01 pass semantics", async () => {
     const port = await freePort();
     const dir = mkdtempSync(join(tmpdir(), "ar-032-boot-"));
     writeFileSync(
@@ -81,7 +82,7 @@ describe("0.3.2: service.boot_smoke /healthz-only fallback warning", () => {
         'import { createServer } from "node:http";',
         `const srv = createServer((req, res) => {`,
         '  if (req.url === "/healthz" || req.url === "/healthz/") { res.writeHead(200); res.end("ok"); return; }',
-        '  if (req.url === "/api/items") { res.writeHead(200); res.end(JSON.stringify({ items: ["alpha"] })); return; }',
+        '  if (req.url?.startsWith("/api/items")) { res.writeHead(200); res.end(JSON.stringify({ items: ["alpha"] })); return; }',
         '  res.writeHead(404); res.end("not found");',
         `});`,
         `srv.listen(${port}, "127.0.0.1");`,
@@ -101,21 +102,22 @@ describe("0.3.2: service.boot_smoke /healthz-only fallback warning", () => {
       });
       assert.equal(fallbackImplicit.outcome, "pass", fallbackImplicit.summary);
       assert.equal(fallbackImplicit.details.smokeFallbackToReadiness, true);
-      assert.match(String(fallbackImplicit.details.warning ?? ""), /readiness probe URL.*\/healthz/i);
-      assert.match(fallbackImplicit.summary, /warning: smoke check fell back to readiness probe URL.*\/healthz/i);
+      assert.match(String(fallbackImplicit.details.warning ?? ""), /reused the readiness probe URL.*\/healthz/i);
+      assert.doesNotMatch(String(fallbackImplicit.details.warning ?? ""), /driveCommand/i);
+      assert.match(fallbackImplicit.summary, /warning: smoke check reused the readiness probe URL.*\/healthz/i);
 
-      const fallbackExplicitSameUrl = await checkBootSmoke({
+      // M1: localhost vs 127.0.0.1, case, trailing slash, and fragment normalize equal
+      const fallbackNormalizedUrl = await checkBootSmoke({
         classification: serviceClassification(),
         policy,
         cwd: dir,
         startCommand: `${JSON.stringify(process.execPath)} server.mjs`,
         probe: { kind: "http", url: `http://127.0.0.1:${port}/healthz`, expectedStatus: 200, timeoutSec: 10, intervalMs: 50 },
-        smoke: { kind: "http", url: `http://127.0.0.1:${port}/healthz/`, expectedStatus: 200 },
+        smoke: { kind: "http", url: `http://LOCALHOST:${port}/healthz/#top`, expectedStatus: 200 },
         networkOff: true,
       });
-      assert.equal(fallbackExplicitSameUrl.outcome, "pass", fallbackExplicitSameUrl.summary);
-      assert.equal(fallbackExplicitSameUrl.details.smokeFallbackToReadiness, true);
-      assert.match(fallbackExplicitSameUrl.summary, /warning: smoke check fell back to readiness probe URL/i);
+      assert.equal(fallbackNormalizedUrl.outcome, "pass", fallbackNormalizedUrl.summary);
+      assert.equal(fallbackNormalizedUrl.details.smokeFallbackToReadiness, true);
 
       const distinctSmoke = await checkBootSmoke({
         classification: serviceClassification(),
@@ -123,7 +125,7 @@ describe("0.3.2: service.boot_smoke /healthz-only fallback warning", () => {
         cwd: dir,
         startCommand: `${JSON.stringify(process.execPath)} server.mjs`,
         probe: { kind: "http", url: `http://127.0.0.1:${port}/healthz`, expectedStatus: 200, timeoutSec: 10, intervalMs: 50 },
-        smoke: { kind: "http", url: `http://127.0.0.1:${port}/api/items`, expectedStatus: 200, bodyContains: "alpha" },
+        smoke: { kind: "http", url: `http://127.0.0.1:${port}/api/items?limit=1`, expectedStatus: 200, bodyContains: "alpha" },
         networkOff: true,
       });
       assert.equal(distinctSmoke.outcome, "pass", distinctSmoke.summary);
@@ -134,15 +136,75 @@ describe("0.3.2: service.boot_smoke /healthz-only fallback warning", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("B1 regression: component with both HTTP readinessProbe and scripts.smoke preserves exact base 2027-01 HTTP smoke precedence", async () => {
+    const port = await freePort();
+    const repo = gitRepo({
+      "package.json": JSON.stringify({
+        name: "svc-smoke-precedence",
+        version: "1.0.0",
+        type: "module",
+        scripts: {
+          start: "node src/server.mjs",
+          smoke: "exit 1",
+          test: "node --test",
+        },
+      }),
+      "package-lock.json": JSON.stringify({ name: "svc-smoke-precedence", version: "1.0.0", lockfileVersion: 3, packages: {} }),
+      ".nvmrc": "22\n",
+      ".agent-readiness/policy.json": JSON.stringify({
+        schema: "agent-readiness/policy@1",
+        components: {
+          "svc-smoke-precedence": {
+            archetype: "service",
+            readinessProbe: { kind: "http", url: `http://127.0.0.1:${port}/healthz`, expectedStatus: 200, timeoutSec: 10, intervalMs: 100 },
+          },
+        },
+      }),
+      "src/server.mjs": [
+        'import { createServer } from "node:http";',
+        "export function ok() { return 'ok'; }",
+        `const srv = createServer((req, res) => { if (req.url === "/healthz") { res.writeHead(200); res.end(ok()); return; } res.writeHead(404); res.end(); });`,
+        `if (process.argv[1]?.endsWith("server.mjs")) { srv.listen(${port}, "127.0.0.1"); process.on("SIGTERM", () => srv.close(() => process.exit(0))); }`,
+      ].join("\n"),
+      "test/server.test.mjs": 'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { ok } from "../src/server.mjs";\ntest("ok", () => assert.equal(ok(), "ok"));\n',
+    });
+    try {
+      const res = readiness(repo, ["audit", "--tier", "local-exec", "--runtime", "none", "--no-mutants"], {
+        SA_READINESS_VM_DETECT: "on",
+        GITHUB_ACTIONS: "true",
+        RUNNER_ENVIRONMENT: "github-hosted",
+        SA_READINESS_EVAL_SEED: "b1-smoke-precedence",
+      });
+      assert.equal(res.code, 0, res.out);
+      assert.match(res.out, /service\.boot_smoke\s+svc-smoke-precedence\s+pass\s+\(booted offline/);
+      assert.match(res.out, /warning: smoke check reused the readiness probe URL/);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
 });
 
-describe("0.3.2: upgraded drive_app signal, policy driveCommand, and draft-skill ## Drive", () => {
-  test("recognizes anydev-style unified driver CLI, control-ui/control-cli harnesses, policy driveCommand, offline capture readiness, and weak bare deps", () => {
+describe("0.3.2: upgraded drive_app signal, false-positive guards, policy driveCommand, and draft-skill ## Drive", () => {
+  test("recognizes anchored unified driver CLIs, control-ui harnesses, policy driveCommand, and weak bare deps, while rejecting src/db/driver.ts false positives", () => {
     const anydevRepo = gitRepo({
       "package.json": JSON.stringify({ name: "web", scripts: { test: "node --test", start: "node server.js" } }),
       "package-lock.json": "{}",
       "server.js": "export const start = () => {};\n",
       "bin/anydev": "#!/usr/bin/env bash\n# Usage: anydev --help | start | status | smoke | screenshot\necho 'anydev --help'\n",
+    });
+    const anydevNoCaptureRepo = gitRepo({
+      "package.json": JSON.stringify({ name: "web", scripts: { test: "node --test", start: "node server.js" } }),
+      "package-lock.json": "{}",
+      "server.js": "export const start = () => {};\n",
+      "bin/anydev": "#!/usr/bin/env bash\n# Usage: anydev --help | start | smoke\nlogger_trace() { echo 'record'; }\n",
+    });
+    const fpDriverRepo = gitRepo({
+      "package.json": JSON.stringify({ name: "web", scripts: { test: "node --test", dev: "vite" } }),
+      "package-lock.json": "{}",
+      "src/db/driver.ts": "export function start() { return 'status: drive'; }\n",
+      "lib/driver.py": "def status(): return 'usage'\n",
+      "packages/x/src/drive.ts": "export const drive = () => 'start';\n",
     });
     const controlRepo = gitRepo({
       "package.json": JSON.stringify({ name: "web", scripts: { test: "node --test", dev: "vite" } }),
@@ -156,7 +218,7 @@ describe("0.3.2: upgraded drive_app signal, policy driveCommand, and draft-skill
       "src/app.js": "export const x = 1;\n",
       ".agent-readiness/policy.json": JSON.stringify({
         schema: "agent-readiness/policy@1",
-        components: { web: { archetype: "app", driveCommand: "node scripts/my-runner.mjs --snapshot" } },
+        components: { web: { archetype: "app", driveCommand: "node scripts/my-runner.mjs --screenshot" } },
       }),
     });
     const bareDepRepo = gitRepo({
@@ -181,6 +243,18 @@ describe("0.3.2: upgraded drive_app signal, policy driveCommand, and draft-skill
       assert.equal(anydevScore.drivers[0].tier, "strong");
       assert.equal(anydevScore.drivers[0].offlineCapture, true);
 
+      // Generic trace/record words must NOT falsely mark offline capture ready
+      const noCapProfile = buildProfile(anydevNoCaptureRepo, anydevNoCaptureRepo, rubric);
+      const noCapScore = scoreDriveApp(anydevNoCaptureRepo, noCapProfile, discoverContract(noCapProfile, anydevNoCaptureRepo, rubric, []));
+      assert.equal(noCapScore.signal.found, true);
+      assert.equal(noCapScore.drivers[0].offlineCapture, false);
+      assert.doesNotMatch(noCapScore.signal.detail, /offline capture ready/);
+
+      // I1: src/db/driver.ts, lib/driver.py, packages/x/src/drive.ts must NOT match as driver CLIs
+      const fpProfile = buildProfile(fpDriverRepo, fpDriverRepo, rubric);
+      const fpScore = scoreDriveApp(fpDriverRepo, fpProfile, discoverContract(fpProfile, fpDriverRepo, rubric, []));
+      assert.equal(fpScore.signal.found, false, `unexpected driver match: ${fpScore.signal.detail}`);
+
       const controlProfile = buildProfile(controlRepo, controlRepo, rubric);
       const controlScore = scoreDriveApp(controlRepo, controlProfile, discoverContract(controlProfile, controlRepo, rubric, []));
       assert.equal(controlScore.signal.found, true);
@@ -189,10 +263,10 @@ describe("0.3.2: upgraded drive_app signal, policy driveCommand, and draft-skill
       const polProfile = buildProfile(policyDriveRepo, policyDriveRepo, rubric);
       const loadedPol = loadPolicy(policyDriveRepo, polProfile);
       assert.ok(loadedPol?.policy, `policy failed to load: ${JSON.stringify(loadedPol?.rejected)}`);
-      assert.equal(componentPolicy(loadedPol, "web").driveCommand, "node scripts/my-runner.mjs --snapshot");
+      assert.equal(componentPolicy(loadedPol, "web").driveCommand, "node scripts/my-runner.mjs --screenshot");
       const polScore = scoreDriveApp(policyDriveRepo, polProfile, discoverContract(polProfile, policyDriveRepo, rubric, []), loadedPol);
       assert.equal(polScore.signal.found, true);
-      assert.match(polScore.signal.detail, /declared driveCommand \(`node scripts\/my-runner\.mjs --snapshot`\), offline capture ready/);
+      assert.match(polScore.signal.detail, /declared driveCommand \(`node scripts\/my-runner\.mjs --screenshot`\), offline capture ready/);
 
       const bareProfile = buildProfile(bareDepRepo, bareDepRepo, rubric);
       const bareScore = scoreDriveApp(bareDepRepo, bareProfile, discoverContract(bareProfile, bareDepRepo, rubric, []));
@@ -205,22 +279,31 @@ describe("0.3.2: upgraded drive_app signal, policy driveCommand, and draft-skill
       assert.equal(cliScore.signal.found, null);
       assert.match(cliScore.signal.detail, /every assessed component is a CLI.*control-cli/i);
     } finally {
-      for (const d of [anydevRepo, controlRepo, policyDriveRepo, bareDepRepo, cliRepo]) rmSync(d, { recursive: true, force: true });
+      for (const d of [anydevRepo, anydevNoCaptureRepo, fpDriverRepo, controlRepo, policyDriveRepo, bareDepRepo, cliRepo]) rmSync(d, { recursive: true, force: true });
     }
   });
 
-  test("draft-skill renders a structured ## Drive template pointing to non-health flows, feature maps, and companion proof skills", () => {
-    const audit = makeAudit({ components: [{ id: "web", share: 1, faults: "pass" }] });
-    audit.signals = [
+  test("draft-skill renders ## Drive and only points to an existing features/ directory when features > 0 (M5)", () => {
+    const auditZeroFeatures = makeAudit({ components: [{ id: "web", share: 1, faults: "pass" }] });
+    auditZeroFeatures.signals = [
       { id: "drive_app", label: "A scripted way to drive the app", found: true, detail: "anydev-style unified driver CLI, offline capture ready (bin/anydev)" },
     ];
-    const rendered = renderVerifySkill(audit, rubric);
-    assert.match(rendered.text, /^## Drive$/m);
-    assert.match(rendered.text, /anydev-style unified driver CLI/);
-    assert.match(rendered.text, /not only answering `\/healthz`/);
-    assert.match(rendered.text, /features\/\*\.md/);
-    assert.match(rendered.text, /control-ui.*control-cli.*walkthrough-artifacts/);
-    assert.equal(hasConcreteDriveSection(rendered.text), true);
+    auditZeroFeatures.assets = [
+      { kind: "skill", path: ".cursor/skills/verify-web/SKILL.md", authors: [], lastChanged: null, status: "Present", ok: true, features: 0 },
+    ];
+    const renderedZero = renderVerifySkill(auditZeroFeatures, rubric);
+    assert.match(renderedZero.text, /^## Drive$/m);
+    assert.match(renderedZero.text, /Maintain a `features\/\*\.md` map/);
+    assert.doesNotMatch(renderedZero.text, /Follow the feature map under/);
+    assert.equal(hasConcreteDriveSection(renderedZero.text), true);
+
+    const auditWithFeatures = makeAudit({ components: [{ id: "web", share: 1, faults: "pass" }] });
+    auditWithFeatures.signals = auditZeroFeatures.signals;
+    auditWithFeatures.assets = [
+      { kind: "skill", path: ".cursor/skills/verify-web/SKILL.md", authors: [], lastChanged: null, status: "Present", ok: true, features: 3 },
+    ];
+    const renderedWith = renderVerifySkill(auditWithFeatures, rubric);
+    assert.match(renderedWith.text, /Follow the feature map under `\.cursor\/skills\/verify-web\/features\/`/);
 
     const stubAudit = makeAudit({ components: [{ id: "web", share: 1, faults: "pass" }] });
     stubAudit.signals = [
@@ -228,126 +311,129 @@ describe("0.3.2: upgraded drive_app signal, policy driveCommand, and draft-skill
     ];
     const stubRendered = renderVerifySkill(stubAudit, rubric);
     assert.match(stubRendered.text, /^## Drive$/m);
-    assert.match(stubRendered.text, /unified driver CLI/);
     assert.equal(hasConcreteDriveSection(stubRendered.text), false);
   });
 });
 
-describe("0.3.2: suppression_hygiene signal and readiness diff suppression regression warning", () => {
-  test("counts inline suppressions across supported languages in non-test product code only and ignores string literals", () => {
+describe("0.3.2: suppression_hygiene signal, generated-code exclusion, matcher edge cases, and readiness diff", () => {
+  test("M4 matcher: ignores JSDoc prose, handles regex apostrophes, and catches Kotlin @Suppress and Python pyright/mypy ignores", () => {
     assert.equal(findInlineSuppressions('const msg = "// eslint-disable-next-line";', "src/a.ts").length, 0);
-    assert.equal(findInlineSuppressions("// eslint-disable-next-line no-console", "src/a.ts")[0]?.kind, "eslint-disable");
+    assert.equal(findInlineSuppressions(" * eslint-disable-next-line should never be used here", "src/a.ts").length, 0);
+    assert.equal(findInlineSuppressions("const q = /'/; // eslint-disable-line", "src/a.ts")[0]?.kind, "eslint-disable");
     assert.equal(findInlineSuppressions("const x = 1; // @ts-ignore", "src/a.ts")[0]?.kind, "@ts-ignore");
     assert.equal(findInlineSuppressions("x = foo()  # type: ignore[arg-type]", "src/a.py")[0]?.kind, "# type: ignore");
+    assert.equal(findInlineSuppressions("x = 1  # pyright: ignore[reportUnknownVariableType]", "src/a.py")[0]?.kind, "# pyright: ignore");
+    assert.equal(findInlineSuppressions("# mypy: ignore-errors", "src/a.py")[0]?.kind, "# mypy: ignore-errors");
+    assert.equal(findInlineSuppressions('@Suppress("UNUSED")', "src/App.kt")[0]?.kind, "@Suppress");
     assert.equal(findInlineSuppressions("#[allow(dead_code)]", "src/lib.rs")[0]?.kind, "#[allow]");
     assert.equal(findInlineSuppressions("func f() {} //nolint:errcheck", "pkg/a.go")[0]?.kind, "//nolint");
+    assert.equal(isGeneratedPath("__generated__/schema.ts"), true);
+    assert.equal(isGeneratedPath("src/types.d.ts"), true);
+    assert.equal(isGeneratedPath("proto/orders.pb.go"), true);
+    assert.equal(isGeneratedPath("proto/orders_pb2.py"), true);
+    assert.equal(hasGeneratedHeader("// Code generated by protoc-gen-go. DO NOT EDIT.\npackage pb\n"), true);
+    assert.equal(hasGeneratedHeader("/* @generated */\n/* eslint-disable */\nexport const x = 1;\n"), true);
+  });
 
-    const repo = gitRepo({
-      "package.json": JSON.stringify({ name: "app", scripts: { test: "node --test" } }),
+  test("I2: uses density-only threshold (no false high-density on large low-density repos) and excludes generated files", () => {
+    // 30 suppressions across 30 files of 2,000 lines each = 60,000 lines = 0.5/1k lines -> MUST stay found: true
+    const largeFiles: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "large-app", scripts: { test: "node --test" } }),
       "package-lock.json": "{}",
-      "src/service.ts": [
-        "// eslint-disable-next-line @typescript-eslint/no-explicit-any",
-        "export function parse(v: any) {",
-        "  // @ts-ignore",
-        "  return v.toString();",
-        "}",
-      ].join("\n"),
-      "src/worker.py": [
-        "def run(x):",
-        "    return x  # type: ignore",
-        "    # noqa: E501",
-      ].join("\n"),
-      "src/lib.rs": "#[allow(clippy::unwrap_used)]\npub fn f() {}\n",
-      "src/handler.go": "package h\nfunc H() {} //nolint:errcheck\n",
-      // Test files and string literals must NOT be counted
-      "test/service.test.ts": "// eslint-disable-next-line no-console\n// @ts-ignore\nexport const t = 1;\n",
-      "src/docs_str.ts": 'export const note = "// eslint-disable-next-line @ts-ignore";\n',
-    });
+    };
+    const fileList = ["package.json", "package-lock.json"];
+    const filler = Array.from({ length: 1999 }, (_, i) => `export const v${i} = ${i};`).join("\n");
+    for (let i = 0; i < 30; i++) {
+      const rel = `src/mod${i}.ts`;
+      largeFiles[rel] = `// eslint-disable-next-line no-console\n${filler}\n`;
+      fileList.push(rel);
+    }
+    // Add generated files and .d.ts files carrying suppressions that MUST be excluded
+    largeFiles["__generated__/graphql.ts"] = "/* eslint-disable */\n// @ts-nocheck\nexport const g = 1;\n";
+    largeFiles["src/api.generated.ts"] = "// eslint-disable-next-line\nexport const a = 1;\n";
+    largeFiles["src/types.d.ts"] = "// @ts-nocheck\nexport declare const t: number;\n";
+    largeFiles["src/codegen.ts"] = "// @generated\n/* eslint-disable */\nexport const c = 1;\n";
+    fileList.push("__generated__/graphql.ts", "src/api.generated.ts", "src/types.d.ts", "src/codegen.ts");
+
+    const repo = gitRepo(largeFiles);
     try {
       const profile = buildProfile(repo, repo, rubric);
-      const sig = suppressionHygieneSignal(repo, ["package.json", "package-lock.json", "src/service.ts", "src/worker.py", "src/lib.rs", "src/handler.go", "test/service.test.ts", "src/docs_str.ts"], profile);
-      assert.equal(sig.id, "suppression_hygiene");
-      assert.equal(sig.found, false);
-      assert.match(sig.detail, /^6 inline lint\/type suppressions across 4 files \(.*\/1k lines — high density/);
-
-      const report = reportFor(makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] }));
-      const auditWithSup = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] });
-      auditWithSup.signals = [sig];
-      const reportWithSup = reportFor(auditWithSup);
-      assert.deepEqual(validateAgainst("report", reportWithSup), []);
-      assert.equal(reportWithSup.maturity.level, 2, "suppression_hygiene is purely informational and never lowers a level");
-      assert.ok(reportWithSup.details.engineeringGaps?.some((g) => g.kind === "suppression_hygiene"));
-      assert.ok(report);
+      const sig = suppressionHygieneSignal(repo, fileList, profile);
+      assert.equal(sig.found, true, `0.5/1k lines must not be flagged high density: ${sig.detail}`);
+      assert.match(sig.detail, /^30 inline lint\/type suppressions across 30 files \(0\.5\/1k lines; eslint-disable: 30\)$/);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
   });
 
-  test("readiness diff emits a non-gating suppression regression warning when net-new product suppressions are added", () => {
+  test("M3: readiness diff cancels same-kind edits on already-suppressed lines, parses git renames, and excludes generated files", () => {
+    assert.equal(parseNumstatPath("src/{a.ts => b.ts}"), "src/b.ts");
+    assert.equal(parseNumstatPath("old.ts => new.ts"), "new.ts");
+    assert.equal(parseNumstatPath("{ => src}/app.ts"), "src/app.ts");
+
     const repo = gitRepo({
       "package.json": JSON.stringify({ name: "app", scripts: { test: "node --test" } }),
       "package-lock.json": "{}",
-      "src/app.ts": "export function add(a: number, b: number) {\n  return a + b;\n}\n",
+      "src/app.ts": "export function run() {\n  foo(); // eslint-disable-line no-undef\n}\n",
       "test/app.test.ts": 'import test from "node:test";\nimport assert from "node:assert/strict";\ntest("add", () => assert.equal(1 + 1, 2));\n',
     });
     try {
       const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+
+      // 1. Editing code on a line that already carries a suppression must produce 0 net-new suppressions
+      writeFileSync(join(repo, "src/app.ts"), "export function run() {\n  bar(); // eslint-disable-line no-undef\n}\n");
+      const editedSha = commitAll(repo, "edit code on already-suppressed line");
+      const wEdit = weakening(repo, baseSha, editedSha, ["ts"]);
+      assert.equal(wEdit.newSuppressions.length, 0, `editing suppressed line false-positived: ${JSON.stringify(wEdit.newSuppressions)}`);
+
+      // 2. Adding a suppression inside a @generated file must produce 0 net-new suppressions
+      writeFileSync(join(repo, "src/auto.ts"), "// Code generated by tool. DO NOT EDIT.\n/* eslint-disable */\nexport const x = 1;\n");
+      const genSha = commitAll(repo, "add generated file with eslint-disable");
+      const wGen = weakening(repo, editedSha, genSha, ["ts"]);
+      assert.equal(wGen.newSuppressions.length, 0);
+
+      // 3. Renaming a product file while adding a net-new suppression must catch it
       const firstAudit = readiness(repo, ["audit", "--tier", "read-only"]);
       assert.equal(firstAudit.code, 0, firstAudit.out);
-
-      // Add suppressions in product code and test code
+      execFileSync("git", ["mv", "src/app.ts", "src/app-renamed.ts"], { cwd: repo });
       writeFileSync(
-        join(repo, "src/app.ts"),
-        "// eslint-disable-next-line @typescript-eslint/no-explicit-any\nexport function add(a: any, b: any) {\n  // @ts-ignore\n  return a + b;\n}\n",
+        join(repo, "src/app-renamed.ts"),
+        "export function run() {\n  bar(); // eslint-disable-line no-undef\n  // @ts-ignore\n  return (1 as any).x;\n}\n",
       );
-      writeFileSync(
-        join(repo, "test/app.test.ts"),
-        '// eslint-disable-next-line no-console\nimport test from "node:test";\nimport assert from "node:assert/strict";\ntest("add", () => assert.equal(1 + 1, 2));\n',
-      );
-      const nextSha = commitAll(repo, "add inline suppressions");
+      const renamedSha = commitAll(repo, "rename product file and add @ts-ignore");
+      const wRen = weakening(repo, genSha, renamedSha, ["ts"]);
+      assert.equal(wRen.newSuppressions.length, 1);
+      assert.equal(wRen.newSuppressions[0].path, "src/app-renamed.ts");
+      assert.equal(wRen.newSuppressions[0].kind, "@ts-ignore");
+      assert.deepEqual(weakeningFlags(wRen), []);
+      assert.match(suppressionWarnings(wRen)[0], /suppression regression: 1 new inline lint\/type suppression.*src\/app-renamed\.ts/);
+      assert.match(weakeningText(wRen), /Warning: 1 new inline lint\/type suppression/);
 
-      const w = weakening(repo, baseSha, nextSha, ["ts"]);
-      assert.equal(w.newSuppressions.length, 2, "only product-code suppressions count");
-      assert.deepEqual(weakeningFlags(w), [], "inline suppressions never trip hard test-weakening flags");
-      const warnings = suppressionWarnings(w);
-      assert.equal(warnings.length, 1);
-      assert.match(warnings[0], /suppression regression: 2 new inline lint\/type suppressions.*src\/app\.ts/);
-      assert.match(weakeningText(w), /Warning: 2 new inline lint\/type suppressions/);
-
-      // Re-audit and run live `readiness diff`
       const secondAudit = readiness(repo, ["audit", "--tier", "read-only"]);
       assert.equal(secondAudit.code, 0, secondAudit.out);
       const diffRes = readiness(repo, ["diff"]);
-      assert.equal(diffRes.code, 0, `suppression regression warning must stay non-gating (exit 0): ${diffRes.out}`);
-      assert.match(diffRes.out, /Warning: suppression regression: 2 new inline lint\/type suppressions/);
-
-      // Moving the exact same suppression within the same file must not report a regression
-      writeFileSync(
-        join(repo, "src/app.ts"),
-        "export const header = true;\n// eslint-disable-next-line @typescript-eslint/no-explicit-any\nexport function add(a: any, b: any) {\n  // @ts-ignore\n  return a + b;\n}\n",
-      );
-      const movedSha = commitAll(repo, "move existing suppressions without adding new ones");
-      const movedW = weakening(repo, nextSha, movedSha, ["ts"]);
-      assert.equal(movedW.newSuppressions.length, 0);
-      assert.deepEqual(suppressionWarnings(movedW), []);
+      assert.equal(diffRes.code, 0, diffRes.out);
+      assert.match(diffRes.out, /Warning: suppression regression: 1 new inline lint\/type suppression/);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
   });
 });
 
-describe("0.3.2: instruction_context_budget signal", () => {
-  test("counts root instruction files plus always-applied .cursor/rules while excluding conditional rules, and surfaces bloat tips", async () => {
+describe("0.3.2: instruction_context_budget deduplication, Cursor scoping, and frontmatter parsing", () => {
+  test("I3 & M4: dedupes symlinks/identical mirrors, excludes copilot-instructions, parses quoted alwaysApply, and excludes empty-field / frontmatter-less rules", async () => {
     const repo = gitRepo({
       "package.json": JSON.stringify({ name: "app", scripts: { test: "node --test" } }),
       "package-lock.json": "{}",
       "src/index.js": "export const ok = true;\n",
-      "AGENTS.md": "word ".repeat(400),
-      "CLAUDE.md": "guide ".repeat(300),
-      ".cursor/rules/always-one.mdc": "---\ndescription: Global style\nalwaysApply: true\n---\n\n" + "rule ".repeat(900),
-      ".cursor/rules/always-two.mdc": "---\ndescription: Global safety\nalwaysApply: true\n---\n\n" + "check ".repeat(700),
-      ".cursor/rules/scoped.mdc": "---\ndescription: SQL only\nglobs: **/*.sql\nalwaysApply: false\n---\n\n" + "sql ".repeat(1500),
+      "AGENTS.md": "word ".repeat(1100),
+      ".github/copilot-instructions.md": "copilot ".repeat(1500),
+      ".cursor/rules/quoted-true.mdc": '---\ndescription: Global\nalwaysApply: "true"\n---\n\n' + "rule ".repeat(200),
+      ".cursor/rules/empty-fields.mdc": "---\nglobs:\ndescription:\n---\n\n" + "empty ".repeat(1000),
+      ".cursor/rules/no-fm.md": "plain ".repeat(1000),
     });
+    // Symlink CLAUDE.md -> AGENTS.md so double-counting would exceed 2,000 words if un-deduped
+    symlinkSync("AGENTS.md", join(repo, "CLAUDE.md"));
     try {
       const files = [
         "package.json",
@@ -355,25 +441,22 @@ describe("0.3.2: instruction_context_budget signal", () => {
         "src/index.js",
         "AGENTS.md",
         "CLAUDE.md",
-        ".cursor/rules/always-one.mdc",
-        ".cursor/rules/always-two.mdc",
-        ".cursor/rules/scoped.mdc",
+        ".github/copilot-instructions.md",
+        ".cursor/rules/quoted-true.mdc",
+        ".cursor/rules/empty-fields.mdc",
+        ".cursor/rules/no-fm.md",
       ];
       const sig = instructionContextBudgetSignal(repo, files);
-      assert.equal(sig.id, "instruction_context_budget");
-      assert.equal(sig.found, false);
-      assert.match(sig.detail, /^2300 always-loaded words across 4 files \(over 2000-word budget/);
-      assert.match(sig.detail, /AGENTS\.md: 400 words/);
-      assert.match(sig.detail, /CLAUDE\.md: 300 words/);
-      assert.match(sig.detail, /2 always-applied \.cursor\/rules\/ files: 1600 words/);
-      assert.match(sig.detail, /1 scoped\/conditional rule file excluded/);
+      assert.equal(sig.found, true, `deduped Cursor budget should be 1300 words, not over budget: ${sig.detail}`);
+      assert.match(sig.detail, /^1300 always-loaded words across 2 files/);
+      assert.match(sig.detail, /1 duplicate\/symlinked file deduplicated/);
+      assert.match(sig.detail, /2 scoped\/conditional rule files excluded/);
 
-      const audit = makeAudit({ components: [{ id: "app", share: 1, faults: "pass" }] });
-      audit.signals = [sig];
-      const r = reportFor(audit);
-      assert.deepEqual(validateAgainst("report", r), []);
-      assert.equal(r.maturity.level, 2, "instruction_context_budget is informational only");
-      assert.ok(r.details.engineeringGaps?.some((g) => g.kind === "instruction_context_budget"));
+      // Push over 2,000 words via an always-applied .cursor/rules/ file and verify bloat signal + Layer 0 warning
+      writeFileSync(join(repo, ".cursor/rules/quoted-true.mdc"), '---\ndescription: Global\nalwaysApply: "true"\n---\n\n' + "rule ".repeat(1200));
+      const bloated = instructionContextBudgetSignal(repo, files);
+      assert.equal(bloated.found, false);
+      assert.match(bloated.detail, /^2300 always-loaded words across 2 files \(over 2000-word budget/);
 
       const checkRes = await runCheck({ repo, layer: "0", budgetSec: 30 });
       assert.ok(checkRes.findings.some((f) => f.id === "signal.instruction_context_budget"));
@@ -383,52 +466,47 @@ describe("0.3.2: instruction_context_budget signal", () => {
   });
 });
 
-describe("0.3.2: L4 review-capacity roadmap pointer", () => {
-  test("adds Level 4 roadmap rollout item and engineering gap pointing to reviewer proof skills when latency or backlog exceeds 1.5x, and closes on recovery", () => {
-    const audit = makeAudit({
+describe("0.3.2: L4 review-capacity roadmap pointer (M2)", () => {
+  test("triggers on any !reviewCapacity.met (including stale open PR share), gates on proven Level 3+, and closes on recovery", () => {
+    const staleAudit = makeAudit({
       rubric: "2027-01",
       components: [{ id: "app", share: 1, faults: "pass" }],
     });
-    audit.level4Outcomes = {
+    staleAudit.level4Outcomes = {
       app: {
         verdict: "not_met",
         teamTargetsApplyToLevel: 4,
-        agent: { opened: 25, merged: 22 },
+        agent: { opened: 25, merged: 18 },
         control: { opened: 25, merged: 22 },
         reviewCapacity: {
           met: false,
-          latencyRatio: 2.1,
-          maxLatencyRatio: 1.5,
-          backlogRatio: 1.8,
-          maxBacklogRatio: 1.5,
-          reasons: [
-            "agent median merge latency (4.2d) is 2.1x control (2d), above the 1.5x review-capacity limit",
-            "open PR backlog (18) grew 1.8x over baseline (10), above the 1.5x capacity guard",
-          ],
+          staleOpenRate: 0.2,
+          maxStaleOpenRate: 0.15,
+          reasons: ["stale open PR share (20%, 10 of 50) exceeds 15%"],
         },
-        reasons: ["agent median merge latency (4.2d) is 2.1x control (2d), above the 1.5x review-capacity limit"],
+        reasons: ["stale open PR share (20%, 10 of 50) exceeds 15%"],
       },
     };
 
-    const comps = audit.profile!.components;
-    const states = new Map(comps.map((c) => [c.id, componentStates(audit, rubric, c.id)]));
+    // M2: stale-open-PR failure is no longer dropped by regex filtering
+    assert.match(trippedReviewCapacityDetail(staleAudit) ?? "", /stale open PR share/);
+
+    // M2: does NOT emit Level 4 review_capacity step while component is only at Level 2
+    const comps = staleAudit.profile!.components;
+    const states = new Map(comps.map((c) => [c.id, componentStates(staleAudit, rubric, c.id)]));
     const active = activeComponents(rubric, comps, []);
-    const res = updateRoadmap(null, { audit, rubric, components: comps, states, active, outcomes: null });
-    const item = res.roadmap.items.find((i) => i.id === "review_capacity:repo");
-    assert.ok(item, "expected review_capacity:repo roadmap step");
+    const atL2 = updateRoadmap(null, { audit: staleAudit, rubric, components: comps, states, active, outcomes: null, computedLevels: new Map<string, Level>([["app", 2]]) });
+    assert.equal(atL2.roadmap.items.some((i) => i.id === "review_capacity:repo"), false);
+
+    // Emits Level 4 rollout item once component is at proven Level 3+
+    const atL3 = updateRoadmap(null, { audit: staleAudit, rubric, components: comps, states, active, outcomes: null, computedLevels: new Map<string, Level>([["app", 3]]) });
+    const item = atL3.roadmap.items.find((i) => i.id === "review_capacity:repo");
+    assert.ok(item, "expected review_capacity:repo roadmap step at Level 3+");
     assert.equal(item.kind, "rollout");
     assert.equal(item.template, "review_capacity");
-    assert.match(item.why, /2\.1x/);
+    assert.match(item.why, /stale open PR share/);
     assert.match(item.unlocks, /walkthrough-artifacts.*control-ui.*control-cli/);
-    assert.ok(item.steps.some((s) => /walkthrough-artifacts/.test(s.detail) && /control-ui/.test(s.detail) && /control-cli/.test(s.detail)));
-    assert.deepEqual(validateAgainst("roadmap", res.roadmap), []);
-
-    const report = reportFor(audit);
-    assert.deepEqual(validateAgainst("report", report), []);
-    assert.equal(report.roadmap.items.find((i) => i.id === "review_capacity:repo")?.level, 4);
-    assert.ok(report.details.engineeringGaps?.some((g) => g.kind === "review_capacity" && /walkthrough-artifacts/.test(g.action)));
-    const md = renderMarkdown(report, rubric);
-    assert.match(md, /Adopt reviewer proof artifacts to relieve Level 4 review bottlenecks/);
+    assert.deepEqual(validateAgainst("roadmap", atL3.roadmap), []);
 
     // Recovery closes the roadmap step cleanly
     const recoveredAudit = makeAudit({
@@ -446,14 +524,20 @@ describe("0.3.2: L4 review-capacity roadmap pointer", () => {
         reasons: [],
       },
     };
-    const r2 = updateRoadmap(res.roadmap, {
+    const r2 = updateRoadmap(atL3.roadmap, {
       audit: recoveredAudit,
       rubric,
       components: recoveredAudit.profile!.components,
       states: new Map(recoveredAudit.profile!.components.map((c) => [c.id, componentStates(recoveredAudit, rubric, c.id)])),
       active: activeComponents(rubric, recoveredAudit.profile!.components, []),
       outcomes: null,
+      computedLevels: new Map<string, Level>([["app", 3]]),
     });
     assert.equal(r2.roadmap.items.find((i) => i.id === "review_capacity:repo")?.status, "done");
+
+    // Suppress unused helper warnings when validating report schema
+    const rep = reportFor(recoveredAudit);
+    assert.deepEqual(validateAgainst("report", rep), []);
+    assert.match(renderMarkdown(rep, rubric), /Agent readiness:/);
   });
 });

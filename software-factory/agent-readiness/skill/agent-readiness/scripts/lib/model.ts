@@ -2301,13 +2301,14 @@ function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
     });
   }
 
-  const reviewCapDetail = trippedReviewCapacityDetail(audit, input.active);
+  const anyAtLevel3Plus = assessed.some((c) => input.active.has(c.id) && (input.levels.get(c.id)?.level ?? 0) >= 3);
+  const reviewCapDetail = anyAtLevel3Plus ? trippedReviewCapacityDetail(audit, input.active) : null;
   if (reviewCapDetail) {
     gaps.push({
       id: "eng:review_capacity",
       kind: "review_capacity",
       title: "Adopt reviewer proof artifacts to compress Level 4 review latency",
-      why: `Observed Level 4 review capacity exceeded its 1.5x guard (${reviewCapDetail}).`,
+      why: `Observed Level 4 review capacity exceeded its guard (${reviewCapDetail}).`,
       payoff: "Compresses human review turnaround and prevents open PR backlog from bottlenecking autonomous throughput.",
       action: "Have agents attach compact offline proof artifacts via `walkthrough-artifacts`, `control-ui`, and `control-cli`, backed by `.cursor/skills/verify-<app>/features/*.md` feature maps.",
     });

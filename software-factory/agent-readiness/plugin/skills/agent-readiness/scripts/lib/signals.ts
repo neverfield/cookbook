@@ -1,12 +1,13 @@
+import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { verifySkills } from "./assets.ts";
 import { isNonProductPath, isTestFile } from "./languages/test-paths.ts";
-import { PRODUCT_SOURCE_EXT, findInlineSuppressions } from "./patterns.ts";
+import { PRODUCT_SOURCE_EXT, findInlineSuppressions, hasGeneratedHeader, isGeneratedPath } from "./patterns.ts";
 import type { LoadedPolicy } from "./policy.ts";
 import { POLICY_FILE, componentPolicy } from "./policy.ts";
 import { classifyProfileArchetypes, extractPyprojectRuntimeDeps, readPackageJson } from "./profile.ts";
 import type { ContractCommand, Profile, Signal } from "./types.ts";
-import { listFiles, ownSkillPath, readText, wordCount } from "./util.ts";
+import { listFiles, ownSkillPath, readText, sha256, wordCount } from "./util.ts";
 
 // Static signals for part 4. They inform; none sets a level. Only drive_app adds a roadmap item, a
 // later rollout step for a component already at Level 2.
@@ -56,7 +57,6 @@ const ALWAYS_LOADED_WORD_BUDGET = 2000;
 const MAX_ALWAYS_APPLIED_RULES = 8;
 const HIGH_SUPPRESSION_PER_KLOC = 5;
 const HIGH_SUPPRESSION_MIN_COUNT = 3;
-const HIGH_SUPPRESSION_ABS_COUNT = 25;
 
 function envSignal(tree: string, files: string[]): Signal {
   const reads = new Set<string>();
@@ -179,11 +179,12 @@ const DRIVER_FILES: { re: RegExp; what: string; checkCapture?: boolean }[] = [
   { re: /(^|\/)wdio\.conf\.(m?[jt]s|cjs)$/, what: "WebdriverIO config", checkCapture: true },
   { re: /(^|\/)scripts?\/[^/]*smoke[^/]*\.(sh|m?[jt]s|cjs|py)$/i, what: "smoke script", checkCapture: true },
 ];
-const UNIFIED_CLI_FILE = /(^|\/)(?:(?:bin|scripts|tools)\/)?(?:anydev|devctl|appctl|app-cli|drive(?:r)?|verify-app)(?:\.(?:sh|bash|m?[jt]s|cjs|py))?$/i;
+// Unified driver CLIs must live at repo root or under bin/, scripts/, or tools/ (never under src/ or lib/).
+const UNIFIED_CLI_FILE = /^(?:(?:(?:packages|apps|services)\/[^/]+\/)?(?:bin|scripts|tools)\/)?(?:anydev|devctl|appctl|app-cli|drive(?:r)?|verify-app)(?:\.(?:sh|bash|m?[jt]s|cjs|py))?$/i;
 const UNIFIED_CLI_BIN_OR_SCRIPT = /^(?:anydev|devctl|appctl|app-cli|drive|app:drive|verify:app|dev:cli)$/i;
-const UNIFIED_CLI_SIGNAL = /--help|\b(?:usage|subcommands?|smoke|snapshot|screenshot|start|status|drive)\b/i;
+const UNIFIED_CLI_SIGNAL = /^#!|--help\b|\busage:[ \t]|\b(?:subcommands?|argparse|commander|yargs)\b|process\.argv|\bcase\s+"?\$1"?\s+in\b/im;
 const CONTROL_HARNESS_FILE = /(^|\/)(?:\.(?:cursor|claude|agents|github)\/skills\/(control-(?:ui|cli))\/SKILL\.md|(?:scripts|tools|bin)\/[^/]*(control-(?:ui|cli))[^/]*\.(?:sh|bash|m?[jt]s|cjs|py))$/i;
-const OFFLINE_CAPTURE_RE = /\b(?:screenshot|screenshots|aria-snapshot|snapshot|video|record(?:ing)?|trace|transcript|walkthrough|capture)\b/i;
+const OFFLINE_CAPTURE_RE = /\b(?:screenshot|screenshots|aria-snapshot|dom-snapshot|walkthrough-artifacts|record-?screen|playwright-cli|control-ui|control-cli)\b|\b(?:screenshot|video|trace)\s*:\s*["']?(?:on|retain-on-failure|only-on-failure|true)\b|\b(?:save|take|write|capture)[_-]?(?:screenshot|snapshot|transcript|recording)\b/i;
 const DRIVER_DEPS: Record<string, string> = { "@playwright/test": "Playwright", playwright: "Playwright", cypress: "Cypress", webdriverio: "WebdriverIO", puppeteer: "Puppeteer", "node-pty": "a terminal harness (node-pty)" };
 const PY_DRIVERS = /^\s*["']?(pytest-playwright|playwright|selenium|pexpect)\b/im;
 const DRIVER_SCRIPT = /^(e2e|test:e2e|smoke|test:smoke)$/;
@@ -398,25 +399,49 @@ function drivers(tree: string, files: string[], profile: Profile, policy: Loaded
 }
 
 export function instructionContextBudgetSignal(tree: string, files: string[]): Signal {
-  const rootFiles = ["AGENTS.md", "CLAUDE.md", ".cursorrules", ".github/copilot-instructions.md"].filter((f) => files.includes(f));
+  // Scope always-loaded context budget to Cursor-loaded root files and alwaysApply .cursor/rules/
+  // (excluding other harnesses such as .github/copilot-instructions.md). Deduplicate symlinked or
+  // byte-identical mirrors (such as CLAUDE.md -> AGENTS.md) so shared files are counted once.
+  const rootFiles = ["AGENTS.md", "CLAUDE.md", ".cursorrules"].filter((f) => files.includes(f));
   const ruleFiles = files.filter((f) => /^\.cursor\/rules\/.+\.(?:mdc|md)$/i.test(f));
 
   const alwaysLoaded: { path: string; words: number; isRule: boolean }[] = [];
+  const seenRealPaths = new Set<string>();
+  const seenHashes = new Set<string>();
+  let dedupedCount = 0;
   let conditionalRules = 0;
 
+  const tryCount = (relPath: string, body: string, isRule: boolean): void => {
+    const full = join(tree, relPath);
+    let real = full;
+    try {
+      real = realpathSync(full);
+    } catch {
+      // Keep logical path if realpath fails.
+    }
+    const digest = sha256(body.trim());
+    if (seenRealPaths.has(real) || seenHashes.has(digest)) {
+      dedupedCount++;
+      return;
+    }
+    seenRealPaths.add(real);
+    seenHashes.add(digest);
+    alwaysLoaded.push({ path: relPath, words: wordCount(body), isRule });
+  };
+
   for (const f of rootFiles) {
-    alwaysLoaded.push({ path: f, words: wordCount(readText(join(tree, f))), isRule: false });
+    tryCount(f, readText(join(tree, f)), false);
   }
   for (const f of ruleFiles) {
     const raw = readText(join(tree, f));
     const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     const fmText = fm?.[1] ?? "";
     const body = fm ? raw.slice(fm[0].length) : raw;
-    const explicitAlways = /^\s*alwaysApply\s*:\s*true\b/im.test(fmText);
-    const explicitConditional = /^\s*alwaysApply\s*:\s*false\b/im.test(fmText);
-    const scopedOrRequested = /^\s*(?:globs|description)\s*:\s*\S/im.test(fmText);
-    if (explicitAlways || (!explicitConditional && !scopedOrRequested)) {
-      alwaysLoaded.push({ path: f, words: wordCount(body), isRule: true });
+    // In Cursor, only rules with explicit `alwaysApply: true` in frontmatter are loaded on every turn;
+    // files with `alwaysApply: false`, globs/description, or no frontmatter are manual or conditional.
+    const explicitAlways = Boolean(fm) && /^\s*alwaysApply\s*:[ \t]*["']?true["']?[ \t]*$/im.test(fmText);
+    if (explicitAlways) {
+      tryCount(f, body, true);
     } else {
       conditionalRules++;
     }
@@ -443,7 +468,10 @@ export function instructionContextBudgetSignal(tree: string, files: string[]): S
   if (alwaysRules.length > 0) {
     parts.push(`${alwaysRules.length} always-applied .cursor/rules/ ${alwaysRules.length === 1 ? "file" : "files"}: ${rulesWords} words`);
   }
-  const condNote = conditionalRules > 0 ? `; ${conditionalRules} scoped/conditional rule ${conditionalRules === 1 ? "file" : "files"} excluded` : "";
+  const extraNotes: string[] = [];
+  if (dedupedCount > 0) extraNotes.push(`${dedupedCount} duplicate/symlinked ${dedupedCount === 1 ? "file" : "files"} deduplicated`);
+  if (conditionalRules > 0) extraNotes.push(`${conditionalRules} scoped/conditional rule ${conditionalRules === 1 ? "file" : "files"} excluded`);
+  const extraSuffix = extraNotes.length > 0 ? `; ${extraNotes.join("; ")}` : "";
   const overWords = totalWords > ALWAYS_LOADED_WORD_BUDGET;
   const overCount = alwaysRules.length > MAX_ALWAYS_APPLIED_RULES;
   const overBudget = overWords || overCount;
@@ -456,8 +484,8 @@ export function instructionContextBudgetSignal(tree: string, files: string[]): S
     label,
     found: !overBudget,
     detail: overBudget
-      ? `${totalWords} always-loaded words across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${reason}; ${parts.join(", ")}${condNote}); trim or ablate always-applied rules, scope them with globs, or promote mechanical rules to lint/CI`
-      : `${totalWords} always-loaded words across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${parts.join(", ")}${condNote})`,
+      ? `${totalWords} always-loaded words across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${reason}; ${parts.join(", ")}${extraSuffix}); trim or ablate always-applied rules, scope them with globs, or promote mechanical rules to lint/CI`
+      : `${totalWords} always-loaded words across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${parts.join(", ")}${extraSuffix})`,
   };
 }
 
@@ -466,7 +494,7 @@ export function suppressionHygieneSignal(tree: string, files: string[], profile:
   const inActiveScope = (rel: string) =>
     activeScopes.length === 0 || activeScopes.some((sp) => rel === sp || rel.startsWith(`${sp}/`));
   const productFiles = files.filter(
-    (f) => PRODUCT_SOURCE_EXT.test(f) && !isTestFile(f) && !isNonProductPath(f) && !isExcludedSignalPath(f, profile) && inActiveScope(f),
+    (f) => PRODUCT_SOURCE_EXT.test(f) && !isTestFile(f) && !isNonProductPath(f) && !isExcludedSignalPath(f, profile) && !isGeneratedPath(f) && inActiveScope(f),
   );
 
   const label = "Inline suppression hygiene";
@@ -474,13 +502,17 @@ export function suppressionHygieneSignal(tree: string, files: string[], profile:
     return { id: "suppression_hygiene", label, found: null, detail: "no non-test product source files scanned" };
   }
 
+  let scannedFiles = 0;
   let productLines = 0;
   let total = 0;
   let filesWith = 0;
   const byKind = new Map<string, number>();
 
   for (const f of productFiles) {
-    const lines = readText(join(tree, f)).split("\n");
+    const raw = readText(join(tree, f));
+    if (hasGeneratedHeader(raw)) continue;
+    scannedFiles++;
+    const lines = raw.split("\n");
     let fileHits = 0;
     for (const line of lines) {
       if (line.trim().length > 0) productLines++;
@@ -494,18 +526,18 @@ export function suppressionHygieneSignal(tree: string, files: string[], profile:
     if (fileHits > 0) filesWith++;
   }
 
-  if (productLines === 0) {
+  if (scannedFiles === 0 || productLines === 0) {
     return { id: "suppression_hygiene", label, found: null, detail: "no non-empty product source lines scanned" };
   }
 
   const perKloc = Math.round((total / productLines) * 10000) / 10;
-  const highDensity = (total >= HIGH_SUPPRESSION_MIN_COUNT && perKloc >= HIGH_SUPPRESSION_PER_KLOC) || total >= HIGH_SUPPRESSION_ABS_COUNT;
+  const highDensity = total >= HIGH_SUPPRESSION_MIN_COUNT && perKloc >= HIGH_SUPPRESSION_PER_KLOC;
   if (total === 0) {
     return {
       id: "suppression_hygiene",
       label,
       found: true,
-      detail: `0 inline lint/type suppressions across ${productFiles.length} product source ${productFiles.length === 1 ? "file" : "files"} (${productLines} lines)`,
+      detail: `0 inline lint/type suppressions across ${scannedFiles} product source ${scannedFiles === 1 ? "file" : "files"} (${productLines} lines)`,
     };
   }
 
