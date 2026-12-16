@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,6 +14,7 @@ import { findInlineSuppressions, hasGeneratedHeader, isGeneratedPath } from "../
 import { componentPolicy, loadPolicy } from "../skill/agent-readiness/scripts/lib/policy.ts";
 import { buildProfile } from "../skill/agent-readiness/scripts/lib/profile.ts";
 import type { ArchetypeClassification } from "../skill/agent-readiness/scripts/lib/profile.ts";
+import { commandConfigNote } from "../skill/agent-readiness/scripts/lib/model.ts";
 import { renderMarkdown } from "../skill/agent-readiness/scripts/lib/render.ts";
 import { trippedReviewCapacityDetail, updateRoadmap } from "../skill/agent-readiness/scripts/lib/roadmap.ts";
 import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
@@ -21,7 +22,7 @@ import { validateAgainst } from "../skill/agent-readiness/scripts/lib/schema.ts"
 import { componentStates } from "../skill/agent-readiness/scripts/lib/score.ts";
 import { checkBootSmoke } from "../skill/agent-readiness/scripts/lib/service-checks.ts";
 import { hasConcreteDriveSection, instructionContextBudgetSignal, scoreDriveApp, suppressionHygieneSignal } from "../skill/agent-readiness/scripts/lib/signals.ts";
-import { renderVerifySkill } from "../skill/agent-readiness/scripts/lib/skill.ts";
+import { renderVerifySkill, writeFiles } from "../skill/agent-readiness/scripts/lib/skill.ts";
 import type { Level } from "../skill/agent-readiness/scripts/lib/types.ts";
 import { readiness } from "../support/tools/fixture.ts";
 import { makeAudit, reportFor } from "./helpers.ts";
@@ -312,6 +313,93 @@ describe("0.3.2: upgraded drive_app signal, false-positive guards, policy driveC
     const stubRendered = renderVerifySkill(stubAudit, rubric);
     assert.match(stubRendered.text, /^## Drive$/m);
     assert.equal(hasConcreteDriveSection(stubRendered.text), false);
+
+    // Regression: real service.boot_smoke evidence rows carry no contractId; draft-skill must still populate ## Drive
+    const bootAudit = makeAudit({ components: [{ id: "svc", share: 1, faults: "pass" }] });
+    bootAudit.contract.push({
+      id: "cmd-svc-start",
+      kind: "start",
+      component: "svc",
+      cwd: ".",
+      command: "node src/server.mjs",
+      source: "package.json scripts.start",
+      reason: "start service",
+      timeoutSec: 60,
+    });
+    bootAudit.evidence.push({
+      id: "ev-901",
+      checkId: "service.boot_smoke",
+      condition: "service.boot_smoke",
+      component: "svc",
+      strength: "clean_replay",
+      where: "disposable_vm",
+      result: "pass",
+      summary: "booted offline, passed readiness probe (HTTP 200 from http://127.0.0.1:3000/healthz), verified E2E smoke, and tore down with zero orphans",
+      at: bootAudit.createdAt,
+    });
+    bootAudit.signals = [
+      { id: "drive_app", label: "A scripted way to drive the app", found: false, detail: "none", undriven: [{ id: "svc", surface: "a `start` script" }] },
+    ];
+    const bootRendered = renderVerifySkill(bootAudit, rubric);
+    assert.match(bootRendered.text, /```bash\nnode src\/server\.mjs\n```/);
+    assert.doesNotMatch(bootRendered.text, /No app-driving smoke command passed/);
+    assert.equal(hasConcreteDriveSection(bootRendered.text), true);
+
+    // Regression: absolute --out path in writeFiles writes directly to the absolute target, not <repo>/<abs>
+    const outRoot = mkdtempSync(join(tmpdir(), "ar-032-absout-"));
+    const repoDir = join(outRoot, "repo");
+    const absTarget = join(outRoot, "external", "SKILL.md");
+    mkdirSync(repoDir, { recursive: true });
+    try {
+      writeFiles(repoDir, { [absTarget]: bootRendered.text }, true);
+      assert.equal(existsSync(absTarget), true, "expected file at absolute --out path");
+      assert.equal(readFileSync(absTarget, "utf8"), bootRendered.text);
+      assert.equal(existsSync(join(repoDir, absTarget.replace(/^\/+/, ""))), false, "must not nest absolute path under repo root");
+    } finally {
+      rmSync(outRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("drive_app undriven copy and commandConfigNote report 0.3.2 options and policy.json source path", () => {
+    const repo = gitRepo({
+      "package.json": JSON.stringify({ name: "web", scripts: { test: "node --test", dev: "vite" } }),
+      "package-lock.json": "{}",
+      "src/app.js": "export const x = 1;\n",
+    });
+    try {
+      const profile = buildProfile(repo, repo, rubric);
+      const undrivenSig = scoreDriveApp(repo, profile, discoverContract(profile, repo, rubric, [])).signal;
+      assert.equal(undrivenSig.found, false);
+      assert.match(undrivenSig.detail, /unified driver CLI.*policy driveCommand.*control-ui\/control-cli/);
+
+      const audit = makeAudit({ components: [{ id: "web", share: 1, faults: "pass" }] });
+      audit.signals = [undrivenSig];
+      audit.commandConfig = {
+        source: ".agent-readiness/policy.json",
+        digest: "abc123",
+        entries: [{ component: "web", kind: "test", cmd: "npm run test:ci", cwd: ".", reason: "uses CI test entry point", by: "Maintainer", sourceFile: ".agent-readiness/policy.json" }],
+        rejected: [],
+        ignored: null,
+      };
+      const note = commandConfigNote(audit.commandConfig);
+      assert.match(note, /^\.agent-readiness\/policy\.json in the audited commit named/);
+      assert.doesNotMatch(note, /\.agent-readiness\/config\.json/);
+
+      const legacyNote = commandConfigNote({
+        digest: "def456",
+        entries: [{ component: "web", kind: "test", cmd: "npm run test:ci", cwd: ".", reason: "legacy config entry", by: "Maintainer" }],
+        rejected: [],
+        ignored: null,
+      });
+      assert.match(legacyNote, /^\.agent-readiness\/config\.json in the audited commit named/);
+
+      const rep = reportFor(audit);
+      const driveGap = rep.details.engineeringGaps?.find((g) => g.kind === "drive_app");
+      assert.ok(driveGap);
+      assert.match(driveGap.action, /unified driver CLI.*driveCommand.*`control-ui`\/`control-cli`/);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
 
@@ -325,12 +413,15 @@ describe("0.3.2: suppression_hygiene signal, generated-code exclusion, matcher e
     assert.equal(findInlineSuppressions("x = 1  # pyright: ignore[reportUnknownVariableType]", "src/a.py")[0]?.kind, "# pyright: ignore");
     assert.equal(findInlineSuppressions("# mypy: ignore-errors", "src/a.py")[0]?.kind, "# mypy: ignore-errors");
     assert.equal(findInlineSuppressions('@Suppress("UNUSED")', "src/App.kt")[0]?.kind, "@Suppress");
+    assert.equal(findInlineSuppressions('@file:Suppress("UNUSED")', "src/App.kt")[0]?.kind, "@Suppress");
     assert.equal(findInlineSuppressions("#[allow(dead_code)]", "src/lib.rs")[0]?.kind, "#[allow]");
     assert.equal(findInlineSuppressions("func f() {} //nolint:errcheck", "pkg/a.go")[0]?.kind, "//nolint");
     assert.equal(isGeneratedPath("__generated__/schema.ts"), true);
     assert.equal(isGeneratedPath("src/types.d.ts"), true);
     assert.equal(isGeneratedPath("proto/orders.pb.go"), true);
     assert.equal(isGeneratedPath("proto/orders_pb2.py"), true);
+    assert.equal(isGeneratedPath("cmd/gen/main.go"), false, "hand-written gen/ source must not be skipped by path alone");
+    assert.equal(isGeneratedPath("pkg/pb/helpers.go"), false, "hand-written pb/ source must not be skipped by path alone");
     assert.equal(hasGeneratedHeader("// Code generated by protoc-gen-go. DO NOT EDIT.\npackage pb\n"), true);
     assert.equal(hasGeneratedHeader("/* @generated */\n/* eslint-disable */\nexport const x = 1;\n"), true);
   });
@@ -463,6 +554,22 @@ describe("0.3.2: instruction_context_budget deduplication, Cursor scoping, and f
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+
+    // Polish #3 & #6: singular "1 word" formatting, @AGENTS.md single-line import pointer dedupe, and inline YAML comment on alwaysApply
+    const ptrRepo = gitRepo({
+      "package.json": JSON.stringify({ name: "app", scripts: { test: "node --test" } }),
+      "package-lock.json": "{}",
+      "AGENTS.md": "Verify.\n",
+      "CLAUDE.md": "@AGENTS.md\n",
+      ".cursor/rules/commented.mdc": "---\ndescription: Global\nalwaysApply: true # always loaded\n---\n\nAlways.\n",
+    });
+    try {
+      const sig = instructionContextBudgetSignal(ptrRepo, ["AGENTS.md", "CLAUDE.md", ".cursor/rules/commented.mdc"]);
+      assert.equal(sig.found, true);
+      assert.match(sig.detail, /^2 always-loaded words across 2 files \(AGENTS\.md: 1 word, 1 always-applied \.cursor\/rules\/ file: 1 word; 1 duplicate\/symlinked file deduplicated\)$/);
+    } finally {
+      rmSync(ptrRepo, { recursive: true, force: true });
+    }
   });
 });
 
@@ -524,6 +631,18 @@ describe("0.3.2: L4 review-capacity roadmap pointer (M2)", () => {
         reasons: [],
       },
     };
+    // Dropping below Level 3 must keep an already-open review_capacity step open ("later"), not falsely mark it "done"
+    const droppedToL2 = updateRoadmap(atL3.roadmap, {
+      audit: recoveredAudit,
+      rubric,
+      components: recoveredAudit.profile!.components,
+      states: new Map(recoveredAudit.profile!.components.map((c) => [c.id, componentStates(recoveredAudit, rubric, c.id)])),
+      active: activeComponents(rubric, recoveredAudit.profile!.components, []),
+      outcomes: null,
+      computedLevels: new Map<string, Level>([["app", 2]]),
+    });
+    assert.equal(droppedToL2.roadmap.items.find((i) => i.id === "review_capacity:repo")?.status, "later");
+
     const r2 = updateRoadmap(atL3.roadmap, {
       audit: recoveredAudit,
       rubric,

@@ -367,6 +367,7 @@ function cmdScan(a: Args): void {
     if (config.ignored) log(`Command config: ${config.ignored}.`);
     for (const r of config.rejected) log(`Command config ${r.at} refused: ${r.reason}`);
     audit.commandConfig = {
+      ...(config.source ? { source: config.source } : {}),
       digest: config.digest,
       entries: config.entries.map((entry) => ({
         component: entry.component,

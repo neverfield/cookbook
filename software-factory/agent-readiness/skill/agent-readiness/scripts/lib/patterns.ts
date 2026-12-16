@@ -69,7 +69,7 @@ export const PRODUCT_SOURCE_EXT = /\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|cs|php|r
 
 // Generated file paths and declaration files excluded from inline suppression counting and diff warnings.
 const GENERATED_PATH =
-  /(?:^|\/)(?:__generated__|generated|gen|pb)\/|\.(?:generated|gen|g|pb|pb2|auto|designer|min)\.[a-z0-9]+$|(?:_pb2|_pb2_grpc|\.pb)\.py$|\.pb\.go$|\.d\.[cm]?ts$/i;
+  /(?:^|\/)(?:__generated__|generated)\/|\.(?:generated|gen|g|pb|pb2|auto|designer|min)\.[a-z0-9]+$|(?:_pb2|_pb2_grpc|\.pb)\.py$|\.pb\.go$|\.d\.[cm]?ts$/i;
 const GENERATED_HEADER =
   /@generated\b|Code generated\b[^\n]*DO NOT EDIT|AUTO-?GENERATED[^\n]*DO NOT EDIT|This file (?:is|was) (?:auto-?)?generated|DO NOT EDIT\b[^\n]*\bgenerated/i;
 
@@ -107,7 +107,7 @@ const SUPPRESSION_RULES: readonly SuppressionRule[] = [
   { kind: "//nolint", ext: /\.go$/i, re: /(?:^|[^\w:\\/])\/\/\s*nolint\b/, checkString: true },
   { kind: "#pragma warning disable", ext: /\.cs$/i, re: /^\s*#pragma\s+warning\s+disable\b/i },
   { kind: "@SuppressWarnings", ext: /\.(?:java|kts?)$/i, re: /^\s*@SuppressWarnings\b/ },
-  { kind: "@Suppress", ext: /\.kts?$/i, re: /^\s*@Suppress\s*\(/ },
+  { kind: "@Suppress", ext: /\.kts?$/i, re: /^\s*@(?:file:)?Suppress\s*\(/ },
   { kind: "# rubocop:disable", ext: /\.rb$/i, re: /(?:^|\s)#\s*rubocop:disable\b/, checkString: true },
   { kind: "@phpstan-ignore", ext: /\.php$/i, re: /(?:^|[^\w:\\/])(?:\/\/|\/\*)\s*(?:@phpstan-ignore|phpcs:ignore)\b/, checkString: true },
 ];

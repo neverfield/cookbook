@@ -1,5 +1,5 @@
 import { chmodSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { Rubric } from "./rubric.ts";
 import { evidenceLabel, strengthRank } from "./rubric.ts";
 import { SUDO } from "./patterns.ts";
@@ -9,6 +9,21 @@ import { serviceLabel } from "./diagnose.ts";
 
 function passingEvidence(audit: Audit, cmd: ContractCommand, rubric: Rubric): Evidence | undefined {
   const evs = audit.evidence.filter((e) => e.contractId === cmd.id);
+  const last = evs[evs.length - 1];
+  if (!last || last.result !== "pass") return undefined;
+  if (strengthRank(rubric, last.strength) < strengthRank(rubric, "executed")) return undefined;
+  return last;
+}
+
+// Real `service.boot_smoke` evidence rows record no `contractId`, so match passing boot_smoke
+// evidence by check/condition and component directly.
+function passingBootSmokeEvidence(audit: Audit, rubric: Rubric, component?: string): Evidence | undefined {
+  const evs = audit.evidence.filter(
+    (e) =>
+      !e.supersededBy &&
+      (e.checkId === "service.boot_smoke" || e.condition === "service.boot_smoke") &&
+      (!component || component === "*" || e.component === component),
+  );
   const last = evs[evs.length - 1];
   if (!last || last.result !== "pass") return undefined;
   if (strengthRank(rubric, last.strength) < strengthRank(rubric, "executed")) return undefined;
@@ -52,7 +67,16 @@ export function renderVerifySkill(audit: Audit, rubric: Rubric, include: string[
   const strongest = [...doctor, ...install, ...verify]
     .map((c) => passingEvidence(audit, c, rubric)!)
     .sort((a, b) => strengthRank(rubric, b.strength) - strengthRank(rubric, a.strength) || Number(b.where === "disposable_vm") - Number(a.where === "disposable_vm"))[0];
-  const startCmd = audit.contract.find((c) => c.kind === "start" && allowed.has(c.id))?.command ?? null;
+  const directStart = audit.contract.find((c) => c.kind === "start" && allowed.has(c.id));
+  const bootSmokeContractStart = !directStart
+    ? audit.contract.find((c) => c.kind === "start" && !SUDO.test(c.command) && Boolean(passingBootSmokeEvidence(audit, rubric, c.component)))
+    : undefined;
+  const passedBootSmoke = passingBootSmokeEvidence(audit, rubric, directStart?.component ?? bootSmokeContractStart?.component);
+  const profileBootStart =
+    !directStart && !bootSmokeContractStart && passedBootSmoke?.component
+      ? audit.profile?.components.find((c) => c.id === passedBootSmoke.component && c.scripts?.start && !SUDO.test(c.scripts.start))?.scripts.start
+      : undefined;
+  const startCmd = directStart?.command ?? bootSmokeContractStart?.command ?? profileBootStart ?? null;
   const failures = [audit, ...earlier].flatMap((a) => a.evidence.filter((e) => e.result === "fail" && e.diagnosis));
   const seen = new Set<string>();
   const playbook: string[] = [];
@@ -88,6 +112,12 @@ export function renderVerifySkill(audit: Audit, rubric: Rubric, include: string[
     driveLines.push(featureMapHint);
     driveLines.push(proofSkillsHint);
     driveLines.push("- Tear down any background server or driver processes cleanly and confirm zero orphans remain.");
+  } else if (passedBootSmoke) {
+    driveLines.push(`Start the service offline as verified by \`service.boot_smoke\` (${passedBootSmoke.summary}) and exercise a real end-to-end user or API journey before opening a PR:`);
+    driveLines.push("- Verify the readiness endpoint responds, then exercise at least one distinct non-health user journey against local emulated state.");
+    driveLines.push(featureMapHint);
+    driveLines.push(proofSkillsHint);
+    driveLines.push("- Tear down the background server cleanly and confirm zero orphan processes remain.");
   } else if (driveSig?.undriven?.length) {
     const names = driveSig.undriven.map((u) => u.id).join(", ");
     driveLines.push(`No app-driving smoke command passed in this audit for ${names}. Add a unified driver CLI (with \`--help\`, non-health smoke check, and clean teardown), a Playwright/Cypress/CLI E2E harness, or a \`verify-<app>/features/*.md\` feature map, verify it offline against local services (using \`control-ui\` or \`control-cli\` for proof capture), and re-audit to populate exact commands here.`);
@@ -348,7 +378,7 @@ export function renderEnvFiles(audit: Audit, services: string[], opts: { dockerf
 export function writeFiles(repo: string, files: Record<string, string>, force: boolean): string[] {
   const written: string[] = [];
   for (const [rel, text] of Object.entries(files)) {
-    const full = join(repo, rel);
+    const full = resolve(repo, rel);
     if (exists(full) && !force) fail(`${rel} already exists. Pass --force to overwrite it.`);
     writeText(full, text);
     if (rel.endsWith(".sh")) chmodSync(full, 0o755);

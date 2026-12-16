@@ -610,7 +610,7 @@ export function updateRoadmap(prev: Roadmap | null, ctx: RoadmapContext): Roadma
       } else item.status = "later";
     }
     if (item.template === "review_capacity" && item.status !== "done") {
-      if (audit.level4Outcomes && Object.keys(audit.level4Outcomes).length > 0 && !reviewCapDetail) {
+      if (anyAtLevel3Plus && audit.level4Outcomes && Object.keys(audit.level4Outcomes).length > 0 && !reviewCapDetail) {
         item.status = "done";
         item.closedAt = date;
         item.closedBy = audit.id;

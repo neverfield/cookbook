@@ -400,18 +400,49 @@ function drivers(tree: string, files: string[], profile: Profile, policy: Loaded
 
 export function instructionContextBudgetSignal(tree: string, files: string[]): Signal {
   // Scope always-loaded context budget to Cursor-loaded root files and alwaysApply .cursor/rules/
-  // (excluding other harnesses such as .github/copilot-instructions.md). Deduplicate symlinked or
-  // byte-identical mirrors (such as CLAUDE.md -> AGENTS.md) so shared files are counted once.
+  // (excluding other harnesses such as .github/copilot-instructions.md). Deduplicate symlinked,
+  // byte-identical, or single-line `@<file>` import-pointer mirrors (such as CLAUDE.md -> @AGENTS.md)
+  // so shared files are counted once.
   const rootFiles = ["AGENTS.md", "CLAUDE.md", ".cursorrules"].filter((f) => files.includes(f));
   const ruleFiles = files.filter((f) => /^\.cursor\/rules\/.+\.(?:mdc|md)$/i.test(f));
 
+  const alwaysRuleEntries: { path: string; body: string }[] = [];
+  let conditionalRules = 0;
+
+  for (const f of ruleFiles) {
+    const raw = readText(join(tree, f));
+    const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    const fmText = fm?.[1] ?? "";
+    const body = fm ? raw.slice(fm[0].length) : raw;
+    // In Cursor, only rules with explicit `alwaysApply: true` in frontmatter are loaded on every turn;
+    // files with `alwaysApply: false`, globs/description, or no frontmatter are manual or conditional.
+    const explicitAlways = Boolean(fm) && /^\s*alwaysApply\s*:[ \t]*["']?true["']?(?:[ \t]*#[^\r\n]*)?[ \t]*$/im.test(fmText);
+    if (explicitAlways) {
+      alwaysRuleEntries.push({ path: f, body });
+    } else {
+      conditionalRules++;
+    }
+  }
+
+  const candidatePaths = new Set<string>([...rootFiles, ...alwaysRuleEntries.map((r) => r.path)]);
   const alwaysLoaded: { path: string; words: number; isRule: boolean }[] = [];
   const seenRealPaths = new Set<string>();
   const seenHashes = new Set<string>();
   let dedupedCount = 0;
-  let conditionalRules = 0;
+
+  const isImportPointerToCounted = (relPath: string, body: string): boolean => {
+    const trimmed = body.trim();
+    const m = trimmed.match(/^@([^\s]+)$/);
+    if (!m) return false;
+    const target = m[1].replace(/^\.\//, "");
+    return target !== relPath && candidatePaths.has(target);
+  };
 
   const tryCount = (relPath: string, body: string, isRule: boolean): void => {
+    if (isImportPointerToCounted(relPath, body)) {
+      dedupedCount++;
+      return;
+    }
     const full = join(tree, relPath);
     let real = full;
     try {
@@ -432,19 +463,8 @@ export function instructionContextBudgetSignal(tree: string, files: string[]): S
   for (const f of rootFiles) {
     tryCount(f, readText(join(tree, f)), false);
   }
-  for (const f of ruleFiles) {
-    const raw = readText(join(tree, f));
-    const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    const fmText = fm?.[1] ?? "";
-    const body = fm ? raw.slice(fm[0].length) : raw;
-    // In Cursor, only rules with explicit `alwaysApply: true` in frontmatter are loaded on every turn;
-    // files with `alwaysApply: false`, globs/description, or no frontmatter are manual or conditional.
-    const explicitAlways = Boolean(fm) && /^\s*alwaysApply\s*:[ \t]*["']?true["']?[ \t]*$/im.test(fmText);
-    if (explicitAlways) {
-      tryCount(f, body, true);
-    } else {
-      conditionalRules++;
-    }
+  for (const r of alwaysRuleEntries) {
+    tryCount(r.path, r.body, true);
   }
 
   const label = "Always-loaded instruction context budget";
@@ -460,13 +480,14 @@ export function instructionContextBudgetSignal(tree: string, files: string[]): S
     };
   }
 
+  const fmtWords = (n: number) => `${n} ${n === 1 ? "word" : "words"}`;
   const totalWords = alwaysLoaded.reduce((s, x) => s + x.words, 0);
   const rootEntries = alwaysLoaded.filter((x) => !x.isRule);
   const alwaysRules = alwaysLoaded.filter((x) => x.isRule);
   const rulesWords = alwaysRules.reduce((s, x) => s + x.words, 0);
-  const parts: string[] = rootEntries.map((r) => `${r.path}: ${r.words} words`);
+  const parts: string[] = rootEntries.map((r) => `${r.path}: ${fmtWords(r.words)}`);
   if (alwaysRules.length > 0) {
-    parts.push(`${alwaysRules.length} always-applied .cursor/rules/ ${alwaysRules.length === 1 ? "file" : "files"}: ${rulesWords} words`);
+    parts.push(`${alwaysRules.length} always-applied .cursor/rules/ ${alwaysRules.length === 1 ? "file" : "files"}: ${fmtWords(rulesWords)}`);
   }
   const extraNotes: string[] = [];
   if (dedupedCount > 0) extraNotes.push(`${dedupedCount} duplicate/symlinked ${dedupedCount === 1 ? "file" : "files"} deduplicated`);
@@ -484,8 +505,8 @@ export function instructionContextBudgetSignal(tree: string, files: string[]): S
     label,
     found: !overBudget,
     detail: overBudget
-      ? `${totalWords} always-loaded words across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${reason}; ${parts.join(", ")}${extraSuffix}); trim or ablate always-applied rules, scope them with globs, or promote mechanical rules to lint/CI`
-      : `${totalWords} always-loaded words across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${parts.join(", ")}${extraSuffix})`,
+      ? `${totalWords} always-loaded ${totalWords === 1 ? "word" : "words"} across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${reason}; ${parts.join(", ")}${extraSuffix}); trim or ablate always-applied rules, scope them with globs, or promote mechanical rules to lint/CI`
+      : `${totalWords} always-loaded ${totalWords === 1 ? "word" : "words"} across ${alwaysLoaded.length} ${alwaysLoaded.length === 1 ? "file" : "files"} (${parts.join(", ")}${extraSuffix})`,
   };
 }
 
@@ -677,7 +698,7 @@ export function scoreDriveApp(
             id: "drive_app",
             label,
             found: false,
-            detail: `none: no Playwright, Cypress or WebdriverIO specs, verify skill, smoke script or terminal harness, though there is an app to run in ${gaps}`,
+            detail: `none: no unified driver CLI, policy driveCommand, control-ui/control-cli harness, Playwright/Cypress/WebdriverIO specs, verify skill, smoke script or terminal harness, though there is an app to run in ${gaps}`,
             undriven,
           }
         : {

@@ -1720,8 +1720,9 @@ export function changesOf(prev: ReportJson, now: ReportJson, rubric: Rubric): Re
 
 // The commands a maintainer named instead of the scan's, each with who reviewed it and why.
 export function commandConfigNote(c: NonNullable<Audit["commandConfig"]>): string {
+  const sourceFile = c.source ?? c.entries[0]?.sourceFile ?? CONFIG_FILE;
   const named = c.entries.map((e) => `\`${e.cmd}\` as the ${e.kind} command for ${e.component === "*" ? "the repo" : e.component}, reviewed by ${e.by}: ${e.reason}`);
-  const parts = [named.length ? `${CONFIG_FILE} in the audited commit named ${named.join("; ")}; each replaced the scan's ${named.length === 1 ? "command" : "commands"} of that kind` : `${CONFIG_FILE} named no command the audit used`];
+  const parts = [named.length ? `${sourceFile} in the audited commit named ${named.join("; ")}; each replaced the scan's ${named.length === 1 ? "command" : "commands"} of that kind` : `${sourceFile} named no command the audit used`];
   if (c.rejected.length) parts.push(`${c.rejected.length} ${c.rejected.length === 1 ? "entry was" : "entries were"} refused (${c.rejected.map((r) => `${r.at}: ${r.reason}`).join("; ")})`);
   if (c.ignored) parts.push(c.ignored);
   return parts.join("; ") + ".";
@@ -2261,7 +2262,7 @@ function postLevel2GapsOf(input: ModelInput): PostLevel2Gap[] {
       title: undriven.length ? `Add an app-driving harness for ${list(undriven)}` : "Add a scripted app-driving harness",
       why: `Unit tests can pass while the running app is broken (${driveSig.detail}).`,
       payoff: "Lets agents boot the real app, verify user journeys end-to-end, and attach live proof (responses, screenshots, transcripts) to PRs.",
-      action: "Add a Playwright, Cypress, or HTTP smoke harness (or a verify skill with a `Drive` section) and verify one end-to-end journey from a clean checkout.",
+      action: "Add a unified driver CLI, declare `components.<id>.driveCommand` in `.agent-readiness/policy.json`, wire a `control-ui`/`control-cli` or Playwright/Cypress/HTTP smoke harness (or a `verify-<app>` skill with a `Drive` section), and verify one end-to-end journey from a clean checkout.",
     });
   }
 
