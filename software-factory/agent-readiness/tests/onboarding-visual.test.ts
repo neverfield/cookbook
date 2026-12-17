@@ -10,23 +10,48 @@ import { EMOJI } from "../skill/agent-readiness/scripts/lib/util.ts";
 const SCRIPT = join(import.meta.dirname, "..", "skill/agent-readiness/scripts/render-onboarding.ts");
 
 describe("onboarding HTML renderer (scripts/render-onboarding.ts)", () => {
-  test("renders all four states, You/Agent tags, chips, dashed footer, container query, and Cursor CSS tokens", () => {
+  test("renders a host-compliant bare fragment with public tokens, vis-* classes, Lucide icons, and no dark/light traps (B1, N9)", () => {
     const html = renderOnboardingHtml({
       step: 2,
       rootId: "ar-step-2-preview",
-      chips: ["acme-mono", "84,200 files", "recommend_scope"],
+      chips: ["acme-mono", "84,200 files", "Scope suggested"],
       stateOverrides: { 1: "done", 2: "now", 3: "skipped", 4: "upcoming" },
       detailOverrides: { 1: "Scoped to apps/web and services/api", 2: "Running clean replay" },
     });
 
+    // Must be a bare fragment with zero full-document or host-breaking CSS rules.
+    assert.doesNotMatch(html, /<!DOCTYPE/i);
+    assert.doesNotMatch(html, /<html\b/i);
+    assert.doesNotMatch(html, /<head\b/i);
+    assert.doesNotMatch(html, /<body\b/i);
+    assert.doesNotMatch(html, /:root\b/);
+    assert.doesNotMatch(html, /color-scheme\s*:/i);
+    assert.doesNotMatch(html, /light-dark\(/i);
+    assert.doesNotMatch(html, /--font-sans\b/);
+    assert.doesNotMatch(html, /font-weight:\s*[6789]\d\d/);
+    assert.doesNotMatch(html, /text-transform:\s*uppercase/i);
+    assert.doesNotMatch(html, /box-shadow\s*:/i);
+    assert.doesNotMatch(html, /\bopacity\s*:/i);
+
+    // Must use public Cursor host tokens, vis-* classes, Lucide icons, and ~700px responsive stack.
     assert.match(html, /id="ar-step-2-preview"/);
+    assert.match(html, /class="vis-section-stack"/);
     assert.match(html, /#ar-step-2-preview\s*\{/);
     assert.match(html, /container-type:\s*inline-size/);
-    assert.match(html, /@container\s*\(max-width:\s*560px\)/);
-    assert.match(html, /var\(--foreground/);
-    assert.match(html, /var\(--card/);
-    assert.match(html, /var\(--border/);
-    assert.match(html, /color-scheme:\s*light dark/);
+    assert.match(html, /@container\s*\(max-width:\s*700px\)/);
+    assert.match(html, /var\(--foreground\)/);
+    assert.match(html, /var\(--card\)/);
+    assert.match(html, /var\(--border\)/);
+    assert.match(html, /var\(--primary\)/);
+    assert.match(html, /var\(--success\)/);
+    assert.match(html, /var\(--blue\)/);
+    assert.match(html, /var\(--purple\)/);
+    assert.match(html, /class="vis-card ar-step/);
+    assert.match(html, /vis-category-surface vis-blue/);
+    assert.match(html, /vis-category-surface vis-purple/);
+    assert.match(html, /data-lucide="check"/);
+    assert.match(html, /data-lucide="x"/);
+
     assert.ok(html.includes(DEFAULT_PROMISE));
     assert.ok(html.includes(DEFAULT_FOOTER));
     assert.match(html, /Found in this repo:/);
@@ -62,37 +87,49 @@ describe("onboarding HTML renderer (scripts/render-onboarding.ts)", () => {
     assert.ok(html.includes("&lt;script&gt;alert(&quot;x&amp;&#39;y&quot;)&lt;/script&gt;"));
   });
 
-  test("CLI writes HTML to --out and prints the cursor-content visualization embed tag", () => {
+  test("CLI writes HTML to --out, refuses overwrites without --force (S10), and validates --step and --state (S13)", () => {
     const dir = mkdtempSync(join(tmpdir(), "onboarding-cli-"));
     try {
-      const outFile = join(dir, "visualizations", "readiness-step-1.html");
-      const r = spawnSync(
-        process.execPath,
-        [
-          "--experimental-strip-types",
-          "--no-warnings",
-          SCRIPT,
-          "--step",
-          "1",
-          "--root-id",
-          "ar-step-1",
-          "--chip",
-          "demo-repo",
-          "--chip",
-          "full_repo",
-          "--out",
-          outFile,
-          "--src",
-          "visualizations/readiness-step-1.html",
-        ],
-        { encoding: "utf8" },
-      );
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(r.stdout.trim(), '<cursor-content kind="visualization" src="visualizations/readiness-step-1.html"></cursor-content>');
+      const outFile = join(dir, "visualizations", "readiness-run1-step-1.html");
+      const run = (args: string[]) =>
+        spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", SCRIPT, ...args], { encoding: "utf8" });
+
+      const first = run([
+        "--step", "1",
+        "--root-id", "ar-run1-step-1",
+        "--chip", "demo-repo",
+        "--chip", "Full repo fit",
+        "--out", outFile,
+        "--src", "visualizations/readiness-run1-step-1.html",
+      ]);
+      assert.equal(first.status, 0, first.stderr);
+      assert.equal(first.stdout.trim(), '<cursor-content kind="visualization" src="visualizations/readiness-run1-step-1.html"></cursor-content>');
       assert.equal(existsSync(outFile), true);
       const written = readFileSync(outFile, "utf8");
-      assert.match(written, /id="ar-step-1"/);
+      assert.match(written, /id="ar-run1-step-1"/);
       assert.match(written, />demo-repo</);
+
+      // S10: Refuses overwrite without --force.
+      const dup = run(["--step", "2", "--out", outFile]);
+      assert.equal(dup.status, 1);
+      assert.match(dup.stderr, /Refusing to overwrite existing visualization file/);
+      assert.match(readFileSync(outFile, "utf8"), /id="ar-run1-step-1"/, "existing file must stay intact");
+
+      // Overwrite succeeds when --force is explicitly passed.
+      const forced = run(["--step", "2", "--root-id", "ar-run1-step-2", "--out", outFile, "--force"]);
+      assert.equal(forced.status, 0, forced.stderr);
+      assert.match(readFileSync(outFile, "utf8"), /id="ar-run1-step-2"/);
+
+      // S13: Rejects invalid --step and invalid --state cleanly with Usage.
+      const badStep = run(["--step", "9"]);
+      assert.equal(badStep.status, 1);
+      assert.match(badStep.stderr, /--step must be an integer from 1 to 4/);
+      assert.match(badStep.stderr, /Usage:/);
+
+      const badState = run(["--state", "1:bogus"]);
+      assert.equal(badState.status, 1);
+      assert.match(badState.stderr, /must be one of done, now, upcoming, skipped/);
+      assert.match(badState.stderr, /Usage:/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

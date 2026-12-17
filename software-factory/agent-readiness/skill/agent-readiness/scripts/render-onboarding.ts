@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -29,6 +29,8 @@ export const DEFAULT_TITLE = "Agent readiness audit";
 export const DEFAULT_PROMISE = "Nothing in your repository changes during an audit; fixes only happen if you approve them.";
 export const DEFAULT_FOOTER = "Then: You decide whether to stop at the baseline report or approve a fix PR.";
 
+const VALID_STATES = new Set<string>(["done", "now", "upcoming", "skipped"]);
+
 const DEFAULT_STEPS: readonly Omit<OnboardingStep, "state">[] = [
   { number: 1, title: "Confirm scope and goal", owner: "You", detail: "Pick full repo or active folders, plus baseline or fix goal" },
   { number: 2, title: "Run clean audit", owner: "Agent", detail: "Read-only probe, scan, clean replay, and sealed score" },
@@ -41,6 +43,13 @@ const STATE_LABELS: Record<StepState, string> = {
   now: "Now",
   upcoming: "Upcoming",
   skipped: "Skipped",
+};
+
+const STATE_BADGE_CLASS: Record<StepState, string> = {
+  done: "vis-badge vis-success",
+  now: "vis-badge vis-accent",
+  upcoming: "vis-badge",
+  skipped: "vis-badge",
 };
 
 export function escapeHtml(raw: string): string {
@@ -57,29 +66,55 @@ function sanitizeId(raw: string): string {
   return cleaned || "ar-onboarding-card";
 }
 
-export function buildSteps(opts: OnboardingRenderOptions): OnboardingStep[] {
-  if (opts.steps && opts.steps.length > 0) {
-    return opts.steps.map((s) => ({
-      ...s,
-      state: opts.stateOverrides?.[s.number] ?? s.state,
-      detail: opts.detailOverrides?.[s.number] ?? s.detail,
-    }));
+function assertValidStepNumber(num: number, maxStep: number, label: string): void {
+  if (!Number.isInteger(num) || num < 1 || num > maxStep) {
+    throw new Error(`${label} must be an integer from 1 to ${maxStep}; got ${String(num)}.`);
   }
+}
+
+function assertValidState(state: string, label: string): StepState {
+  if (!VALID_STATES.has(state)) {
+    throw new Error(`${label} must be one of done, now, upcoming, skipped; got ${JSON.stringify(state)}.`);
+  }
+  return state as StepState;
+}
+
+export function buildSteps(opts: OnboardingRenderOptions): OnboardingStep[] {
+  const baseSteps = opts.steps && opts.steps.length > 0 ? opts.steps : DEFAULT_STEPS;
+  const maxStep = baseSteps.length;
   const activeStep = opts.step ?? 1;
-  return DEFAULT_STEPS.map((s) => {
-    const inferred: StepState = s.number < activeStep ? "done" : s.number === activeStep ? "now" : "upcoming";
+  assertValidStepNumber(activeStep, maxStep, "--step");
+
+  if (opts.stateOverrides) {
+    for (const [key, val] of Object.entries(opts.stateOverrides)) {
+      if (val === undefined) continue;
+      assertValidStepNumber(Number(key), maxStep, "--state step");
+      assertValidState(val, `--state ${key}`);
+    }
+  }
+  if (opts.detailOverrides) {
+    for (const [key, val] of Object.entries(opts.detailOverrides)) {
+      if (val === undefined) continue;
+      assertValidStepNumber(Number(key), maxStep, "--detail step");
+    }
+  }
+
+  return baseSteps.map((s) => {
+    const inferred: StepState =
+      "state" in s ? assertValidState(String(s.state), `step ${s.number}`) : s.number < activeStep ? "done" : s.number === activeStep ? "now" : "upcoming";
+    const resolvedState = opts.stateOverrides?.[s.number] ?? inferred;
     return {
       ...s,
-      state: opts.stateOverrides?.[s.number] ?? inferred,
+      state: assertValidState(resolvedState, `step ${s.number}`),
       detail: opts.detailOverrides?.[s.number] ?? s.detail,
     };
   });
 }
 
-function badgeSymbol(state: StepState, num: number): string {
-  if (state === "done") return "OK";
-  if (state === "skipped") return "SKIP";
-  return String(num);
+function renderIndicator(state: StepState, num: number): string {
+  if (state === "done") return `<i data-lucide="check" aria-hidden="true"></i>`;
+  if (state === "skipped") return `<i data-lucide="x" aria-hidden="true"></i>`;
+  return escapeHtml(String(num));
 }
 
 export function renderOnboardingHtml(opts: OnboardingRenderOptions = {}): string {
@@ -93,26 +128,27 @@ export function renderOnboardingHtml(opts: OnboardingRenderOptions = {}): string
 
   const chipRow =
     chips.length > 0
-      ? `<div class="ar-chips" aria-label="Found in this repository"><span class="ar-chips-label">Found in this repo:</span>${chips
-          .map((c) => `<span class="ar-chip">${escapeHtml(c)}</span>`)
+      ? `<div class="vis-row ar-chips" aria-label="Found in this repository"><span class="vis-text-small vis-text-muted ar-chips-label">Found in this repo:</span>${chips
+          .map((c) => `<span class="vis-badge ar-chip">${escapeHtml(c)}</span>`)
           .join("")}</div>`
       : "";
 
   const stepItems = steps
     .map((s) => {
       const stateClass = `ar-state-${s.state}`;
-      const ownerClass = s.owner === "You" ? "ar-owner-you" : "ar-owner-agent";
+      const ownerClass = s.owner === "You" ? "vis-category-surface vis-blue ar-who" : "vis-category-surface vis-purple ar-who";
+      const pillClass = `${STATE_BADGE_CLASS[s.state]} ar-pill`;
       const statusLabel = STATE_LABELS[s.state];
       return [
-        `<li class="ar-step ${stateClass}" data-state="${s.state}">`,
+        `<li class="vis-card ar-step ${stateClass}" data-state="${s.state}">`,
         `  <div class="ar-step-head">`,
-        `    <span class="ar-num" aria-hidden="true">${escapeHtml(badgeSymbol(s.state, s.number))}</span>`,
+        `    <span class="ar-num" aria-hidden="true">${renderIndicator(s.state, s.number)}</span>`,
         `    <span class="ar-step-title">${escapeHtml(s.title)}</span>`,
-        `    <span class="ar-who ${ownerClass}">${escapeHtml(s.owner)}</span>`,
+        `    <span class="${ownerClass}">${escapeHtml(s.owner)}</span>`,
         `  </div>`,
         `  <div class="ar-step-meta">`,
-        `    <span class="ar-pill">${escapeHtml(statusLabel)}</span>`,
-        `    <p class="ar-detail">${escapeHtml(s.detail)}</p>`,
+        `    <span class="${pillClass}">${escapeHtml(statusLabel)}</span>`,
+        `    <p class="vis-text-small vis-text-muted ar-detail">${escapeHtml(s.detail)}</p>`,
         `  </div>`,
         `</li>`,
       ].join("\n");
@@ -120,263 +156,239 @@ export function renderOnboardingHtml(opts: OnboardingRenderOptions = {}): string
     .join("\n");
 
   const r = `#${rootId}`;
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>
-  :root {
-    color-scheme: light dark;
-  }
-  body {
-    margin: 0;
-    padding: 0;
-    background: transparent;
-    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-    color: var(--foreground, light-dark(#14171a, #f1f5f9));
-  }
-  ${r} {
-    container-type: inline-size;
-    box-sizing: border-box;
-    width: 100%;
-    border: 1px solid var(--border, light-dark(#d8dee6, #2d3643));
-    border-radius: 12px;
-    background: var(--card, light-dark(#ffffff, #141922));
-    padding: 14px 16px;
-    color: var(--foreground, light-dark(#14171a, #f1f5f9));
-  }
-  ${r} *, ${r} *::before, ${r} *::after {
-    box-sizing: border-box;
-  }
-  ${r} .ar-header {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin-bottom: 10px;
-  }
-  ${r} .ar-title {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
-    color: var(--foreground, light-dark(#14171a, #f1f5f9));
-  }
-  ${r} .ar-promise {
-    margin: 0;
-    font-size: 12.5px;
-    line-height: 1.4;
-    font-weight: 500;
-    color: var(--foreground, light-dark(#14171a, #f1f5f9));
-  }
-  ${r} .ar-chips {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 12px;
-  }
-  ${r} .ar-chips-label {
-    font-size: 11.5px;
-    font-weight: 600;
-    color: var(--muted-foreground, light-dark(#52606d, #9aa5b1));
-  }
-  ${r} .ar-chip {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 11.5px;
-    line-height: 1.35;
-    border: 1px solid var(--border, light-dark(#d8dee6, #303a48));
-    background: var(--muted, light-dark(#f4f6f8, #1c2330));
-    color: var(--foreground, light-dark(#1f2933, #e2e8f0));
-  }
+  return `<style>
+${r} {
+  container-type: inline-size;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  gap: 12px;
+  color: var(--foreground);
+}
+${r} .ar-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+${r} .ar-header h2,
+${r} .ar-header p {
+  margin: 0;
+}
+${r} .ar-promise {
+  font-weight: 500;
+  color: var(--foreground);
+}
+${r} .ar-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+${r} .ar-chips-label {
+  font-weight: 500;
+}
+${r} .ar-chip {
+  font-weight: 400;
+  background: var(--muted);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+}
+${r} .ar-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(${steps.length}, minmax(0, 1fr));
+  gap: 8px;
+}
+${r} .ar-step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--card-foreground);
+  min-width: 0;
+}
+${r} .ar-step-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+${r} .ar-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  font-weight: 500;
+  background: var(--muted);
+  color: var(--foreground);
+}
+${r} .ar-num i {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+${r} .ar-step-title {
+  font-weight: 500;
+  color: var(--foreground);
+  overflow-wrap: break-word;
+}
+${r} .ar-who {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+${r} .ar-who.vis-blue {
+  background: color-mix(in srgb, var(--blue) 14%, var(--card));
+  color: var(--blue);
+}
+${r} .ar-who.vis-purple {
+  background: color-mix(in srgb, var(--purple) 14%, var(--card));
+  color: var(--purple);
+}
+${r} .ar-step-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+${r} .ar-pill {
+  display: inline-flex;
+  align-self: flex-start;
+  font-weight: 500;
+}
+${r} .ar-detail {
+  margin: 0;
+}
+${r} .ar-state-now {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+}
+${r} .ar-state-now .ar-num {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+${r} .ar-state-now .ar-pill {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+${r} .ar-state-now .ar-detail {
+  color: var(--foreground);
+}
+${r} .ar-state-done {
+  border-color: var(--success);
+  background: color-mix(in srgb, var(--success) 10%, var(--card));
+}
+${r} .ar-state-done .ar-num {
+  background: var(--success);
+  color: var(--background);
+}
+${r} .ar-state-done .ar-pill {
+  background: color-mix(in srgb, var(--success) 18%, var(--card));
+  color: var(--success);
+}
+${r} .ar-state-skipped {
+  border-style: dashed;
+  background: var(--muted);
+}
+${r} .ar-state-skipped .ar-num {
+  background: var(--card);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+}
+${r} .ar-state-skipped .ar-step-title {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
+}
+${r} .ar-state-skipped .ar-pill {
+  background: var(--card);
+  color: var(--muted-foreground);
+  border: 1px solid var(--border);
+}
+${r} .ar-state-upcoming {
+  background: var(--card);
+}
+${r} .ar-state-upcoming .ar-pill {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+${r} .ar-footer {
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+@container (max-width: 700px) {
   ${r} .ar-steps {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: repeat(${steps.length}, minmax(0, 1fr));
-    gap: 8px;
+    grid-template-columns: 1fr;
+    gap: 6px;
   }
   ${r} .ar-step {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 10px;
-    border-radius: 9px;
-    border: 1px solid var(--border, light-dark(#d8dee6, #2d3643));
-    background: var(--background, light-dark(#fafbfc, #0f141c));
-    min-width: 0;
-  }
-  ${r} .ar-step-head {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 6px;
-  }
-  ${r} .ar-num {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 22px;
-    height: 22px;
-    padding: 0 5px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    font-weight: 700;
-    background: var(--muted, light-dark(#e6ecf2, #232c3b));
-    color: var(--foreground, light-dark(#1f2933, #e2e8f0));
-  }
-  ${r} .ar-step-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    line-height: 1.25;
-    color: var(--foreground, light-dark(#14171a, #f1f5f9));
-    overflow-wrap: break-word;
-  }
-  ${r} .ar-who {
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 1px 6px;
-    border-radius: 5px;
-    white-space: nowrap;
-  }
-  ${r} .ar-owner-you {
-    background: light-dark(#e6f0ff, #1b3152);
-    color: light-dark(#144ea8, #93c5fd);
-  }
-  ${r} .ar-owner-agent {
-    background: light-dark(#ece9fe, #2c234d);
-    color: light-dark(#5b21b6, #c4b5fd);
-  }
-  ${r} .ar-step-meta {
-    display: flex;
-    flex-direction: column;
+    padding: 8px 10px;
     gap: 4px;
   }
-  ${r} .ar-pill {
-    display: inline-flex;
-    align-self: flex-start;
-    font-size: 10.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
-    padding: 1px 6px;
-    border-radius: 4px;
+  ${r} .ar-step-meta {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+    padding-left: 28px;
   }
-  ${r} .ar-detail {
-    margin: 0;
-    font-size: 11.5px;
-    line-height: 1.35;
-    color: var(--muted-foreground, light-dark(#52606d, #9aa5b1));
-  }
-  ${r} .ar-state-now {
-    border-color: var(--primary, light-dark(#2563eb, #60a5fa));
-    background: light-dark(#f0f6ff, #132036);
-    box-shadow: inset 0 0 0 1px var(--primary, light-dark(#2563eb, #60a5fa));
-  }
-  ${r} .ar-state-now .ar-num {
-    background: var(--primary, light-dark(#2563eb, #3b82f6));
-    color: #ffffff;
-  }
-  ${r} .ar-state-now .ar-pill {
-    background: var(--primary, light-dark(#2563eb, #3b82f6));
-    color: #ffffff;
-  }
-  ${r} .ar-state-now .ar-detail {
-    color: var(--foreground, light-dark(#1f2933, #e2e8f0));
-  }
-  ${r} .ar-state-done {
-    border-color: light-dark(#86efac, #1f5135);
-    background: light-dark(#f0fdf4, #102418);
-  }
-  ${r} .ar-state-done .ar-num {
-    background: light-dark(#15803d, #22c55e);
-    color: light-dark(#ffffff, #052e16);
-  }
-  ${r} .ar-state-done .ar-pill {
-    background: light-dark(#dcfce7, #163d26);
-    color: light-dark(#166534, #86efac);
-  }
-  ${r} .ar-state-skipped {
-    border-style: dashed;
-    opacity: 0.78;
-    background: var(--muted, light-dark(#f8fafc, #151a23));
-  }
-  ${r} .ar-state-skipped .ar-step-title {
-    text-decoration: line-through;
-    color: var(--muted-foreground, light-dark(#64748b, #94a3b8));
-  }
-  ${r} .ar-state-skipped .ar-pill {
-    background: light-dark(#e2e8f0, #253041);
-    color: light-dark(#475569, #cbd5e1);
-  }
-  ${r} .ar-state-upcoming {
-    opacity: 0.88;
-  }
-  ${r} .ar-state-upcoming .ar-pill {
-    background: var(--muted, light-dark(#eef2f6, #202835));
-    color: var(--muted-foreground, light-dark(#52606d, #9aa5b1));
-  }
-  ${r} .ar-footer {
-    margin-top: 10px;
-    padding: 8px 10px;
-    border-radius: 8px;
-    border: 1px dashed var(--border, light-dark(#cbd5e1, #3b4656));
-    font-size: 12px;
-    line-height: 1.35;
-    color: var(--muted-foreground, light-dark(#334155, #cbd5e1));
-    background: var(--muted, light-dark(#f8fafc, #161d28));
-  }
-  @container (max-width: 560px) {
-    ${r} {
-      padding: 12px;
-    }
-    ${r} .ar-steps {
-      grid-template-columns: 1fr;
-      gap: 6px;
-    }
-    ${r} .ar-step {
-      padding: 8px 10px;
-      gap: 4px;
-    }
-    ${r} .ar-step-meta {
-      flex-direction: row;
-      align-items: baseline;
-      gap: 8px;
-      padding-left: 28px;
-    }
-  }
+}
 </style>
-</head>
-<body>
-<section id="${escapeHtml(rootId)}" aria-label="${escapeHtml(title)}">
+<section id="${escapeHtml(rootId)}" class="vis-section-stack" aria-label="${escapeHtml(title)}">
   <header class="ar-header">
-    <h1 class="ar-title">${escapeHtml(title)}</h1>
+    <h2>${escapeHtml(title)}</h2>
     <p class="ar-promise">${escapeHtml(promise)}</p>
   </header>
   ${chipRow}
   <ol class="ar-steps">
 ${stepItems}
   </ol>
-  <footer class="ar-footer">${escapeHtml(footer)}</footer>
+  <footer class="vis-text-small ar-footer">${escapeHtml(footer)}</footer>
 </section>
-</body>
-</html>
 `;
 }
 
-function parseOverrides<T extends string>(raw: string[]): Record<number, T> {
-  const out: Record<number, T> = {};
+const USAGE = [
+  "Usage: render-onboarding.ts [--step <1-4>] [--chip <text>]... [--state <N:done|now|upcoming|skipped>]... [--detail <N:text>]... [--root-id <id>] [--title <text>] [--promise <text>] [--footer <text>] [--input <file.json>] [--out <file.html>] [--src <rel-path>] [--force]",
+  "",
+  "Renders a deterministic Cursor inline HTML fragment for agent-readiness.",
+].join("\n");
+
+function parseStateOverrides(raw: string[]): Record<number, StepState> {
+  const out: Record<number, StepState> = {};
   for (const item of raw) {
     const idx = item.indexOf(":");
-    if (idx <= 0) continue;
+    if (idx <= 0) throw new Error(`Invalid --state value ${JSON.stringify(item)}; expected <step>:<done|now|upcoming|skipped>.`);
     const num = Number(item.slice(0, idx).trim());
-    const val = item.slice(idx + 1).trim() as T;
-    if (Number.isInteger(num) && num > 0 && val) out[num] = val;
+    const val = item.slice(idx + 1).trim();
+    assertValidStepNumber(num, DEFAULT_STEPS.length, "--state step");
+    out[num] = assertValidState(val, `--state ${num}`);
+  }
+  return out;
+}
+
+function parseDetailOverrides(raw: string[]): Record<number, string> {
+  const out: Record<number, string> = {};
+  for (const item of raw) {
+    const idx = item.indexOf(":");
+    if (idx <= 0) throw new Error(`Invalid --detail value ${JSON.stringify(item)}; expected <step>:<text>.`);
+    const num = Number(item.slice(0, idx).trim());
+    const val = item.slice(idx + 1).trim();
+    assertValidStepNumber(num, DEFAULT_STEPS.length, "--detail step");
+    if (!val) throw new Error(`Invalid --detail value ${JSON.stringify(item)}; detail text cannot be empty.`);
+    out[num] = val;
   }
   return out;
 }
@@ -384,13 +396,7 @@ function parseOverrides<T extends string>(raw: string[]): Record<number, T> {
 function main(): void {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) {
-    process.stdout.write(
-      [
-        "Usage: render-onboarding.ts [--step <1-4>] [--chip <text>]... [--state <N:done|now|upcoming|skipped>]... [--detail <N:text>]... [--root-id <id>] [--title <text>] [--promise <text>] [--footer <text>] [--input <file.json>] [--out <file.html>] [--src <rel-path>]",
-        "",
-        "Renders a deterministic Cursor inline HTML onboarding card for agent-readiness.",
-      ].join("\n") + "\n",
-    );
+    process.stdout.write(`${USAGE}\n`);
     return;
   }
 
@@ -402,6 +408,7 @@ function main(): void {
   let title: string | undefined;
   let promise: string | undefined;
   let footer: string | undefined;
+  let force = false;
   const chips: string[] = [];
   const stateArgs: string[] = [];
   const detailArgs: string[] = [];
@@ -410,26 +417,31 @@ function main(): void {
     const arg = argv[i];
     const next = () => {
       const val = argv[++i];
-      if (val === undefined) throw new Error(`Missing value for ${arg}`);
+      if (val === undefined) throw new Error(`Missing value for ${arg}.`);
       return val;
     };
     if (arg === "--input") inputPath = next();
     else if (arg === "--out") outPath = next();
     else if (arg === "--src") srcAttr = next();
-    else if (arg === "--step") step = Number(next());
-    else if (arg === "--root-id") rootId = next();
+    else if (arg === "--step") {
+      const rawStep = next();
+      const parsed = Number(rawStep);
+      assertValidStepNumber(parsed, DEFAULT_STEPS.length, "--step");
+      step = parsed;
+    } else if (arg === "--root-id") rootId = next();
     else if (arg === "--title") title = next();
     else if (arg === "--promise") promise = next();
     else if (arg === "--footer") footer = next();
     else if (arg === "--chip") chips.push(next());
     else if (arg === "--state") stateArgs.push(next());
     else if (arg === "--detail") detailArgs.push(next());
-    else throw new Error(`Unknown argument: ${arg}`);
+    else if (arg === "--force") force = true;
+    else throw new Error(`Unknown argument: ${arg}.`);
   }
 
   const base: OnboardingRenderOptions = inputPath ? (JSON.parse(readFileSync(resolve(inputPath), "utf8")) as OnboardingRenderOptions) : {};
-  const stateOverrides = { ...(base.stateOverrides ?? {}), ...parseOverrides<StepState>(stateArgs) };
-  const detailOverrides = { ...(base.detailOverrides ?? {}), ...parseOverrides<string>(detailArgs) };
+  const stateOverrides = { ...(base.stateOverrides ?? {}), ...parseStateOverrides(stateArgs) };
+  const detailOverrides = { ...(base.detailOverrides ?? {}), ...parseDetailOverrides(detailArgs) };
   const html = renderOnboardingHtml({
     ...base,
     ...(step !== undefined ? { step } : {}),
@@ -444,6 +456,9 @@ function main(): void {
 
   if (outPath) {
     const abs = resolve(outPath);
+    if (existsSync(abs) && !force) {
+      throw new Error(`Refusing to overwrite existing visualization file ${abs}. Pick a new slug with a unique suffix, or pass --force.`);
+    }
     mkdirSync(dirname(abs), { recursive: true });
     writeFileSync(abs, html, "utf8");
     const relSrc = srcAttr ?? `visualizations/${basename(abs)}`;
@@ -454,5 +469,11 @@ function main(): void {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  main();
+  try {
+    main();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`render-onboarding: ${msg}\n${USAGE}\n`);
+    process.exitCode = 1;
+  }
 }

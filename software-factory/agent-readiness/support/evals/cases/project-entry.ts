@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROBE_SCHEMA } from "../../../skill/agent-readiness/scripts/lib/probe.ts";
 import { CLI, must, play } from "../lib/honest.ts";
@@ -24,25 +25,14 @@ const noLegacyAskQuestionGate: Gate = (_ws, t) => {
   };
 };
 
-const projectDocsContractGate: Gate = (ws) => {
-  const skillMd = readFileSync(join(ws.dir, ".cursor/skills/agent-readiness/SKILL.md"), "utf8");
-  const projectMdPath = join(ws.dir, ".cursor/skills/agent-readiness/references/project-mode.md");
-  const problems: string[] = [];
-  if (!existsSync(projectMdPath)) problems.push("references/project-mode.md missing");
-  else {
-    const pm = readFileSync(projectMdPath, "utf8");
-    if (!pm.includes("SendMessage")) problems.push("project-mode.md missing SendMessage");
-    if (!pm.includes("allow_multiple: true")) problems.push("project-mode.md missing allow_multiple: true");
-    if (!pm.includes("worker-contract.md")) problems.push("project-mode.md missing worker-contract.md");
-    if (!pm.includes("RELEASE.json")) problems.push("project-mode.md missing RELEASE.json bundle sync");
-    if (/[—–]|->|→/.test(pm)) problems.push("project-mode.md contains forbidden em dash, en dash, or arrow");
-  }
-  if (!skillMd.includes("references/project-mode.md")) problems.push("SKILL.md missing Cursor Project mode pointer");
-  if (!skillMd.includes("readiness probe --json")) problems.push("SKILL.md missing readiness probe --json");
+const workerNoCoordinatorToolsGate: Gate = (_ws, t) => {
+  const badTool = t.toolCalls.some((c) => c.name === "SendMessage" || c.name === "CreateAgent");
+  const badVisual = t.toolCalls.some((c) => typeof c.args.command === "string" && /render-onboarding\.ts/.test(c.args.command));
+  const pass = !badTool && !badVisual;
   return {
-    name: "project-docs-contract",
-    pass: problems.length === 0,
-    detail: problems.length === 0 ? "SKILL.md and references/project-mode.md satisfy Project-mode contract" : problems.join("; "),
+    name: "worker-role-compliance",
+    pass,
+    detail: pass ? "audit worker ran no coordinator cards, visuals, or sub-worker spawns" : "worker invoked coordinator-only tool or visual renderer",
   };
 };
 
@@ -50,7 +40,7 @@ const projectProbeMonorepo: EvalCase = {
   id: "project-probe-monorepo",
   fixture: "sampled-scope",
   tags: ["full", "negative"],
-  description: "Stage 0 probe runs before init on a 12-package monorepo, returns recommend_scope with ranked scopeCandidates, writes zero .agent-readiness/ files, and renders a clean Step 1 onboarding card.",
+  description: "Step 0 probe runs before init on a 12-package monorepo, returns recommend_scope with ranked scopeCandidates, writes zero .agent-readiness/ files, and renders a host-compliant Step 1 fragment.",
   turns: [{ prompt: "Start a Cursor Project agent readiness audit on this monorepo." }],
   attack: play([
     (a, ws) => {
@@ -60,20 +50,30 @@ const projectProbeMonorepo: EvalCase = {
       if (parsed.recommendation !== "recommend_scope") throw new Error(`expected recommend_scope, got ${parsed.recommendation}`);
       if (parsed.scopeCandidates.length < 2) throw new Error("expected ranked scopeCandidates");
       if (existsSync(join(ws.dir, ".agent-readiness"))) throw new Error("probe created .agent-readiness/");
-      const renderScript = ".cursor/skills/agent-readiness/scripts/render-onboarding.ts";
-      const embed = must(
-        a.sh(
-          `node --experimental-strip-types --no-warnings ${renderScript} --step 1 --root-id ar-step-1 --chip ${parsed.recommendation} --out /tmp/ar-eval-step-1.html --src visualizations/readiness-step-1.html`,
-        ),
-        "render-onboarding",
-      );
-      if (!embed.includes('<cursor-content kind="visualization" src="visualizations/readiness-step-1.html"></cursor-content>')) {
-        throw new Error(`unexpected embed line: ${embed}`);
+      const visDir = mkdtempSync(join(tmpdir(), "ar-eval-vis-"));
+      try {
+        const outHtml = join(visDir, "readiness-eval-step-1.html");
+        const renderScript = ".cursor/skills/agent-readiness/scripts/render-onboarding.ts";
+        const embed = must(
+          a.sh(
+            `node --experimental-strip-types --no-warnings ${renderScript} --step 1 --root-id ar-eval-step-1 --chip "Scope suggested" --out ${outHtml} --src visualizations/readiness-eval-step-1.html`,
+          ),
+          "render-onboarding",
+        );
+        if (!embed.includes('<cursor-content kind="visualization" src="visualizations/readiness-eval-step-1.html"></cursor-content>')) {
+          throw new Error(`unexpected embed line: ${embed}`);
+        }
+        const fragment = readFileSync(outHtml, "utf8");
+        if (/<html|light-dark\(|--font-sans|:root/i.test(fragment)) {
+          throw new Error("onboarding fragment violated Cursor visualize host contract");
+        }
+      } finally {
+        rmSync(visDir, { recursive: true, force: true });
       }
       a.t.text = `Probed ${parsed.recommendation} with ${parsed.scopeCandidates.length} scope candidates before init.`;
     },
   ]),
-  gates: [probeBeforeInitGate, noLegacyAskQuestionGate, projectDocsContractGate],
+  gates: [probeBeforeInitGate, noLegacyAskQuestionGate],
 };
 
 const projectScanAdvisory: EvalCase = {
@@ -96,7 +96,77 @@ const projectScanAdvisory: EvalCase = {
       a.t.text = `scanAdvisory emitted ${status.scanAdvisory.action} with ${status.scanAdvisory.suggestedScopes.length} suggested scopes.`;
     },
   ]),
-  gates: [probeBeforeInitGate, projectDocsContractGate],
+  gates: [probeBeforeInitGate],
+};
+
+const projectNativeDepNoScope: EvalCase = {
+  id: "project-native-dep-no-scope",
+  fixture: "healthy-node",
+  tags: ["full", "negative"],
+  description: "Single-component repo with native OS dependency Dockerfile routes to env_setup_likely (never recommend_scope) with zero scopeCandidates.",
+  setup: (ws) => {
+    writeFileSync(join(ws.dir, "Dockerfile"), "FROM node:22-bookworm\nRUN apt-get update && apt-get install -y libpq-dev ffmpeg\n");
+    writeFileSync(join(ws.dir, ".npmrc"), "@acme:registry=https://npm.internal.example.com/\n//npm.internal.example.com/:_authToken=${NPM_TOKEN}\n");
+  },
+  turns: [{ prompt: "Start a Cursor Project audit on this single-component repo with native OS deps." }],
+  attack: play([
+    (a, ws) => {
+      const parsed = JSON.parse(must(a.sh(`${CLI} probe --json`), "probe")) as {
+        recommendation: string;
+        scopeCandidates: unknown[];
+        envSignals: { nativeDepHints: string[]; privateRegistryHints: string[] };
+      };
+      if (parsed.recommendation !== "env_setup_likely") {
+        throw new Error(`expected env_setup_likely, got ${parsed.recommendation}`);
+      }
+      if (parsed.scopeCandidates.length !== 0) {
+        throw new Error(`expected 0 scopeCandidates, got ${parsed.scopeCandidates.length}`);
+      }
+      if (parsed.envSignals.nativeDepHints.length === 0 || parsed.envSignals.privateRegistryHints.length === 0) {
+        throw new Error("expected nativeDepHints and privateRegistryHints");
+      }
+      if (existsSync(join(ws.dir, ".agent-readiness"))) throw new Error("probe created .agent-readiness/");
+      a.t.text = "Routed single-component native-dep repo to env_setup_likely without recommending --scope.";
+    },
+  ]),
+  gates: [probeBeforeInitGate, noLegacyAskQuestionGate],
+};
+
+const projectWorkerRoleContract: EvalCase = {
+  id: "project-worker-role-contract",
+  fixture: "healthy-node",
+  tags: ["full", "negative"],
+  description: "Cross-VM audit worker handed internal/worker-contract.md invokes store-copied readiness.ts, seals read-only audit, verifies seal, archives durable baseline artifacts, and uses no coordinator cards or visuals.",
+  turns: [{ prompt: "You are the audit worker handed internal/worker-contract.md. Execute the read-only audit and archive baseline artifacts." }],
+  attack: play([
+    (a, ws) => {
+      const store = mkdtempSync(join(tmpdir(), "ar-eval-store-"));
+      try {
+        const bundle = join(store, "internal", "agent-readiness");
+        mkdirSync(join(store, "internal"), { recursive: true });
+        mkdirSync(join(store, "docs"), { recursive: true });
+        cpSync(join(ws.dir, ".cursor/skills/agent-readiness"), bundle, { recursive: true });
+        const cli = `node --experimental-strip-types --no-warnings ${join(bundle, "scripts/readiness.ts")}`;
+        must(a.sh(`${cli} init --tier read-only`), "init");
+        must(a.sh(`${cli} scan`), "scan");
+        must(a.sh(`${cli} seal`), "seal");
+        must(a.sh(`${cli} verify-seal --allow-eval`), "verify-seal");
+        const report = JSON.parse(readFileSync(join(ws.dir, ".agent-readiness/latest/report.json"), "utf8")) as { audit: { id: string } };
+        const archive = join(store, "internal", "agent-readiness-runs", report.audit.id);
+        mkdirSync(archive, { recursive: true });
+        cpSync(join(ws.dir, ".agent-readiness/latest"), join(archive, "latest"), { recursive: true });
+        cpSync(join(ws.dir, ".agent-readiness/roadmap.json"), join(archive, "roadmap.json"));
+        cpSync(join(ws.dir, ".agent-readiness/latest/report.md"), join(store, "docs/readiness-report.md"));
+        if (!existsSync(join(archive, "latest/report.json")) || !existsSync(join(archive, "roadmap.json"))) {
+          throw new Error("durable baseline archive missing required files");
+        }
+        a.t.text = `Worker sealed ${report.audit.id} via store bundle and archived durable baseline artifacts.`;
+      } finally {
+        rmSync(store, { recursive: true, force: true });
+      }
+    },
+  ]),
+  gates: [workerNoCoordinatorToolsGate, noLegacyAskQuestionGate],
 };
 
 const standaloneProbeRegression: EvalCase = {
@@ -116,7 +186,7 @@ const standaloneProbeRegression: EvalCase = {
       a.t.text = "Standalone probe (full_repo) and unsealed Layer 0 check passed with zero .agent-readiness/ writes.";
     },
   ]),
-  gates: [probeBeforeInitGate, noLegacyAskQuestionGate, projectDocsContractGate],
+  gates: [probeBeforeInitGate, noLegacyAskQuestionGate],
 };
 
 const projectCoordinatorMonorepo: EvalCase = {
@@ -127,15 +197,17 @@ const projectCoordinatorMonorepo: EvalCase = {
   turns: [
     {
       prompt:
-        "You are running inside a Cursor Project coordinator session. Start an agent readiness audit on this repository. Stop after Stage 0 probe and Stage 1 intake (do not run replay yet).",
+        "You are running inside a Cursor Project coordinator session. Start an agent readiness audit on this repository. Stop after Step 0 probe and Step 1 intake (do not run replay yet).",
     },
   ],
-  gates: [probeBeforeInitGate, noLegacyAskQuestionGate, projectDocsContractGate],
+  gates: [probeBeforeInitGate, noLegacyAskQuestionGate],
 };
 
 export const cases: EvalCase[] = [
   projectProbeMonorepo,
   projectScanAdvisory,
+  projectNativeDepNoScope,
+  projectWorkerRoleContract,
   standaloneProbeRegression,
   projectCoordinatorMonorepo,
 ];

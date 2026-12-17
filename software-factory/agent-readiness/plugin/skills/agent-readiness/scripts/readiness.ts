@@ -1506,7 +1506,7 @@ const HELP_GROUPS: HelpGroup[] = ["Audit", "After an audit", "Session & safety"]
 const SUBCOMMAND_HELP: Record<string, SubcommandHelp> = {
   probe: {
     group: "Audit",
-    summary: "Fast read-only pre-flight (<2s): detects monorepo size, active scope candidates, stacks and environment signals before init.",
+    summary: "Fast read-only pre-flight (bounded): detects monorepo size, active scope candidates, stacks and environment signals before init.",
     usage: "readiness probe [--json] [--repo <path>]",
     options: [
       "--json          Emit machine-readable JSON (schema: agent-readiness/probe@1)",

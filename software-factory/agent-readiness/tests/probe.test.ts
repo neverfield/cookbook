@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { PROBE_SCHEMA, formatProbeReport, probeRepo } from "../skill/agent-readiness/scripts/lib/probe.ts";
-import { materialize, readiness } from "../support/tools/fixture.ts";
+import { SKILL, materialize, readiness } from "../support/tools/fixture.ts";
 
 function makeTempGitRepo(files: Record<string, string>, commits?: { message: string; files: Record<string, string> }[]): string {
   const root = mkdtempSync(join(tmpdir(), "probe-test-"));
@@ -47,22 +47,74 @@ describe("readiness probe", () => {
       assert.ok(report.repo.trackedFiles > 0);
       assert.ok(report.durationMs < 2000, `probeRepo took ${report.durationMs}ms`);
       assert.equal(report.envSignals.machine.dockerAvailable, false);
+      assert.deepEqual(report.scopeCandidates, [], "single-component root repo emits no manifest-less scopeCandidates");
     } finally {
       rmSync(dirname(repo), { recursive: true, force: true });
     }
   });
 
-  test("never writes cli.log even when .agent-readiness/ already exists", () => {
+  test("never writes cli.log or rewrites .git/index mtime (S1)", () => {
     const repo = materialize("healthy-node");
     try {
       mkdirSync(join(repo, ".agent-readiness"), { recursive: true });
+      const tracked = join(repo, "package.json");
+      const oldTime = new Date(Date.now() - 10_000);
+      utimesSync(tracked, oldTime, oldTime);
+      const indexPath = join(repo, ".git", "index");
+      utimesSync(indexPath, oldTime, oldTime);
+      const beforeMtime = statSync(indexPath).mtimeMs;
+
       const res = readiness(repo, ["probe"], { SA_READINESS_RUNTIME: "none" });
       assert.equal(res.code, 0, res.out);
       assert.match(res.out, /^Probe: /);
       assert.match(res.out, /Recommendation: full_repo/);
       assert.equal(existsSync(join(repo, ".agent-readiness", "cli.log")), false, "probe must never write cli.log");
+      assert.equal(statSync(indexPath).mtimeMs, beforeMtime, "probe must not refresh or rewrite .git/index");
     } finally {
       rmSync(dirname(repo), { recursive: true, force: true });
+    }
+  });
+
+  test("handles empty repo with no commits cleanly (N3)", () => {
+    const root = mkdtempSync(join(tmpdir(), "probe-empty-"));
+    try {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
+      const report = probeRepo(root, { checkDocker: false });
+      assert.equal(report.recommendation, "full_repo");
+      assert.equal(report.repo.commit, null);
+      assert.equal(report.repo.trackedFiles, 0);
+      assert.ok(report.reasons.some((r) => /no commits yet/i.test(r)), report.reasons.join("; "));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("returns unknown (never 0-file full_repo) when git ls-files fails or times out (B4)", () => {
+    const repo = makeTempGitRepo({
+      "package.json": JSON.stringify({ name: "big" }),
+      "apps/a/package.json": JSON.stringify({ name: "a" }),
+      "apps/b/package.json": JSON.stringify({ name: "b" }),
+    });
+    const fakeBin = mkdtempSync(join(tmpdir(), "probe-slow-git-"));
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    const shim = join(fakeBin, "git");
+    writeFileSync(
+      shim,
+      `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "ls-files" ] || [ "$arg" = "ls-tree" ]; then\n    exit 124\n  fi\ndone\nexec ${JSON.stringify(realGit)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    try {
+      const res = readiness(repo, ["probe", "--json"], {
+        SA_READINESS_RUNTIME: "none",
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+      });
+      assert.equal(res.code, 0, res.out);
+      const report = JSON.parse(res.out);
+      assert.equal(report.recommendation, "unknown");
+      assert.ok(report.reasons.some((r: string) => /could not list tracked files/i.test(r)), JSON.stringify(report.reasons));
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(fakeBin, { recursive: true, force: true });
     }
   });
 
@@ -77,7 +129,6 @@ describe("readiness probe", () => {
       files[`${dir}/package.json`] = JSON.stringify({ name: `p-${i}` });
       files[`${dir}/index.ts`] = `export const v = ${i};\n`;
     }
-    // Also place a fixture manifest under fixtures/ that SKIP_SEGMENT must ignore.
     files["fixtures/sample/package.json"] = JSON.stringify({ name: "ignored-fixture" });
 
     const repo = makeTempGitRepo(files, [
@@ -93,10 +144,162 @@ describe("readiness probe", () => {
       assert.ok(report.scopeCandidates.length >= 2);
       assert.equal(report.scopeCandidates[0].path, "apps/app-1");
       assert.ok(report.scopeCandidates[0].changeShare > report.scopeCandidates[1].changeShare);
+      assert.ok(report.scopeCandidates.every((c) => c.manifests >= 1));
       assert.ok(!report.scopeCandidates.some((c) => c.path.startsWith("fixtures")), "SKIP_SEGMENT folders must be excluded");
       assert.match(report.envSignals.agentPrHistory ?? "", /agent branch merge/);
       assert.ok(report.durationMs < 2000, `probeRepo took ${report.durationMs}ms`);
     } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("preserves non-ASCII manifest folders even when core.quotePath=true (S2)", () => {
+    const repo = makeTempGitRepo(
+      {
+        "package.json": JSON.stringify({ name: "root", private: true }),
+        "apps/café/package.json": JSON.stringify({ name: "cafe" }),
+        "apps/naïve/package.json": JSON.stringify({ name: "naive" }),
+        "apps/über/package.json": JSON.stringify({ name: "uber" }),
+        "apps/日本/package.json": JSON.stringify({ name: "jp" }),
+        "apps/with space/package.json": JSON.stringify({ name: "space" }),
+      },
+      [
+        { message: "feat: cafe", files: { "apps/café/index.js": "export const a = 1;\n", "apps/café/extra.js": "export const b = 2;\n" } },
+      ],
+    );
+    try {
+      const res = readiness(repo, ["probe", "--json"], {
+        SA_READINESS_RUNTIME: "none",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.quotePath",
+        GIT_CONFIG_VALUE_0: "true",
+      });
+      assert.equal(res.code, 0, res.out);
+      const report = JSON.parse(res.out);
+      const paths = report.scopeCandidates.map((c: { path: string }) => c.path);
+      assert.ok(paths.includes("apps/café"), `missing apps/café in ${JSON.stringify(paths)}`);
+      assert.ok(paths.includes("apps/日本"), `missing apps/日本 in ${JSON.stringify(paths)}`);
+      assert.equal(paths[0], "apps/café");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("never recommends --scope for a 1-manifest >50k-file repo with native deps (B4)", () => {
+    const root = mkdtempSync(join(tmpdir(), "probe-big1-"));
+    try {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
+      execFileSync("git", ["config", "user.name", "Contributor A"], { cwd: root });
+      execFileSync("git", ["config", "user.email", "a@example.com"], { cwd: root });
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "big-single", scripts: { test: "node --test" } }));
+      writeFileSync(join(root, "Dockerfile"), "FROM node:22\nRUN apt-get update && apt-get install -y libpq-dev\n");
+      mkdirSync(join(root, "src"), { recursive: true });
+      writeFileSync(join(root, "src", "index.js"), "export const ok = true;\n");
+      execFileSync("git", ["add", "-A"], { cwd: root });
+      execFileSync("git", ["commit", "-q", "-m", "initial"], { cwd: root });
+      // Inject 50,005 index entries cheaply via git update-index --index-info using one blob.
+      const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "x\n", encoding: "utf8" }).trim();
+      const lines: string[] = [];
+      for (let i = 0; i < 50_005; i++) lines.push(`100644 ${blob}\tpublic/f-${i}.txt`);
+      execFileSync("git", ["update-index", "--index-info"], { cwd: root, input: lines.join("\n") + "\n" });
+
+      const report = probeRepo(root, { checkDocker: false });
+      assert.equal(report.recommendation, "env_setup_likely");
+      assert.ok(report.repo.trackedFiles > 50_000);
+      assert.deepEqual(report.scopeCandidates, [], "manifest-less public/ and src/ must not appear as scopeCandidates");
+      assert.ok(report.reasons.some((r) => /single-component/.test(r)), report.reasons.join("; "));
+      assert.ok(report.durationMs < 2000, `50k-file probe took ${report.durationMs}ms`);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("collapses nested Terraform modules so a supported app with infra/modules/* is not unsupported_majority (S3)", () => {
+    const repo = makeTempGitRepo(
+      {
+        "package.json": JSON.stringify({ name: "web-app" }),
+        "src/index.ts": "export const app = true;\n",
+        "infra/modules/ecs/main.tf": 'resource "null_resource" "ecs" {}\n',
+        "infra/modules/iam/main.tf": 'resource "null_resource" "iam" {}\n',
+        "infra/modules/rds/main.tf": 'resource "null_resource" "rds" {}\n',
+        "infra/modules/vpc/main.tf": 'resource "null_resource" "vpc" {}\n',
+        "infra/modules/s3/main.tf": 'resource "null_resource" "s3" {}\n',
+      },
+      [
+        { message: "feat: app work", files: { "src/index.ts": "export const app = 2;\n" } },
+      ],
+    );
+    try {
+      const report = probeRepo(repo, { checkDocker: false });
+      assert.equal(report.recommendation, "full_repo");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("skips UNAMBIGUOUS_SATELLITE_SEGMENT folders like examples/* so a library with 12 examples stays full_repo (S4)", () => {
+    const files: Record<string, string> = {
+      "package.json": JSON.stringify({ name: "my-lib" }),
+      "src/index.ts": "export const lib = 1;\n",
+    };
+    for (let i = 1; i <= 12; i++) {
+      files[`examples/ex-${i}/package.json`] = JSON.stringify({ name: `ex-${i}` });
+      files[`examples/ex-${i}/index.ts`] = `export const x = ${i};\n`;
+    }
+    const repo = makeTempGitRepo(files);
+    try {
+      const report = probeRepo(repo, { checkDocker: false });
+      assert.equal(report.recommendation, "full_repo");
+      assert.deepEqual(report.scopeCandidates, []);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("flags shallow clones and avoids fake uniform changeShare ranking (S5)", () => {
+    const files: Record<string, string> = { "package.json": JSON.stringify({ name: "mono", private: true }) };
+    for (let i = 1; i <= 12; i++) {
+      files[`packages/p${i}/package.json`] = JSON.stringify({ name: `p${i}` });
+      files[`packages/p${i}/index.js`] = `export const v = ${i};\n`;
+    }
+    const originRepo = makeTempGitRepo(files, [
+      { message: "feat: p1", files: { "packages/p1/index.js": "export const v = 99;\n" } },
+    ]);
+    const shallowDir = mkdtempSync(join(tmpdir(), "probe-shallow-"));
+    try {
+      execFileSync("git", ["clone", "-q", "--depth", "1", `file://${originRepo}`, shallowDir]);
+      const report = probeRepo(shallowDir, { checkDocker: false });
+      assert.equal(report.repo.shallow, true);
+      assert.equal(report.recommendation, "recommend_scope");
+      assert.ok(report.reasons.some((r) => /shallow clone/i.test(r)), report.reasons.join("; "));
+      assert.ok(report.scopeCandidates.every((c) => c.changeShare === 0), JSON.stringify(report.scopeCandidates));
+      assert.match(formatProbeReport(report), /activity unavailable \(shallow clone\)/);
+    } finally {
+      rmSync(originRepo, { recursive: true, force: true });
+      rmSync(shallowDir, { recursive: true, force: true });
+    }
+  });
+
+  test("skips tracked symlinks pointing outside the repository (N2) and softens deploy-only Dockerfile wording (N5)", () => {
+    const outside = mkdtempSync(join(tmpdir(), "probe-outside-"));
+    const secretFile = join(outside, "ext.npmrc");
+    writeFileSync(secretFile, "//npm.internal.example.com/:_authToken=SECRET\n");
+    const repo = makeTempGitRepo({
+      "package.json": JSON.stringify({ name: "deploy-dock" }),
+      "Dockerfile": "FROM node:22-alpine\nCOPY . /app\nCMD [\"node\", \"index.js\"]\n",
+      "src/index.js": "export const ok = true;\n",
+    });
+    try {
+      symlinkSync(secretFile, join(repo, ".npmrc"));
+      execFileSync("git", ["add", ".npmrc"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "add symlink"], { cwd: repo });
+
+      const report = probeRepo(repo, { checkDocker: false });
+      assert.deepEqual(report.envSignals.privateRegistryHints, [], "symlinked .npmrc must not be read");
+      assert.equal(report.recommendation, "env_setup_likely");
+      assert.ok(report.reasons.some((r) => /may only be for deployment/i.test(r)), report.reasons.join("; "));
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
       rmSync(repo, { recursive: true, force: true });
     }
   });
@@ -115,8 +318,10 @@ describe("readiness probe", () => {
       assert.equal(report.envSignals.hasDockerfile, true);
       assert.ok(report.envSignals.nativeDepHints.some((h) => h.includes("Dockerfile")));
       assert.deepEqual(report.envSignals.privateRegistryHints, [".npmrc"]);
+      assert.deepEqual(report.scopeCandidates, []);
       const text = formatProbeReport(report);
       assert.match(text, /Recommendation: env_setup_likely/);
+      assert.doesNotMatch(text, /Scope candidates:/);
       assert.doesNotMatch(text, /[—–]|->|→/);
     } finally {
       rmSync(repo, { recursive: true, force: true });
@@ -156,5 +361,27 @@ describe("readiness probe", () => {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  test("SKILL.md and references/project-mode.md satisfy role, worker-contract, and card documentation contracts (S11)", () => {
+    const skillMd = readFileSync(join(SKILL, "SKILL.md"), "utf8");
+    const projectMd = readFileSync(join(SKILL, "references/project-mode.md"), "utf8");
+
+    assert.match(skillMd, /references\/project-mode\.md/);
+    assert.match(skillMd, /readiness probe --json/);
+    assert.match(skillMd, /strictly by \*\*role\*\*/i);
+    assert.match(skillMd, /Audit worker handed `<store>\/internal\/worker-contract\.md`/);
+
+    assert.match(projectMd, /SendMessage/);
+    assert.match(projectMd, /allow_multiple: true/);
+    assert.match(projectMd, /worker-contract\.md/);
+    assert.match(projectMd, /RELEASE\.json/);
+    assert.match(projectMd, /internal\/agent-readiness\.tmp-<pid>/);
+    assert.match(projectMd, /internal\/agent-readiness-runs\/<audit-id>\//);
+    assert.match(projectMd, /readiness-<run-id>-step-<n>\.html/);
+    assert.match(projectMd, /never hunt or inspect planted faults/i);
+    assert.match(projectMd, /never commit, push, or open a PR during the audit/i);
+    assert.match(projectMd, /Role: You are the audit worker, NOT the Project coordinator/);
+    assert.doesNotMatch(projectMd, /[—–]|->|→/);
   });
 });

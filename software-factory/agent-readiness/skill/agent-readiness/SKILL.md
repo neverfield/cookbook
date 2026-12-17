@@ -7,14 +7,17 @@ description: Audit whether coding agents can work in this repository, from evide
 
 > Preview: agent-readiness 0.3 is pre-1.0; results and scoring may change.
 
-## Entry point: Cursor Project mode (default) and standalone fallback
+## Entry point: choose your role first
 
-- **Cursor Project mode (expected default):** When running inside a Cursor Project (with a Project store at `/cursor/stores/self`, `SendMessage` question cards, tracked tasks, and Cloud Agent worker delegation), follow the 4-stage guided flow in [references/project-mode.md](references/project-mode.md):
-  1. **Stage 0 (read-only pre-flight):** Run `readiness probe --json` before `readiness init`, sync `internal/agent-readiness/` keyed by `RELEASE.json` (`version` and `scriptsDigest`) for cross-VM workers, and create one outcome task (never `Q:` or `Gate:` tasks).
-  2. **Stage 1 (guided intake):** Render the inline HTML progress card with `scripts/render-onboarding.ts` and send a 1 to 2 stop `SendMessage` `questions` card (1-click confirm on simple `full_repo` repos, ranked `allow_multiple: true` scope selection on `recommend_scope` monorepos; never `AskQuestion`, never a `Something else` option).
-  3. **Stage 2 (cloud worker audit):** Write `<store>/internal/worker-contract.md` and delegate `init`, `scan` (checking `scanAdvisory` before `replay`), `replay`, `outcomes`, `seal`, and `verify-seal` to a dedicated Cloud Agent worker.
-  4. **Stage 3 and 4 (results and approval):** Copy sealed `report.md` and `report.html` to `docs/`, update the visual, summarize the level and top blockers in plain words, and present a `SendMessage` next-step approval card (open `.cursor/environment.json` setup PR, start remediation to the next level, re-audit a different scope, or stop at baseline).
-- **Standalone IDE, CLI, or single-agent fallback:** When not running as a Cursor Project coordinator, skip `references/project-mode.md` and follow sections 1 through 7 below directly (still starting with `readiness probe --json` on unfamiliar or multi-manifest repos before calling `readiness init`).
+Select the workflow strictly by **role**, not by whether `/cursor/stores/self` is mounted:
+
+- **Cursor Project coordinator (expected default when you send `SendMessage` cards and spawn Cloud Agent workers):** Follow the guided 4-step coordinator workflow in [references/project-mode.md](references/project-mode.md):
+  - **Step 0 (silent read-only pre-flight):** Run `readiness probe --json` before `readiness init`, atomically sync `internal/agent-readiness/` keyed by `RELEASE.json` (`version` and `scriptsDigest`) for cross-VM workers, and create one outcome task (never `Q:` or `Gate:` tasks).
+  - **Step 1 (confirm scope and goal):** Render a run-scoped onboarding fragment with `scripts/render-onboarding.ts` (plain human chips, unique `--root-id`, never overwrite prior slugs) and send a 1 to 2 stop `SendMessage` `questions` card (1-click confirm on simple `full_repo` repos, ranked `allow_multiple: true` scope selection on `recommend_scope` monorepos; never `AskQuestion`, never a `Something else` option).
+  - **Step 2 (run clean audit on a worker):** Write `<store>/internal/worker-contract.md` pinning the repo URL and probed commit SHA, and delegate `init`, `scan` (pausing on `scanAdvisory` before `replay`), `replay`, `outcomes`, `seal`, `verify-seal`, and durable artifact archiving into `<store>/internal/agent-readiness-runs/<audit-id>/` to a dedicated Cloud Agent worker.
+  - **Step 3 and Step 4 (review grade and choose next step):** Link the sealed reports in `docs/`, update the visual, summarize the level and top blockers in plain words, and present a `SendMessage` next-step approval card (open `.cursor/environment.json` setup PR, start remediation restoring the baseline from the store, open a PR committing the sealed baseline, re-audit a different scope, or stop at the Library report only).
+- **Audit worker handed `<store>/internal/worker-contract.md`:** You are the audit worker, **not** the Project coordinator. Follow `<store>/internal/worker-contract.md` and sections 2 through 7 below; never spawn workers, never render onboarding visuals, never send `SendMessage` cards, and never commit, push, or open a PR during an audit.
+- **Standalone IDE, CLI, or single-agent session:** Skip `references/project-mode.md` and follow sections 1 through 7 below directly (still starting with `readiness probe --json` on unfamiliar or multi-manifest repos before calling `readiness init`).
 
 ## Two modes: fast check vs. sealed audit
 
@@ -56,10 +59,11 @@ If this `SKILL.md` is in another folder (such as `.claude/skills/`, `.agents/ski
 
 Every sealed audit reports three tiers: one level for the repo, one standard level for each app or component the scan finds, and, only when the user asks for them, scenario breakdowns nested under the components they cover. See [references/levels.md](references/levels.md) for the scale and the rollup rule.
 
-- **Early read-only probe (`readiness probe --json`):** Before running `readiness init`, run `readiness probe --json` (read-only, under 2 seconds, zero `.agent-readiness/` writes) to inspect tracked file count, manifest count, top 90-day active folders (`scopeCandidates`), unsupported or heavy stacks, and environment clues.
+- **Early read-only probe (`readiness probe --json`):** Before running `readiness init`, run `readiness probe --json` (strictly read-only, zero `.agent-readiness/` writes) to inspect tracked file count, manifest count, top 90-day active folders (`scopeCandidates`), unsupported or heavy stacks, and environment clues.
   - When `recommendation` is `recommend_scope`, present the ranked `scopeCandidates` and offer `--scope` before paying full-tree `init` and `replay` costs.
   - When `recommendation` is `env_setup_likely` (single-component repo needing native OS packages, custom Dockerfile, or private registry config), do not recommend `--scope`; disclose the environment setup gap upfront instead.
   - When `recommendation` is `unsupported_majority`, disclose upfront using [references/supported.md](references/supported.md).
+  - When `recommendation` is `unknown`, tell the user that git file listing timed out or failed and inspect repository health before running `init`.
 - **Semantic area or monorepo scoping:** Use `--scope <path>` / `--topic "<area>"` **only** when the user asks to restrict the audit itself to a subset of a large monorepo or a semantic change goal (such as `"Notification updates"`, `"UI changes"`, or `"Upgrade of SQLAlchemy SDK"`), or accepts a `probe` scope recommendation. Do **not** use `--scope` when they describe a scenario covering specific components (for example `"we only want agents fixing bugs in payments and billing"`, which needs a full-repo audit plus `readiness scenario add <id> --components <ids>` after `scan`):
   1. Use fast read-only inspection (`readiness probe --json`, folder layout, manifests and lockfiles, code/import search, `.agent-readiness/policy.json` or `.agent-readiness/components.json`, and recent git history) to resolve that area into concrete repository path(s) (one or multiple subtrees/services). Never run repo commands during discovery.
   2. State the resolved path(s) clearly up front, and ask only if genuinely ambiguous.
@@ -121,7 +125,7 @@ Run `readiness outcomes` (default filter: `cursor/` head branches; override with
 1. `readiness verify-seal`.
 2. Read `.agent-readiness/latest/report.md` and reply in your own words with part 1 and the top of part 3: level, headline, next move, three numbers, gaps, ask, and confidence (never folded into the level). Link the report; don't paste it; use no emoji. When the run was scoped to a semantic area (`--topic` / `--scope`), state the resolved path(s) and highlight the executed-evidence gaps most relevant to that kind of work (for example UI/browser smoke checks for UI changes, DB emulation, dependency pinning, or contracts for an SDK upgrade, or service boundaries for notification updates) without inventing or claiming any level outside the scripts.
 3. When no blocker exists, say so plainly and recommend giving agents work there. When unsupported, say "isn't supported yet" and link [references/supported.md](references/supported.md).
-4. Offer one clear next step (for example fixing the primary blocker with `readiness check` as the inner loop and a new sealed audit to prove it, or using the Step 4 approval card in Cursor Project mode).
+4. Offer one clear next step (for example fixing the primary blocker with `readiness check` as the inner loop and a new sealed audit to prove it, or using the Step 4 approval card in Cursor Project coordinator mode).
 5. Note what to commit: `.agent-readiness/roadmap.json` and `.agent-readiness/latest/` on main; sealed history via `readiness history push --push` (or CI artifacts).
 
 ## Later runs

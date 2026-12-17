@@ -62,7 +62,6 @@ describe("post-scan scanAdvisory", () => {
         { id: "svc-e", share: 0.15 },
       ],
     });
-    // 5 * 15 min = 75 min > 60 min total budget.
     const advisory = computeScanAdvisory(audit, rubric);
     assert.ok(advisory);
     assert.equal(advisory.action, "narrow_component");
@@ -74,15 +73,26 @@ describe("post-scan scanAdvisory", () => {
     assert.doesNotMatch(formatted, /[—–]|->|→/);
   });
 
-  test("emits reinit_scope when unsupported sibling components exceed 25% change share", () => {
-    const audit = makeAudit({
+  test("emits reinit_scope for notSupportedReason siblings, but ignores policy-excluded and toolchain-less components (S6)", () => {
+    const supportedOnly = makeAudit({
+      components: [
+        { id: "web", share: 0.5, assessed: true },
+        { id: "legacy", share: 0.3, assessed: false },
+        { id: "docs", share: 0.2, assessed: false },
+      ],
+    });
+    supportedOnly.profile!.components[1].notAssessedReason = "excluded by .agent-readiness/policy.json";
+    supportedOnly.profile!.components[2].notAssessedReason = "no supported toolchain found";
+    assert.equal(computeScanAdvisory(supportedOnly, rubric), null, "policy-excluded and toolchain-less folders must not trigger reinit_scope");
+
+    const mixed = makeAudit({
       components: [
         { id: "web", share: 0.6, assessed: true },
         { id: "ios", share: 0.4, assessed: false },
       ],
     });
-    audit.profile!.components[1].notAssessedReason = "Swift isn't supported yet";
-    const advisory = computeScanAdvisory(audit, rubric);
+    mixed.profile!.components[1].notAssessedReason = "Swift isn't supported yet";
+    const advisory = computeScanAdvisory(mixed, rubric);
     assert.ok(advisory);
     assert.equal(advisory.action, "reinit_scope");
     assert.ok(advisory.reasons.some((r) => /unsupported sibling components account for 40%/.test(r)));

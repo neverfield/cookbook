@@ -1,18 +1,20 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { dockerAvailable } from "./container.ts";
 import { SKIP_SEGMENT } from "./discover/inventory.ts";
+import { UNAMBIGUOUS_SATELLITE_SEGMENT } from "./profile.ts";
 import { classifyMachine } from "./proofenv.ts";
 import { budgetFloors } from "./replay.ts";
 import type { Rubric } from "./rubric.ts";
-import { capCutFolders, capCutReason } from "./scope.ts";
+import { capCutFolders } from "./scope.ts";
+import { NOT_SUPPORTED } from "./support.ts";
 import type { Audit } from "./types.ts";
 import { git, windowStart } from "./util.ts";
 import { repoName } from "./workspace.ts";
 
 export const PROBE_SCHEMA = "agent-readiness/probe@1";
 
-export type ProbeRecommendation = "full_repo" | "recommend_scope" | "env_setup_likely" | "unsupported_majority";
+export type ProbeRecommendation = "full_repo" | "recommend_scope" | "env_setup_likely" | "unsupported_majority" | "unknown";
 
 export interface ScopeCandidate {
   path: string;
@@ -61,6 +63,8 @@ export interface ProbeReport {
 export interface ProbeOptions {
   checkDocker?: boolean;
   maxLogCommits?: number;
+  deadlineMs?: number;
+  fileListTimeoutMs?: number;
 }
 
 export type ScanAdvisoryAction = "reinit_scope" | "narrow_component";
@@ -82,6 +86,8 @@ const SCOPE_MANIFEST_THRESHOLD = 10;
 const SCOPE_GIT_OBJECTS_MB_THRESHOLD = 1024;
 const UNSUPPORTED_SIBLING_RATIO = 0.25;
 const UNSUPPORTED_MAJORITY_RATIO = 0.7;
+const DEFAULT_PROBE_DEADLINE_MS = 12_000;
+const DEFAULT_FILE_LIST_TIMEOUT_MS = 10_000;
 
 const MONOREPO_CONTAINERS = new Set([
   "apps",
@@ -143,9 +149,14 @@ interface ManifestHit {
   supported: boolean;
 }
 
+// Run git strictly read-only without taking .git/index.lock or refreshing .git/index mtime.
+function probeGit(args: string[], repo: string, timeoutMs: number) {
+  return git(["--no-optional-locks", ...args], repo, Math.max(100, timeoutMs));
+}
+
 // Signs that agents already open PRs here: agent branch names in merges, or agent co-author trailers.
-export function agentHistory(repo: string): string | null {
-  const r = git(["log", `--since=${windowStart(90)}`, "--format=%s%n%b", "-n", "500"], repo, 1500);
+export function agentHistory(repo: string, timeoutMs: number = 15_000): string | null {
+  const r = probeGit(["log", `--since=${windowStart(90)}`, "--format=%s%n%b", "-n", "500"], repo, timeoutMs);
   if (!r.ok) return null;
   const text = r.stdout;
   const branches = text.match(/\b(cursor|codex|claude|copilot|devin)\/[\w./-]+/gi) ?? [];
@@ -159,23 +170,35 @@ export function agentHistory(repo: string): string | null {
     .join(" and ");
 }
 
-function isSkippedDir(dir: string): boolean {
+function isSkippedDir(dir: string, skipSatellites = true): boolean {
   if (dir === "." || dir === "") return false;
-  return dir.split("/").some((seg) => seg === ".agent-readiness" || SKIP_SEGMENT.test(seg));
+  return dir.split("/").some(
+    (seg) => seg === ".agent-readiness" || SKIP_SEGMENT.test(seg) || (skipSatellites && UNAMBIGUOUS_SATELLITE_SEGMENT.test(seg)),
+  );
+}
+
+// Strictly refuse symlinks so tracked symlinks cannot read files outside the repository.
+function isRegularFile(fullPath: string): boolean {
+  try {
+    const st = lstatSync(fullPath);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
 }
 
 function readSmallFile(fullPath: string, maxBytes = 65_536): string | null {
   try {
-    const st = statSync(fullPath);
-    if (!st.isFile() || st.size > maxBytes) return null;
+    const st = lstatSync(fullPath);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return null;
     return readFileSync(fullPath, "utf8");
   } catch {
     return null;
   }
 }
 
-function parseGitObjectsMb(repo: string): number {
-  const r = git(["count-objects", "-v"], repo, 1500);
+function parseGitObjectsMb(repo: string, timeoutMs: number): number {
+  const r = probeGit(["count-objects", "-v"], repo, timeoutMs);
   if (!r.ok) return 0;
   let totalKb = 0;
   for (const line of r.stdout.split("\n")) {
@@ -185,20 +208,28 @@ function parseGitObjectsMb(repo: string): number {
   return Math.round(totalKb / 1024);
 }
 
-function listTrackedFiles(repo: string): string[] {
-  const r = git(["ls-files"], repo, 2000);
-  if (r.ok && r.stdout.trim()) {
-    return r.stdout
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
+function listTrackedFiles(repo: string, commit: string | null, timeoutMs: number): { ok: boolean; files: string[]; error?: string } {
+  const lsFiles = probeGit(["-c", "core.quotePath=false", "ls-files", "-z"], repo, timeoutMs);
+  if (lsFiles.ok) {
+    const files = lsFiles.stdout.split("\0").filter(Boolean);
+    if (files.length > 0 || commit === null) {
+      return { ok: true, files };
+    }
+    // Index may be empty in an unusual checkout with a valid HEAD; verify via ls-tree.
+    const tree = probeGit(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", "HEAD"], repo, timeoutMs);
+    if (tree.ok) {
+      return { ok: true, files: tree.stdout.split("\0").filter(Boolean) };
+    }
+    return { ok: false, files: [], error: tree.stderr.trim() || "git ls-tree failed or timed out" };
   }
-  const tree = git(["ls-tree", "-r", "--name-only", "HEAD"], repo, 2000);
-  if (!tree.ok) return [];
-  return tree.stdout
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  if (commit !== null) {
+    const tree = probeGit(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", "HEAD"], repo, timeoutMs);
+    if (tree.ok) {
+      return { ok: true, files: tree.stdout.split("\0").filter(Boolean) };
+    }
+    return { ok: false, files: [], error: lsFiles.stderr.trim() || tree.stderr.trim() || "git ls-files and ls-tree failed or timed out" };
+  }
+  return { ok: false, files: [], error: lsFiles.stderr.trim() || "git ls-files failed or timed out" };
 }
 
 function classifyManifests(files: string[]): {
@@ -256,7 +287,10 @@ function classifyManifests(files: string[]): {
 
   for (const [dir, names] of byDir) {
     const rel = (n: string) => (dir === "." ? n : `${dir}/${n}`);
-    const hasAndroid = names.has("AndroidManifest.xml") || [...names].some((n) => n === "build.gradle" || n === "build.gradle.kts") && [...byDir.keys()].some((d) => (d === dir || d.startsWith(`${dir}/`)) && byDir.get(d)?.has("AndroidManifest.xml"));
+    const hasAndroid =
+      names.has("AndroidManifest.xml") ||
+      ([...names].some((n) => n === "build.gradle" || n === "build.gradle.kts") &&
+        [...byDir.keys()].some((d) => (d === dir || d.startsWith(`${dir}/`)) && byDir.get(d)?.has("AndroidManifest.xml")));
     if (names.has("package.json")) {
       const stack = names.has("tsconfig.json") || rootHasTsConfig ? "ts" : "js";
       hits.push({ dir, file: rel("package.json"), stack, supported: true });
@@ -360,52 +394,91 @@ function classifyManifests(files: string[]): {
   return { hits, bazel, workspaceRoots, unsupportedStacks };
 }
 
+function topLevelOf(dir: string): string {
+  if (dir === "." || dir === "") return ".";
+  return dir.split("/")[0];
+}
+
+// Collapse unsupported manifest hits to one per (stack, top-level folder) so dozens of nested
+// Terraform modules under infra/ do not skew a supported application into unsupported_majority.
+function collapseUnsupportedHits(hits: ManifestHit[]): ManifestHit[] {
+  const seen = new Set<string>();
+  const out: ManifestHit[] = [];
+  for (const h of hits) {
+    if (h.supported) continue;
+    const key = `${h.stack}:${topLevelOf(h.dir)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(h);
+  }
+  return out;
+}
+
 function candidateBucketFor(file: string, manifestDirs: string[]): string | null {
-  if (!file.includes("/")) return null;
   if (file.startsWith(".agent-readiness/") || file.startsWith(".git/")) return null;
-  // Prefer the deepest non-root manifest directory that owns this file.
   for (const dir of manifestDirs) {
     if (file === dir || file.startsWith(`${dir}/`)) return dir;
   }
-  const parts = file.split("/");
-  if (parts[0].startsWith(".") || SKIP_SEGMENT.test(parts[0])) return null;
-  if (MONOREPO_CONTAINERS.has(parts[0]) && parts.length >= 3) {
-    return `${parts[0]}/${parts[1]}`;
-  }
+  return null;
+}
+
+function groupKey(dir: string): string {
+  const parts = dir.split("/");
+  if (parts.length >= 2 && MONOREPO_CONTAINERS.has(parts[0])) return `${parts[0]}/${parts[1]}`;
   return parts[0];
 }
 
-function collectScopeCandidates(repo: string, hits: ManifestHit[], maxLogCommits: number): ScopeCandidate[] {
+function collectActivityAndCandidates(
+  repo: string,
+  hits: ManifestHit[],
+  shallow: boolean,
+  maxLogCommits: number,
+  timeoutMs: number,
+): { scopeCandidates: ScopeCandidate[]; unsupportedChangeShare: number | null; totalActiveTouches: number } {
   const nonRootDirs = [...new Set(hits.filter((h) => h.dir !== ".").map((h) => h.dir))].sort((a, b) => b.length - a.length);
+  const allManifestDirs = [...new Set(hits.map((h) => h.dir))].sort((a, b) => b.length - a.length);
+  const hitByDir = new Map<string, ManifestHit>();
+  for (const h of hits) {
+    if (!hitByDir.has(h.dir)) hitByDir.set(h.dir, h);
+  }
+
   const touches = new Map<string, number>();
-  let totalTouches = 0;
+  let totalBucketTouches = 0;
+  let totalActiveTouches = 0;
+  let unsupportedActiveTouches = 0;
 
-  const logRes = git(["log", `--since=${windowStart(90)}`, "-n", String(maxLogCommits), "--no-merges", "--name-only", "--format="], repo, 1500);
-  if (logRes.ok && logRes.stdout) {
-    for (const raw of logRes.stdout.split("\n")) {
-      const f = raw.trim();
-      if (!f) continue;
-      const bucket = candidateBucketFor(f, nonRootDirs);
-      if (!bucket) continue;
-      touches.set(bucket, (touches.get(bucket) ?? 0) + 1);
-      totalTouches++;
+  if (!shallow) {
+    const logRes = probeGit(
+      ["-c", "core.quotePath=false", "log", `--since=${windowStart(90)}`, "-n", String(maxLogCommits), "--no-merges", "--name-only", "-z", "--format="],
+      repo,
+      timeoutMs,
+    );
+    if (logRes.ok && logRes.stdout) {
+      for (const raw of logRes.stdout.split("\0")) {
+        const f = raw.replace(/^\r?\n+/, "").trim();
+        if (!f || f.startsWith(".agent-readiness/") || f.startsWith(".git/")) continue;
+        // Track active file touches across supported vs unsupported manifests.
+        let ownerDir: string | null = null;
+        for (const dir of allManifestDirs) {
+          if (dir === "." || f === dir || f.startsWith(`${dir}/`)) {
+            ownerDir = dir;
+            break;
+          }
+        }
+        if (ownerDir !== null) {
+          totalActiveTouches++;
+          const hit = hitByDir.get(ownerDir);
+          if (hit && !hit.supported) unsupportedActiveTouches++;
+        }
+        const bucket = candidateBucketFor(f, nonRootDirs);
+        if (!bucket) continue;
+        touches.set(bucket, (touches.get(bucket) ?? 0) + 1);
+        totalBucketTouches++;
+      }
     }
   }
 
-  const candidatePaths = new Set<string>(nonRootDirs);
-  for (const b of touches.keys()) {
-    if (nonRootDirs.length === 0 || hits.some((h) => h.dir === b || h.dir.startsWith(`${b}/`))) {
-      candidatePaths.add(b);
-    }
-  }
-
-  // Collapse nested candidates into top-level or 2-level buckets when there are many sub-manifests.
   const grouped = new Map<string, { touches: number; manifests: number; stacks: Set<string>; supportedCount: number; totalCount: number }>();
-  const groupKey = (dir: string): string => {
-    const parts = dir.split("/");
-    if (parts.length >= 2 && MONOREPO_CONTAINERS.has(parts[0])) return `${parts[0]}/${parts[1]}`;
-    return parts[0];
-  };
 
   for (const h of hits) {
     if (h.dir === ".") continue;
@@ -421,27 +494,39 @@ function collectScopeCandidates(repo: string, hits: ManifestHit[], maxLogCommits
   for (const [bucket, count] of touches) {
     const key = groupKey(bucket);
     const entry = grouped.get(key);
-    if (entry) {
-      entry.touches += count;
-    } else if (candidatePaths.has(bucket)) {
-      grouped.set(key, { touches: count, manifests: 0, stacks: new Set<string>(), supportedCount: 0, totalCount: 0 });
-    }
+    if (entry) entry.touches += count;
   }
 
-  return [...grouped.entries()]
+  // Only emit candidates backed by at least one manifest.
+  const scopeCandidates = [...grouped.entries()]
+    .filter(([, info]) => info.manifests >= 1)
     .map(([path, info]) => ({
       path,
-      changeShare: totalTouches > 0 ? Math.round((info.touches / totalTouches) * 1000) / 1000 : 0,
+      changeShare: !shallow && totalBucketTouches > 0 ? Math.round((info.touches / totalBucketTouches) * 1000) / 1000 : 0,
       manifests: info.manifests,
       stacks: [...info.stacks].sort(),
-      supported: info.totalCount > 0 ? info.supportedCount > 0 : true,
+      supported: info.supportedCount > 0,
     }))
-    .sort((a, b) => Number(b.supported) - Number(a.supported) || b.changeShare - a.changeShare || b.manifests - a.manifests || a.path.localeCompare(b.path))
+    .sort((a, b) =>
+      shallow
+        ? Number(b.supported) - Number(a.supported) || b.manifests - a.manifests || a.path.localeCompare(b.path)
+        : Number(b.supported) - Number(a.supported) || b.changeShare - a.changeShare || b.manifests - a.manifests || a.path.localeCompare(b.path),
+    )
     .slice(0, 5);
+
+  const unsupportedChangeShare = !shallow && totalActiveTouches > 0 ? unsupportedActiveTouches / totalActiveTouches : null;
+  return { scopeCandidates, unsupportedChangeShare, totalActiveTouches };
 }
 
-function collectEnvSignals(repo: string, files: string[], bazel: boolean, unsupportedStacks: string[], checkDocker: boolean): ProbeEnvSignals {
-  const hasEnvironmentJson = existsSync(join(repo, ".cursor", "environment.json"));
+function collectEnvSignals(
+  repo: string,
+  files: string[],
+  bazel: boolean,
+  unsupportedStacks: string[],
+  checkDocker: boolean,
+  remainingMs: () => number,
+): ProbeEnvSignals {
+  const hasEnvironmentJson = isRegularFile(join(repo, ".cursor", "environment.json"));
   const hasDockerfile = files.some((f) => /(?:^|\/)Dockerfile(?:\.[^/]+)?$/i.test(f) && f.split("/").length <= 2);
   const hasCompose = files.some((f) => /(?:^|\/)(?:docker-)?compose(?:\.[^/]+)?\.ya?ml$/i.test(f) && f.split("/").length <= 2);
 
@@ -471,11 +556,12 @@ function collectEnvSignals(repo: string, files: string[], bazel: boolean, unsupp
   }
 
   const verdict = classifyMachine();
+  const dockerTimeout = Math.min(1000, Math.max(200, remainingMs()));
   const machine = {
     verdict: (verdict === null ? "host" : verdict.outcome) as "detected" | "unclear" | "host",
     kind: verdict?.outcome === "detected" ? verdict.vm.kind : null,
     label: verdict?.outcome === "detected" ? verdict.vm.label : null,
-    dockerAvailable: checkDocker ? dockerAvailable(1000) : false,
+    dockerAvailable: checkDocker ? dockerAvailable(dockerTimeout) : false,
   };
 
   return {
@@ -486,67 +572,111 @@ function collectEnvSignals(repo: string, files: string[], bazel: boolean, unsupp
     privateRegistryHints,
     bazel,
     unsupportedStacks,
-    agentPrHistory: agentHistory(repo),
+    agentPrHistory: agentHistory(repo, Math.min(1500, Math.max(200, remainingMs()))),
     machine,
   };
 }
 
 export function probeRepo(repo: string, opts: ProbeOptions = {}): ProbeReport {
   const started = Date.now();
+  const deadline = started + (opts.deadlineMs ?? DEFAULT_PROBE_DEADLINE_MS);
+  const remainingMs = () => Math.max(100, deadline - Date.now());
   const maxLogCommits = opts.maxLogCommits ?? 500;
-  const headRes = git(["rev-parse", "HEAD"], repo, 1500);
+  const fileListTimeout = Math.min(opts.fileListTimeoutMs ?? DEFAULT_FILE_LIST_TIMEOUT_MS, remainingMs());
+
+  const headRes = probeGit(["rev-parse", "HEAD"], repo, Math.min(1500, remainingMs()));
   const commit = headRes.ok ? headRes.stdout.trim() : null;
-  const files = listTrackedFiles(repo);
-  const gitObjectsMb = parseGitObjectsMb(repo);
-  const shallow = git(["rev-parse", "--is-shallow-repository"], repo, 1000).stdout.trim() === "true";
-  const dirtyTree = Boolean(git(["status", "--porcelain", "--untracked-files=no"], repo, 1500).stdout.trim());
+  const listed = listTrackedFiles(repo, commit, fileListTimeout);
+  const files = listed.files;
+  const gitObjectsMb = parseGitObjectsMb(repo, Math.min(1500, remainingMs()));
+  const shallow = probeGit(["rev-parse", "--is-shallow-repository"], repo, Math.min(1000, remainingMs())).stdout.trim() === "true";
+  const dirtyTree = Boolean(probeGit(["status", "--porcelain", "--untracked-files=no"], repo, Math.min(1500, remainingMs())).stdout.trim());
   const gitmodulesText = readSmallFile(join(repo, ".gitmodules"), 65_536) ?? "";
   const submodules = (gitmodulesText.match(/^\[submodule\s+/gm) ?? []).length;
   const gitattributesText = readSmallFile(join(repo, ".gitattributes"), 65_536) ?? "";
   const lfsPointers = /\bfilter=lfs\b/.test(gitattributesText);
 
-  const { hits, bazel, unsupportedStacks } = classifyManifests(files);
-  const scopeCandidates = collectScopeCandidates(repo, hits, maxLogCommits);
-  const envSignals = collectEnvSignals(repo, files, bazel, unsupportedStacks, opts.checkDocker !== false);
+  if (!listed.ok) {
+    const envSignals = collectEnvSignals(repo, [], false, [], opts.checkDocker !== false, remainingMs);
+    return {
+      schema: PROBE_SCHEMA,
+      repo: {
+        name: repoName(repo),
+        commit,
+        trackedFiles: 0,
+        gitObjectsMb,
+        shallow,
+        submodules,
+        lfsPointers,
+        dirtyTree,
+      },
+      recommendation: "unknown",
+      reasons: [`could not list tracked files (${listed.error ?? "git ls-files timed out or failed"}); verify repository state before running init`],
+      scopeCandidates: [],
+      envSignals,
+      durationMs: Date.now() - started,
+    };
+  }
 
-  const supportedCount = hits.filter((h) => h.supported).length;
-  const unsupportedCount = hits.filter((h) => !h.supported).length;
-  const totalManifests = hits.length;
+  const { hits, bazel, unsupportedStacks } = classifyManifests(files);
+  const { scopeCandidates, unsupportedChangeShare } = collectActivityAndCandidates(
+    repo,
+    hits,
+    shallow,
+    maxLogCommits,
+    Math.min(1500, remainingMs()),
+  );
+  const envSignals = collectEnvSignals(repo, files, bazel, unsupportedStacks, opts.checkDocker !== false, remainingMs);
+
+  const supportedHits = hits.filter((h) => h.supported);
+  const collapsedUnsupported = collapseUnsupportedHits(hits);
+  const supportedCount = supportedHits.length;
+  const unsupportedCount = collapsedUnsupported.length;
+  const effectiveManifestCount = supportedCount + unsupportedCount;
   const reasons: string[] = [];
   let recommendation: ProbeRecommendation = "full_repo";
 
+  const unsupportedManifestMajority =
+    effectiveManifestCount > 0 && unsupportedCount / effectiveManifestCount > UNSUPPORTED_MAJORITY_RATIO;
+  const unsupportedActivityMajority =
+    unsupportedChangeShare === null || unsupportedChangeShare > UNSUPPORTED_MAJORITY_RATIO;
   const unsupportedMajority =
-    (totalManifests > 0 && unsupportedCount / totalManifests > UNSUPPORTED_MAJORITY_RATIO) ||
-    (bazel && supportedCount === 0);
+    (bazel && supportedCount === 0) ||
+    (unsupportedManifestMajority && unsupportedActivityMajority);
 
-  if (unsupportedMajority) {
+  if (commit === null && files.length === 0) {
+    recommendation = "full_repo";
+    reasons.push("no commits yet");
+  } else if (unsupportedMajority) {
     recommendation = "unsupported_majority";
     if (bazel && supportedCount === 0) {
       reasons.push("Bazel root build detected with no supported language package manifests");
     }
     if (unsupportedCount > 0) {
-      reasons.push(`${unsupportedCount} of ${totalManifests} detected manifests are outside the supported tier (${unsupportedStacks.join(", ")})`);
+      reasons.push(`${unsupportedCount} of ${effectiveManifestCount} detected manifest groups are outside the supported tier (${unsupportedStacks.join(", ")})`);
     }
   } else {
     const scopeTriggers: string[] = [];
-    if (totalManifests > SCOPE_MANIFEST_THRESHOLD) {
-      scopeTriggers.push(`${totalManifests} package manifests found (exceeds the ${SCOPE_MANIFEST_THRESHOLD}-component full-repo assessment cap)`);
-    }
-    if (files.length > SCOPE_FILE_THRESHOLD) {
-      scopeTriggers.push(`${files.length.toLocaleString("en-US")} tracked files (scoping reduces scan and replay time)`);
-    }
-    if (gitObjectsMb > SCOPE_GIT_OBJECTS_MB_THRESHOLD) {
-      scopeTriggers.push(`repository git objects are ${gitObjectsMb.toLocaleString("en-US")} MB (large checkout)`);
-    }
-    if (totalManifests >= 3 && unsupportedCount / totalManifests >= UNSUPPORTED_SIBLING_RATIO) {
-      scopeTriggers.push(`${unsupportedCount} of ${totalManifests} manifests are unsupported sibling stacks (${unsupportedStacks.join(", ")})`);
+    if (supportedCount >= 2) {
+      if (effectiveManifestCount > SCOPE_MANIFEST_THRESHOLD) {
+        scopeTriggers.push(`${effectiveManifestCount} package manifests found (exceeds the ${SCOPE_MANIFEST_THRESHOLD}-component full-repo assessment cap)`);
+      }
+      if (files.length > SCOPE_FILE_THRESHOLD) {
+        scopeTriggers.push(`${files.length.toLocaleString("en-US")} tracked files (scoping reduces scan and replay time)`);
+      }
+      if (gitObjectsMb > SCOPE_GIT_OBJECTS_MB_THRESHOLD) {
+        scopeTriggers.push(`repository git objects are ${gitObjectsMb.toLocaleString("en-US")} MB (large checkout)`);
+      }
+      if (effectiveManifestCount >= 3 && unsupportedCount / effectiveManifestCount >= UNSUPPORTED_SIBLING_RATIO) {
+        scopeTriggers.push(`${unsupportedCount} of ${effectiveManifestCount} manifest groups are unsupported sibling stacks (${unsupportedStacks.join(", ")})`);
+      }
     }
 
     if (scopeTriggers.length > 0) {
       recommendation = "recommend_scope";
       reasons.push(...scopeTriggers);
     } else if (
-      totalManifests <= 2 &&
+      effectiveManifestCount <= 2 &&
       !envSignals.hasEnvironmentJson &&
       (envSignals.nativeDepHints.length > 0 || envSignals.hasDockerfile || envSignals.privateRegistryHints.length > 0)
     ) {
@@ -555,19 +685,39 @@ export function probeRepo(repo: string, opts: ProbeOptions = {}): ProbeReport {
         reasons.push(`native OS dependency setup detected (${envSignals.nativeDepHints.slice(0, 2).join("; ")}) without .cursor/environment.json`);
       }
       if (envSignals.hasDockerfile) {
-        reasons.push("custom Dockerfile found without .cursor/environment.json");
+        reasons.push(
+          envSignals.nativeDepHints.length > 0
+            ? "custom Dockerfile found without .cursor/environment.json"
+            : "Dockerfile found without .cursor/environment.json (may only be for deployment; verify whether tests need custom environment setup)",
+        );
       }
       if (envSignals.privateRegistryHints.length > 0) {
         reasons.push(`private registry configuration detected (${envSignals.privateRegistryHints.join(", ")})`);
       }
+      if (supportedCount <= 1 && files.length > SCOPE_FILE_THRESHOLD) {
+        reasons.push(`${files.length.toLocaleString("en-US")} tracked files in a single-component repository (scoping cannot split one component)`);
+      }
+      if (supportedCount <= 1 && gitObjectsMb > SCOPE_GIT_OBJECTS_MB_THRESHOLD) {
+        reasons.push(`repository git objects are ${gitObjectsMb.toLocaleString("en-US")} MB in a single-component repository`);
+      }
     } else {
       recommendation = "full_repo";
       reasons.push(
-        totalManifests <= 1
+        effectiveManifestCount <= 1
           ? `single-component repository with ${files.length.toLocaleString("en-US")} tracked files`
-          : `${totalManifests} manifests and ${files.length.toLocaleString("en-US")} tracked files fit cleanly inside a full-repo audit`,
+          : `${effectiveManifestCount} manifests and ${files.length.toLocaleString("en-US")} tracked files fit cleanly inside a full-repo audit`,
       );
+      if (supportedCount <= 1 && files.length > SCOPE_FILE_THRESHOLD) {
+        reasons.push(`large single-component tree (${files.length.toLocaleString("en-US")} files); scoping cannot split one package`);
+      }
+      if (supportedCount <= 1 && gitObjectsMb > SCOPE_GIT_OBJECTS_MB_THRESHOLD) {
+        reasons.push(`large single-component git history (${gitObjectsMb.toLocaleString("en-US")} MB)`);
+      }
     }
+  }
+
+  if (shallow && commit !== null) {
+    reasons.push("shallow clone; 90-day recent-activity ranking is unavailable until deepened with git fetch --shallow-since");
   }
 
   return {
@@ -596,12 +746,13 @@ export function formatProbeReport(r: ProbeReport): string {
     `Recommendation: ${r.recommendation}`,
   ];
   for (const reason of r.reasons) lines.push(`  - ${reason}`);
-  if (r.scopeCandidates.length > 0) {
+  const manifestCandidates = r.scopeCandidates.filter((c) => c.manifests >= 1);
+  if (manifestCandidates.length > 0) {
     lines.push("Scope candidates:");
-    for (const c of r.scopeCandidates) {
-      const pct = Math.round(c.changeShare * 100);
+    for (const c of manifestCandidates) {
+      const shareText = r.repo.shallow ? "activity unavailable (shallow clone)" : `${Math.round(c.changeShare * 100)}% of recent changes`;
       const stacks = c.stacks.length ? c.stacks.join(",") : "unknown";
-      lines.push(`  - ${c.path} (${pct}% of recent changes, ${c.manifests} ${c.manifests === 1 ? "manifest" : "manifests"}, ${stacks}${c.supported ? "" : ", unsupported"})`);
+      lines.push(`  - ${c.path} (${shareText}, ${c.manifests} ${c.manifests === 1 ? "manifest" : "manifests"}, ${stacks}${c.supported ? "" : ", unsupported"})`);
     }
   }
   const envBits: string[] = [];
@@ -644,14 +795,10 @@ export function computeScanAdvisory(audit: Audit, rubric: Rubric): ScanAdvisory 
   }
 
   const assessed = profile.components.filter((c) => c.assessed);
-  const capReason = cap ? capCutReason(cap) : null;
   const alreadyScoped = Boolean(profile.scope?.scopePath || profile.scope?.scopePaths?.length);
+  // Count only genuinely unsupported stacks (notSupportedReason), never policy-excluded or toolchain-less entries.
   const unsupportedSiblings = profile.components.filter(
-    (c) =>
-      !c.assessed &&
-      Boolean(c.notAssessedReason) &&
-      c.notAssessedReason !== capReason &&
-      !c.notAssessedReason!.includes("most active components"),
+    (c) => !c.assessed && Boolean(c.notAssessedReason && NOT_SUPPORTED.test(c.notAssessedReason)),
   );
   const unsupportedShare = unsupportedSiblings.reduce((sum, c) => sum + c.changeShare, 0);
   if (!alreadyScoped && assessed.length > 0 && unsupportedSiblings.length > 0 && unsupportedShare >= UNSUPPORTED_SIBLING_RATIO) {
