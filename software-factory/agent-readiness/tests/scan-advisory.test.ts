@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { describe, test } from "node:test";
+import { computeScanAdvisory, formatScanAdvisory } from "../skill/agent-readiness/scripts/lib/probe.ts";
+import { loadRubric } from "../skill/agent-readiness/scripts/lib/rubric.ts";
+import { materialize, readiness } from "../support/tools/fixture.ts";
+import { makeAudit } from "./helpers.ts";
+
+const rubric = loadRubric("2027-01");
+
+describe("post-scan scanAdvisory", () => {
+  test("returns null for a small clean single-component audit", () => {
+    const audit = makeAudit({ components: [{ id: "app", share: 1 }] });
+    assert.equal(computeScanAdvisory(audit, rubric), null);
+  });
+
+  test("emits reinit_scope on maxAssessed truncation in cmdScan and status --json", () => {
+    const repo = materialize("sampled-scope");
+    try {
+      assert.equal(readiness(repo, ["init", "--tier", "local-exec"]).code, 0);
+      const scan = readiness(repo, ["scan"]);
+      assert.equal(scan.code, 0, scan.out);
+      assert.match(scan.out, /Advisory: consider re-running `readiness init --force --scope <path>` before `readiness replay`/);
+      assert.match(scan.out, /omitted by the 10-component cap/);
+
+      const statusJson = readiness(repo, ["status", "--json"]);
+      assert.equal(statusJson.code, 0, statusJson.out);
+      const parsed = JSON.parse(statusJson.out);
+      assert.ok(parsed.scanAdvisory, "status --json must include scanAdvisory");
+      assert.equal(parsed.scanAdvisory.action, "reinit_scope");
+      assert.ok(parsed.scanAdvisory.reasons.some((r: string) => /10-component cap/.test(r)));
+      assert.ok(parsed.scanAdvisory.suggestedScopes.length > 0);
+      assert.ok(parsed.scanAdvisory.suggestedComponents.length > 0);
+    } finally {
+      rmSync(dirname(repo), { recursive: true, force: true });
+    }
+  });
+
+  test("emits reinit_scope when fileCap stops file listing early", () => {
+    const repo = materialize("sampled-scope");
+    try {
+      assert.equal(readiness(repo, ["init", "--tier", "local-exec"]).code, 0);
+      const scan = readiness(repo, ["scan", "--max-files", "5"]);
+      assert.equal(scan.code, 0, scan.out);
+      assert.match(scan.out, /Advisory: consider re-running `readiness init --force --scope <path>`/);
+      const status = JSON.parse(readiness(repo, ["status", "--json"]).out);
+      assert.equal(status.scanAdvisory?.action, "reinit_scope");
+      assert.ok(status.scanAdvisory.reasons.some((r: string) => /file scan stopped at/.test(r)));
+    } finally {
+      rmSync(dirname(repo), { recursive: true, force: true });
+    }
+  });
+
+  test("emits narrow_component when assessed components exceed total replay budget without scope caps", () => {
+    const audit = makeAudit({
+      components: [
+        { id: "svc-a", share: 0.25 },
+        { id: "svc-b", share: 0.25 },
+        { id: "svc-c", share: 0.2 },
+        { id: "svc-d", share: 0.15 },
+        { id: "svc-e", share: 0.15 },
+      ],
+    });
+    // 5 * 15 min = 75 min > 60 min total budget.
+    const advisory = computeScanAdvisory(audit, rubric);
+    assert.ok(advisory);
+    assert.equal(advisory.action, "narrow_component");
+    assert.equal(advisory.budgetMinutes.estimatedTotal, 75);
+    assert.equal(advisory.budgetMinutes.totalLimit, 60);
+    assert.deepEqual(advisory.suggestedComponents, ["svc-a", "svc-b", "svc-c", "svc-d", "svc-e"]);
+    const formatted = formatScanAdvisory(advisory);
+    assert.match(formatted, /readiness replay --component <id>/);
+    assert.doesNotMatch(formatted, /[—–]|->|→/);
+  });
+
+  test("emits reinit_scope when unsupported sibling components exceed 25% change share", () => {
+    const audit = makeAudit({
+      components: [
+        { id: "web", share: 0.6, assessed: true },
+        { id: "ios", share: 0.4, assessed: false },
+      ],
+    });
+    audit.profile!.components[1].notAssessedReason = "Swift isn't supported yet";
+    const advisory = computeScanAdvisory(audit, rubric);
+    assert.ok(advisory);
+    assert.equal(advisory.action, "reinit_scope");
+    assert.ok(advisory.reasons.some((r) => /unsupported sibling components account for 40%/.test(r)));
+  });
+});
