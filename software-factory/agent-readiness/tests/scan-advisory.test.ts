@@ -52,8 +52,27 @@ describe("post-scan scanAdvisory", () => {
     }
   });
 
-  test("emits narrow_component when assessed components exceed total replay budget without scope caps", () => {
+  test("aligns with probe: returns null on a compact 7-component TS/Python repo under 10k files", () => {
     const audit = makeAudit({
+      components: [
+        { id: "filesystem", share: 0.25 },
+        { id: "everything", share: 0.22 },
+        { id: "git", share: 0.21 },
+        { id: "fetch", share: 0.13 },
+        { id: "memory", share: 0.1 },
+        { id: "sequentialthinking", share: 0.05 },
+        { id: "time", share: 0.04 },
+      ],
+    });
+    audit.profile!.components[2].language = "py";
+    audit.profile!.components[3].language = "py";
+    audit.profile!.components[6].language = "py";
+    audit.profile!.scope = { boundMinutes: 3, files: 495, fileCap: null, secrets: { scanned: 495, total: 495 }, assetHistory: { read: 1, total: 1 } };
+    assert.equal(computeScanAdvisory(audit, rubric), null, "7 compact TS/Py components (35 min est <= 60 min) must not contradict probe full_repo");
+  });
+
+  test("emits narrow_component when large-tree components or slow-toolchain floors exceed total replay budget", () => {
+    const largeTree = makeAudit({
       components: [
         { id: "svc-a", share: 0.25 },
         { id: "svc-b", share: 0.25 },
@@ -62,7 +81,8 @@ describe("post-scan scanAdvisory", () => {
         { id: "svc-e", share: 0.15 },
       ],
     });
-    const advisory = computeScanAdvisory(audit, rubric);
+    largeTree.profile!.scope = { boundMinutes: 3, files: 15_000, fileCap: null, secrets: { scanned: 1000, total: 1000 }, assetHistory: { read: 0, total: 0 } };
+    const advisory = computeScanAdvisory(largeTree, rubric);
     assert.ok(advisory);
     assert.equal(advisory.action, "narrow_component");
     assert.equal(advisory.budgetMinutes.estimatedTotal, 75);
@@ -71,6 +91,20 @@ describe("post-scan scanAdvisory", () => {
     const formatted = formatScanAdvisory(advisory);
     assert.match(formatted, /readiness replay --component <id>/);
     assert.doesNotMatch(formatted, /[—–]|->|→/);
+
+    const slowFloor = makeAudit({
+      components: [
+        { id: "billing-jvm", share: 0.6 },
+        { id: "ledger-jvm", share: 0.4 },
+      ],
+    });
+    slowFloor.profile!.components[0].language = "java";
+    slowFloor.profile!.components[1].language = "java";
+    slowFloor.profile!.scope = { boundMinutes: 3, files: 300, fileCap: null, secrets: { scanned: 300, total: 300 }, assetHistory: { read: 0, total: 0 } };
+    const slowAdvisory = computeScanAdvisory(slowFloor, rubric);
+    assert.ok(slowAdvisory);
+    assert.equal(slowAdvisory.action, "narrow_component");
+    assert.equal(slowAdvisory.budgetMinutes.estimatedTotal, 90);
   });
 
   test("emits reinit_scope for notSupportedReason siblings, but ignores policy-excluded and toolchain-less components (S6)", () => {

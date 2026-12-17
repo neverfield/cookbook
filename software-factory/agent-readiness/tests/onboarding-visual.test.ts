@@ -10,7 +10,7 @@ import { EMOJI } from "../skill/agent-readiness/scripts/lib/util.ts";
 const SCRIPT = join(import.meta.dirname, "..", "skill/agent-readiness/scripts/render-onboarding.ts");
 
 describe("onboarding HTML renderer (scripts/render-onboarding.ts)", () => {
-  test("renders a host-compliant bare fragment with public tokens, vis-* classes, Lucide icons, and no dark/light traps (B1, N9)", () => {
+  test("renders a host-compliant bare fragment with public tokens, scoped classes, Lucide icons, and no dark/light or host-class overrides (B1, N9, N13)", () => {
     const html = renderOnboardingHtml({
       step: 2,
       rootId: "ar-step-2-preview",
@@ -19,7 +19,7 @@ describe("onboarding HTML renderer (scripts/render-onboarding.ts)", () => {
       detailOverrides: { 1: "Scoped to apps/web and services/api", 2: "Running clean replay" },
     });
 
-    // Must be a bare fragment with zero full-document or host-breaking CSS rules.
+    // Must be a bare fragment with zero full-document, host-breaking, or host-class-redefining CSS rules.
     assert.doesNotMatch(html, /<!DOCTYPE/i);
     assert.doesNotMatch(html, /<html\b/i);
     assert.doesNotMatch(html, /<head\b/i);
@@ -32,8 +32,10 @@ describe("onboarding HTML renderer (scripts/render-onboarding.ts)", () => {
     assert.doesNotMatch(html, /text-transform:\s*uppercase/i);
     assert.doesNotMatch(html, /box-shadow\s*:/i);
     assert.doesNotMatch(html, /\bopacity\s*:/i);
+    assert.doesNotMatch(html, /\bvis-card\b/);
+    assert.doesNotMatch(html, /\bvis-category-surface\b/);
 
-    // Must use public Cursor host tokens, vis-* classes, Lucide icons, and ~700px responsive stack.
+    // Must use public Cursor host tokens, component-scoped classes, Lucide icons, and ~700px responsive stack.
     assert.match(html, /id="ar-step-2-preview"/);
     assert.match(html, /class="vis-section-stack"/);
     assert.match(html, /#ar-step-2-preview\s*\{/);
@@ -46,9 +48,9 @@ describe("onboarding HTML renderer (scripts/render-onboarding.ts)", () => {
     assert.match(html, /var\(--success\)/);
     assert.match(html, /var\(--blue\)/);
     assert.match(html, /var\(--purple\)/);
-    assert.match(html, /class="vis-card ar-step/);
-    assert.match(html, /vis-category-surface vis-blue/);
-    assert.match(html, /vis-category-surface vis-purple/);
+    assert.match(html, /class="ar-step ar-state-done"/);
+    assert.match(html, /class="ar-who ar-who-you"/);
+    assert.match(html, /class="ar-who ar-who-agent"/);
     assert.match(html, /data-lucide="check"/);
     assert.match(html, /data-lucide="x"/);
 

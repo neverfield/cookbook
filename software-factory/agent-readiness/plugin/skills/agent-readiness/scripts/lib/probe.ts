@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { dockerAvailable } from "./container.ts";
 import { SKIP_SEGMENT } from "./discover/inventory.ts";
 import { UNAMBIGUOUS_SATELLITE_SEGMENT } from "./profile.ts";
@@ -84,10 +84,15 @@ export interface ScanAdvisory {
 const SCOPE_FILE_THRESHOLD = 50_000;
 const SCOPE_MANIFEST_THRESHOLD = 10;
 const SCOPE_GIT_OBJECTS_MB_THRESHOLD = 1024;
+const LARGE_TREE_FILE_THRESHOLD = 10_000;
+const DEFAULT_TOTAL_BUDGET_MINUTES = 60;
+const COMPACT_COMPONENT_ESTIMATE_MINUTES = 5;
+const STANDARD_COMPONENT_ESTIMATE_MINUTES = 15;
 const UNSUPPORTED_SIBLING_RATIO = 0.25;
 const UNSUPPORTED_MAJORITY_RATIO = 0.7;
 const DEFAULT_PROBE_DEADLINE_MS = 12_000;
 const DEFAULT_FILE_LIST_TIMEOUT_MS = 10_000;
+const ACTIVITY_WINDOW_DAYS = 90;
 
 const MONOREPO_CONTAINERS = new Set([
   "apps",
@@ -103,6 +108,7 @@ const MONOREPO_CONTAINERS = new Set([
   "workers",
   "tools",
   "projects",
+  "src",
 ]);
 
 const WORKSPACE_ROOT_FILES = new Set([
@@ -122,11 +128,52 @@ const PRIVATE_REGISTRY_FILES = new Set([
   "settings.xml",
 ]);
 
-const NATIVE_DEP_PATTERNS: readonly { label: string; re: RegExp }[] = [
-  { label: "apt-get install", re: /\bapt-get\s+(?:-[a-z]+\s+)*install\b/i },
-  { label: "apk add", re: /\bapk\s+add\b/i },
-  { label: "brew install", re: /\bbrew\s+install\b/i },
-  { label: "yum/dnf install", re: /\b(?:yum|dnf)\s+(?:-[a-z]+\s+)*install\b/i },
+// Auxiliary CI job keys whose package installs (such as lcov for coverage upload or graphviz for docs)
+// do not indicate a native build or test dependency for running the repository's tests.
+const AUXILIARY_CI_JOB_RE =
+  /^(?:coverage|codecov|coveralls|docs?|documentation|publish|release|deploy|pages|lint|format|spellcheck|label|triage|stale|notify|scorecard|codeql)(?:[-_].*)?$/i;
+
+// Helper-only packages that are used for reporting, downloads, linting, or CI plumbing rather than
+// native build/test dependencies of the application code.
+const BENIGN_HELPER_PACKAGES = new Set([
+  "lcov",
+  "jq",
+  "yq",
+  "curl",
+  "wget",
+  "ca-certificates",
+  "git",
+  "gh",
+  "graphviz",
+  "shellcheck",
+  "unzip",
+  "zip",
+  "tar",
+  "gzip",
+  "gnupg",
+  "rsync",
+  "openssh-client",
+  "tree",
+  "bc",
+  "procps",
+  "file",
+  "lsb-release",
+  "software-properties-common",
+  "apt-transport-https",
+  "sudo",
+  "socat",
+  "netcat",
+  "netcat-openbsd",
+]);
+
+const INSTALL_CMD_PATTERNS: readonly { label: string; re: RegExp }[] = [
+  { label: "apt-get install", re: /\bapt-get\s+(?:-[a-z]+\s+)*install\b([^\n;&|]*)/gi },
+  { label: "apk add", re: /\bapk\s+add\b([^\n;&|]*)/gi },
+  { label: "brew install", re: /\bbrew\s+install\b([^\n;&|]*)/gi },
+  { label: "yum/dnf install", re: /\b(?:yum|dnf)\s+(?:-[a-z]+\s+)*install\b([^\n;&|]*)/gi },
+];
+
+const DIRECT_NATIVE_PATTERNS: readonly { label: string; re: RegExp }[] = [
   { label: "playwright install-deps", re: /\bplaywright\s+install-deps\b/i },
   { label: "native OS packages", re: /\b(?:libpq-dev|libssl-dev|libffi-dev|build-essential|ffmpeg|imagemagick|chromium|google-chrome)\b/i },
 ];
@@ -156,7 +203,7 @@ function probeGit(args: string[], repo: string, timeoutMs: number) {
 
 // Signs that agents already open PRs here: agent branch names in merges, or agent co-author trailers.
 export function agentHistory(repo: string, timeoutMs: number = 15_000): string | null {
-  const r = probeGit(["log", `--since=${windowStart(90)}`, "--format=%s%n%b", "-n", "500"], repo, timeoutMs);
+  const r = probeGit(["log", `--since=${windowStart(ACTIVITY_WINDOW_DAYS)}`, "--format=%s%n%b", "-n", "500"], repo, timeoutMs);
   if (!r.ok) return null;
   const text = r.stdout;
   const branches = text.match(/\b(cursor|codex|claude|copilot|devin)\/[\w./-]+/gi) ?? [];
@@ -208,22 +255,64 @@ function parseGitObjectsMb(repo: string, timeoutMs: number): number {
   return Math.round(totalKb / 1024);
 }
 
-function listTrackedFiles(repo: string, commit: string | null, timeoutMs: number): { ok: boolean; files: string[]; error?: string } {
-  const lsFiles = probeGit(["-c", "core.quotePath=false", "ls-files", "-z"], repo, timeoutMs);
+// A clone created with `--shallow-since="100 days ago"` keeps `.git/shallow` present even though its
+// reachable history already covers the full 90-day window. Only treat the clone as truncating 90-day
+// activity when at least one shallow graft boundary commit falls inside the 90-day window.
+function shallowTruncatesActivity(repo: string, remainingMs: () => number): boolean {
+  const isShallow = probeGit(["rev-parse", "--is-shallow-repository"], repo, Math.min(1000, remainingMs())).stdout.trim() === "true";
+  if (!isShallow) return false;
+
+  const pathRes = probeGit(["rev-parse", "--git-path", "shallow"], repo, Math.min(800, remainingMs()));
+  const shallowFile = pathRes.ok && pathRes.stdout.trim() ? resolve(repo, pathRes.stdout.trim()) : null;
+  if (!shallowFile) return true;
+
+  const text = readSmallFile(shallowFile, 262_144);
+  if (!text) return true;
+  const shas = [...new Set(text.split(/\s+/).filter((s) => /^[0-9a-f]{40,64}$/i.test(s)))].slice(0, 32);
+  if (shas.length === 0) return true;
+
+  const showRes = probeGit(["show", "-s", "--format=%ct", ...shas], repo, Math.min(1000, remainingMs()));
+  if (!showRes.ok) return true;
+
+  const cutoffSec = Math.floor(Date.parse(windowStart(ACTIVITY_WINDOW_DAYS)) / 1000);
+  const timestamps = showRes.stdout
+    .split("\n")
+    .map((l) => Number(l.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  if (timestamps.length === 0) return true;
+
+  // If every shallow graft boundary is older than the 90-day cutoff, 90-day history is complete.
+  return timestamps.some((ts) => ts > cutoffSec);
+}
+
+function listTrackedFiles(
+  repo: string,
+  commit: string | null,
+  timeoutMs: number,
+  remainingMs: () => number,
+): { ok: boolean; files: string[]; error?: string } {
+  const lsFiles = probeGit(["-c", "core.quotePath=false", "ls-files", "-z"], repo, Math.min(timeoutMs, remainingMs()));
   if (lsFiles.ok) {
     const files = lsFiles.stdout.split("\0").filter(Boolean);
     if (files.length > 0 || commit === null) {
       return { ok: true, files };
     }
-    // Index may be empty in an unusual checkout with a valid HEAD; verify via ls-tree.
-    const tree = probeGit(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", "HEAD"], repo, timeoutMs);
+    const left = remainingMs();
+    if (left <= 150) {
+      return { ok: false, files: [], error: "probe deadline expired before git ls-tree fallback" };
+    }
+    const tree = probeGit(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", "HEAD"], repo, Math.min(timeoutMs, left));
     if (tree.ok) {
       return { ok: true, files: tree.stdout.split("\0").filter(Boolean) };
     }
     return { ok: false, files: [], error: tree.stderr.trim() || "git ls-tree failed or timed out" };
   }
   if (commit !== null) {
-    const tree = probeGit(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", "HEAD"], repo, timeoutMs);
+    const left = remainingMs();
+    if (left <= 150) {
+      return { ok: false, files: [], error: lsFiles.stderr.trim() || "git ls-files timed out before overall deadline" };
+    }
+    const tree = probeGit(["-c", "core.quotePath=false", "ls-tree", "-r", "-z", "--name-only", "HEAD"], repo, Math.min(timeoutMs, left));
     if (tree.ok) {
       return { ok: true, files: tree.stdout.split("\0").filter(Boolean) };
     }
@@ -422,9 +511,31 @@ function candidateBucketFor(file: string, manifestDirs: string[]): string | null
   return null;
 }
 
-function groupKey(dir: string): string {
+// Expand any top-level directory that is a known monorepo container (including `src`) OR contains
+// multiple distinct child manifest directories one level deeper so each package is individually selectable.
+function expandedTopLevelDirs(hits: ManifestHit[]): Set<string> {
+  const childByTop = new Map<string, Set<string>>();
+  for (const h of hits) {
+    if (h.dir === "." || !h.supported) continue;
+    const parts = h.dir.split("/");
+    if (parts.length < 2) continue;
+    let children = childByTop.get(parts[0]);
+    if (!children) {
+      children = new Set<string>();
+      childByTop.set(parts[0], children);
+    }
+    children.add(parts[1]);
+  }
+  const expanded = new Set<string>(MONOREPO_CONTAINERS);
+  for (const [top, children] of childByTop) {
+    if (children.size >= 2) expanded.add(top);
+  }
+  return expanded;
+}
+
+function groupKey(dir: string, expandedTops: Set<string>): string {
   const parts = dir.split("/");
-  if (parts.length >= 2 && MONOREPO_CONTAINERS.has(parts[0])) return `${parts[0]}/${parts[1]}`;
+  if (parts.length >= 2 && expandedTops.has(parts[0])) return `${parts[0]}/${parts[1]}`;
   return parts[0];
 }
 
@@ -442,6 +553,7 @@ function collectActivityAndCandidates(
     if (!hitByDir.has(h.dir)) hitByDir.set(h.dir, h);
   }
 
+  const expandedTops = expandedTopLevelDirs(hits);
   const touches = new Map<string, number>();
   let totalBucketTouches = 0;
   let totalActiveTouches = 0;
@@ -449,7 +561,7 @@ function collectActivityAndCandidates(
 
   if (!shallow) {
     const logRes = probeGit(
-      ["-c", "core.quotePath=false", "log", `--since=${windowStart(90)}`, "-n", String(maxLogCommits), "--no-merges", "--name-only", "-z", "--format="],
+      ["-c", "core.quotePath=false", "log", `--since=${windowStart(ACTIVITY_WINDOW_DAYS)}`, "-n", String(maxLogCommits), "--no-merges", "--name-only", "-z", "--format="],
       repo,
       timeoutMs,
     );
@@ -457,7 +569,7 @@ function collectActivityAndCandidates(
       for (const raw of logRes.stdout.split("\0")) {
         const f = raw.replace(/^\r?\n+/, "").trim();
         if (!f || f.startsWith(".agent-readiness/") || f.startsWith(".git/")) continue;
-        // Track active file touches across supported vs unsupported manifests.
+        // Track active file touches across supported vs unsupported manifests (including root).
         let ownerDir: string | null = null;
         for (const dir of allManifestDirs) {
           if (dir === "." || f === dir || f.startsWith(`${dir}/`)) {
@@ -482,7 +594,7 @@ function collectActivityAndCandidates(
 
   for (const h of hits) {
     if (h.dir === ".") continue;
-    const key = groupKey(h.dir);
+    const key = groupKey(h.dir, expandedTops);
     const entry = grouped.get(key) ?? { touches: 0, manifests: 0, stacks: new Set<string>(), supportedCount: 0, totalCount: 0 };
     entry.manifests++;
     entry.stacks.add(h.stack);
@@ -492,17 +604,20 @@ function collectActivityAndCandidates(
   }
 
   for (const [bucket, count] of touches) {
-    const key = groupKey(bucket);
+    const key = groupKey(bucket, expandedTops);
     const entry = grouped.get(key);
     if (entry) entry.touches += count;
   }
 
-  // Only emit candidates backed by at least one manifest.
+  // N12: Include root-owned touches in the denominator when a root manifest exists so root-plus-workspaces
+  // repos do not overstate sub-folder change shares.
+  const shareDenominator = Math.max(totalActiveTouches, totalBucketTouches);
+
   const scopeCandidates = [...grouped.entries()]
     .filter(([, info]) => info.manifests >= 1)
     .map(([path, info]) => ({
       path,
-      changeShare: !shallow && totalBucketTouches > 0 ? Math.round((info.touches / totalBucketTouches) * 1000) / 1000 : 0,
+      changeShare: !shallow && shareDenominator > 0 ? Math.round((info.touches / shareDenominator) * 1000) / 1000 : 0,
       manifests: info.manifests,
       stacks: [...info.stacks].sort(),
       supported: info.supportedCount > 0,
@@ -518,6 +633,72 @@ function collectActivityAndCandidates(
   return { scopeCandidates, unsupportedChangeShare, totalActiveTouches };
 }
 
+// Strip auxiliary GitHub Actions jobs (coverage, docs, publish, release, lint, etc.) so helper tool
+// installs like `apt-get install lcov` in post-test coverage upload jobs do not trigger env_setup_likely.
+function stripAuxiliaryWorkflowJobs(content: string): string {
+  const lines = content.split("\n");
+  const out: string[] = [];
+  let inJobs = false;
+  let skippingJob = false;
+  let jobIndent = -1;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!inJobs) {
+      out.push(line);
+      if (/^jobs\s*:\s*(?:#.*)?$/.test(trimmed)) inJobs = true;
+      continue;
+    }
+    if (trimmed === "" || trimmed.startsWith("#")) {
+      if (!skippingJob) out.push(line);
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+    if (indent === 0) {
+      inJobs = false;
+      skippingJob = false;
+      out.push(line);
+      continue;
+    }
+    const keyMatch = /^([A-Za-z0-9_-]+)\s*:\s*(?:#.*)?$/.exec(trimmed);
+    if (keyMatch && (jobIndent < 0 || indent === jobIndent)) {
+      jobIndent = indent;
+      skippingJob = AUXILIARY_CI_JOB_RE.test(keyMatch[1]);
+    }
+    if (!skippingJob) out.push(line);
+  }
+  return out.join("\n");
+}
+
+function hasNonBenignPackageInstall(text: string): string | null {
+  for (const pat of DIRECT_NATIVE_PATTERNS) {
+    if (pat.re.test(text)) return pat.label;
+  }
+  for (const pat of INSTALL_CMD_PATTERNS) {
+    pat.re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = pat.re.exec(text)) !== null) {
+      const argText = (m[1] ?? "").replace(/\\$/, "").trim();
+      const tokens = argText
+        .split(/\s+/)
+        .map((t) => t.replace(/^["']|["']$/g, ""))
+        .filter((t) => t && !t.startsWith("-") && !t.includes("=") && !t.startsWith("$"));
+      // If packages are listed and every single one is a benign helper (like lcov, jq, curl), skip.
+      if (tokens.length > 0 && tokens.every((pkg) => BENIGN_HELPER_PACKAGES.has(pkg.toLowerCase()))) {
+        continue;
+      }
+      return pat.label;
+    }
+  }
+  return null;
+}
+
+function estimateComponentBudgetMinutes(stack: string, trackedFiles: number, standardMinutes: number): number {
+  if (stack === "jvm" || stack === "dotnet") return 45;
+  if (stack === "rust") return 30;
+  return trackedFiles > LARGE_TREE_FILE_THRESHOLD ? standardMinutes : Math.min(standardMinutes, COMPACT_COMPONENT_ESTIMATE_MINUTES);
+}
+
 function collectEnvSignals(
   repo: string,
   files: string[],
@@ -527,22 +708,21 @@ function collectEnvSignals(
   remainingMs: () => number,
 ): ProbeEnvSignals {
   const hasEnvironmentJson = isRegularFile(join(repo, ".cursor", "environment.json"));
-  const hasDockerfile = files.some((f) => /(?:^|\/)Dockerfile(?:\.[^/]+)?$/i.test(f) && f.split("/").length <= 2);
-  const hasCompose = files.some((f) => /(?:^|\/)(?:docker-)?compose(?:\.[^/]+)?\.ya?ml$/i.test(f) && f.split("/").length <= 2);
+  const dockerfiles = files.filter((f) => !isSkippedDir(dirname(f)) && /(?:^|\/)Dockerfile(?:\.[^/]+)?$/i.test(f));
+  const hasDockerfile = dockerfiles.length > 0;
+  const hasCompose = files.some((f) => !isSkippedDir(dirname(f)) && /(?:^|\/)(?:docker-)?compose(?:\.[^/]+)?\.ya?ml$/i.test(f) && f.split("/").length <= 3);
 
   const nativeDepHints: string[] = [];
-  const nativeScanFiles = files
-    .filter((f) => /(?:^|\/)Dockerfile(?:\.[^/]+)?$/i.test(f) || /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(f) || /^\.buildkite\/[^/]+\.ya?ml$/i.test(f) || f === ".cursor/Dockerfile")
-    .slice(0, 8);
+  const ciFiles = files.filter(
+    (f) => /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(f) || /^\.buildkite\/[^/]+\.ya?ml$/i.test(f),
+  );
+  const nativeScanFiles = [...dockerfiles, ...(files.includes(".cursor/Dockerfile") ? [".cursor/Dockerfile"] : []), ...ciFiles].slice(0, 12);
   for (const rel of nativeScanFiles) {
-    const content = readSmallFile(join(repo, rel));
-    if (!content) continue;
-    for (const pat of NATIVE_DEP_PATTERNS) {
-      if (pat.re.test(content)) {
-        nativeDepHints.push(`${pat.label} in ${rel}`);
-        break;
-      }
-    }
+    const raw = readSmallFile(join(repo, rel));
+    if (!raw) continue;
+    const text = /^\.github\/workflows\//i.test(rel) ? stripAuxiliaryWorkflowJobs(raw) : raw;
+    const hit = hasNonBenignPackageInstall(text);
+    if (hit) nativeDepHints.push(`${hit} in ${rel}`);
   }
 
   const privateRegistryHints: string[] = [];
@@ -586,10 +766,10 @@ export function probeRepo(repo: string, opts: ProbeOptions = {}): ProbeReport {
 
   const headRes = probeGit(["rev-parse", "HEAD"], repo, Math.min(1500, remainingMs()));
   const commit = headRes.ok ? headRes.stdout.trim() : null;
-  const listed = listTrackedFiles(repo, commit, fileListTimeout);
+  const listed = listTrackedFiles(repo, commit, fileListTimeout, remainingMs);
   const files = listed.files;
   const gitObjectsMb = parseGitObjectsMb(repo, Math.min(1500, remainingMs()));
-  const shallow = probeGit(["rev-parse", "--is-shallow-repository"], repo, Math.min(1000, remainingMs())).stdout.trim() === "true";
+  const shallow = shallowTruncatesActivity(repo, remainingMs);
   const dirtyTree = Boolean(probeGit(["status", "--porcelain", "--untracked-files=no"], repo, Math.min(1500, remainingMs())).stdout.trim());
   const gitmodulesText = readSmallFile(join(repo, ".gitmodules"), 65_536) ?? "";
   const submodules = (gitmodulesText.match(/^\[submodule\s+/gm) ?? []).length;
@@ -670,6 +850,18 @@ export function probeRepo(repo: string, opts: ProbeOptions = {}): ProbeReport {
       if (effectiveManifestCount >= 3 && unsupportedCount / effectiveManifestCount >= UNSUPPORTED_SIBLING_RATIO) {
         scopeTriggers.push(`${unsupportedCount} of ${effectiveManifestCount} manifest groups are unsupported sibling stacks (${unsupportedStacks.join(", ")})`);
       }
+      // Align replay-budget scope trigger with scanAdvisory using the same slow-floor / tree-size model.
+      const nonRootSupported = supportedHits.filter((h) => h.dir !== ".");
+      const budgetUnits = nonRootSupported.length > 0 ? nonRootSupported : supportedHits;
+      const estimatedBudgetMin = budgetUnits.reduce(
+        (sum, h) => sum + estimateComponentBudgetMinutes(h.stack, files.length, STANDARD_COMPONENT_ESTIMATE_MINUTES),
+        0,
+      );
+      if (budgetUnits.length > 1 && estimatedBudgetMin > DEFAULT_TOTAL_BUDGET_MINUTES) {
+        scopeTriggers.push(
+          `estimated replay budget across ${budgetUnits.length} components (~${estimatedBudgetMin} min) exceeds the ${DEFAULT_TOTAL_BUDGET_MINUTES}-minute total budget`,
+        );
+      }
     }
 
     if (scopeTriggers.length > 0) {
@@ -717,7 +909,7 @@ export function probeRepo(repo: string, opts: ProbeOptions = {}): ProbeReport {
   }
 
   if (shallow && commit !== null) {
-    reasons.push("shallow clone; 90-day recent-activity ranking is unavailable until deepened with git fetch --shallow-since");
+    reasons.push('shallow clone; 90-day recent-activity ranking is unavailable until deepened with git fetch --shallow-since="95 days ago" or git fetch --unshallow');
   }
 
   return {
@@ -796,7 +988,6 @@ export function computeScanAdvisory(audit: Audit, rubric: Rubric): ScanAdvisory 
 
   const assessed = profile.components.filter((c) => c.assessed);
   const alreadyScoped = Boolean(profile.scope?.scopePath || profile.scope?.scopePaths?.length);
-  // Count only genuinely unsupported stacks (notSupportedReason), never policy-excluded or toolchain-less entries.
   const unsupportedSiblings = profile.components.filter(
     (c) => !c.assessed && Boolean(c.notAssessedReason && NOT_SUPPORTED.test(c.notAssessedReason)),
   );
@@ -806,9 +997,17 @@ export function computeScanAdvisory(audit: Audit, rubric: Rubric): ScanAdvisory 
     reasons.push(`unsupported sibling components account for ${Math.round(unsupportedShare * 100)}% of recent changes`);
   }
 
+  // Align estimated replay budget with probe: raised language floors (Rust 30m, JVM/dotnet 45m) carry
+  // full weight, while standard components use compact estimates on small trees (<=10k files) so a
+  // 7-component repo that runs in ~27 min does not contradict probe's full_repo recommendation.
   const floors = budgetFloors(profile);
+  const scannedFiles = profile.scope?.files ?? 0;
+  const standardEstimate =
+    scannedFiles > LARGE_TREE_FILE_THRESHOLD
+      ? rubric.budgets.componentMinutes
+      : Math.min(rubric.budgets.componentMinutes, COMPACT_COMPONENT_ESTIMATE_MINUTES);
   const estimatedTotal = assessed.reduce(
-    (sum, c) => sum + Math.max(rubric.budgets.componentMinutes, floors[c.id] ?? 0),
+    (sum, c) => sum + Math.max(floors[c.id] ?? 0, standardEstimate),
     0,
   );
   if (assessed.length > 1 && estimatedTotal > rubric.budgets.totalMinutes) {

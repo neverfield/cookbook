@@ -7,7 +7,11 @@ import { describe, test } from "node:test";
 import { PROBE_SCHEMA, formatProbeReport, probeRepo } from "../skill/agent-readiness/scripts/lib/probe.ts";
 import { SKILL, materialize, readiness } from "../support/tools/fixture.ts";
 
-function makeTempGitRepo(files: Record<string, string>, commits?: { message: string; files: Record<string, string> }[]): string {
+function makeTempGitRepo(
+  files: Record<string, string>,
+  commits?: { message: string; files: Record<string, string>; date?: string }[],
+  initialDate?: string,
+): string {
   const root = mkdtempSync(join(tmpdir(), "probe-test-"));
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: root });
   execFileSync("git", ["config", "user.name", "Contributor A"], { cwd: root });
@@ -19,13 +23,15 @@ function makeTempGitRepo(files: Record<string, string>, commits?: { message: str
       writeFileSync(full, text, "utf8");
     }
   };
+  const commitEnv = (date?: string) =>
+    date ? { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : process.env;
   writeFiles(files);
   execFileSync("git", ["add", "-A"], { cwd: root });
-  execFileSync("git", ["commit", "-q", "-m", "initial commit"], { cwd: root });
+  execFileSync("git", ["commit", "-q", "-m", "initial commit"], { cwd: root, env: commitEnv(initialDate) });
   for (const c of commits ?? []) {
     writeFiles(c.files);
     execFileSync("git", ["add", "-A"], { cwd: root });
-    execFileSync("git", ["commit", "-q", "-m", c.message], { cwd: root });
+    execFileSync("git", ["commit", "-q", "-m", c.message], { cwd: root, env: commitEnv(c.date) });
   }
   return root;
 }
@@ -89,7 +95,7 @@ describe("readiness probe", () => {
     }
   });
 
-  test("returns unknown (never 0-file full_repo) when git ls-files fails or times out (B4)", () => {
+  test("returns unknown and respects overall probe deadline across ls-tree fallback (B4, N11)", () => {
     const repo = makeTempGitRepo({
       "package.json": JSON.stringify({ name: "big" }),
       "apps/a/package.json": JSON.stringify({ name: "a" }),
@@ -100,19 +106,20 @@ describe("readiness probe", () => {
     const shim = join(fakeBin, "git");
     writeFileSync(
       shim,
-      `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "ls-files" ] || [ "$arg" = "ls-tree" ]; then\n    exit 124\n  fi\ndone\nexec ${JSON.stringify(realGit)} "$@"\n`,
+      `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "ls-files" ] || [ "$arg" = "ls-tree" ]; then\n    sleep 0.6\n    exit 124\n  fi\ndone\nexec ${JSON.stringify(realGit)} "$@"\n`,
       { mode: 0o755 },
     );
+    const prevPath = process.env.PATH ?? "";
     try {
-      const res = readiness(repo, ["probe", "--json"], {
-        SA_READINESS_RUNTIME: "none",
-        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
-      });
-      assert.equal(res.code, 0, res.out);
-      const report = JSON.parse(res.out);
+      process.env.PATH = `${fakeBin}:${prevPath}`;
+      const started = Date.now();
+      const report = probeRepo(repo, { checkDocker: false, deadlineMs: 750, fileListTimeoutMs: 700 });
+      const elapsed = Date.now() - started;
       assert.equal(report.recommendation, "unknown");
-      assert.ok(report.reasons.some((r: string) => /could not list tracked files/i.test(r)), JSON.stringify(report.reasons));
+      assert.ok(report.reasons.some((r) => /could not list tracked files/i.test(r)), JSON.stringify(report.reasons));
+      assert.ok(elapsed < 1600, `overall deadline must cap ls-tree fallback too; took ${elapsed}ms`);
     } finally {
+      process.env.PATH = prevPath;
       rmSync(repo, { recursive: true, force: true });
       rmSync(fakeBin, { recursive: true, force: true });
     }
@@ -148,6 +155,112 @@ describe("readiness probe", () => {
       assert.ok(!report.scopeCandidates.some((c) => c.path.startsWith("fixtures")), "SKIP_SEGMENT folders must be excluded");
       assert.match(report.envSignals.agentPrHistory ?? "", /agent branch merge/);
       assert.ok(report.durationMs < 2000, `probeRepo took ${report.durationMs}ms`);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("expands src/* monorepo workspaces into individual candidates and detects nested component Dockerfiles", () => {
+    const repo = makeTempGitRepo(
+      {
+        "package.json": JSON.stringify({ name: "mcp-servers", private: true, workspaces: ["src/*"] }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } }),
+        "src/filesystem/package.json": JSON.stringify({ name: "filesystem" }),
+        "src/filesystem/index.ts": "export const fs = 1;\n",
+        "src/everything/package.json": JSON.stringify({ name: "everything" }),
+        "src/everything/Dockerfile": "FROM node:22-alpine\nCOPY . /app\n",
+        "src/everything/index.ts": "export const ev = 1;\n",
+        "src/git/pyproject.toml": '[project]\nname = "git"\n',
+        "src/fetch/pyproject.toml": '[project]\nname = "fetch"\n',
+        "src/memory/package.json": JSON.stringify({ name: "memory" }),
+        "src/time/pyproject.toml": '[project]\nname = "time"\n',
+        "src/sequentialthinking/package.json": JSON.stringify({ name: "sequentialthinking" }),
+      },
+      [
+        { message: "feat: filesystem", files: { "src/filesystem/index.ts": "export const fs = 2;\n", "src/filesystem/a.ts": "export const a = 1;\n" } },
+        { message: "feat: filesystem 2", files: { "src/filesystem/b.ts": "export const b = 2;\n" } },
+        { message: "feat: everything", files: { "src/everything/index.ts": "export const ev = 2;\n" } },
+      ],
+    );
+    try {
+      const report = probeRepo(repo, { checkDocker: false });
+      assert.equal(report.recommendation, "full_repo", "compact 7-package TS/Py repo aligns with scanAdvisory as full_repo");
+      assert.equal(report.envSignals.hasDockerfile, true, "nested src/everything/Dockerfile must set hasDockerfile: true");
+      const paths = report.scopeCandidates.map((c) => c.path);
+      assert.ok(paths.includes("src/filesystem"), `expected expanded src/filesystem in ${JSON.stringify(paths)}`);
+      assert.ok(paths.includes("src/everything"), `expected expanded src/everything in ${JSON.stringify(paths)}`);
+      assert.ok(!paths.includes("src"), `src/* packages must not collapse into bare src: ${JSON.stringify(paths)}`);
+      assert.equal(paths[0], "src/filesystem");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("aligns probe slow-toolchain budget trigger with scanAdvisory (2 JVM packages recommend_scope)", () => {
+    const repo = makeTempGitRepo({
+      "services/billing/pom.xml": "<project><artifactId>billing</artifactId></project>\n",
+      "services/ledger/pom.xml": "<project><artifactId>ledger</artifactId></project>\n",
+    });
+    try {
+      const report = probeRepo(repo, { checkDocker: false });
+      assert.equal(report.recommendation, "recommend_scope");
+      assert.ok(report.reasons.some((r) => /exceeds the 60-minute total budget/.test(r)), report.reasons.join("; "));
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("ignores auxiliary CI coverage/docs helper installs like lcov so pure-JS repos stay full_repo", () => {
+    const repo = makeTempGitRepo({
+      "package.json": JSON.stringify({ name: "express-like", scripts: { test: "mocha" } }),
+      "lib/app.js": "export const app = () => {};\n",
+      ".github/workflows/ci.yml": [
+        "name: ci",
+        "on: [push]",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: npm test",
+        "  coverage:",
+        "    needs: test",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: sudo apt-get -y install lcov",
+      ].join("\n") + "\n",
+      ".github/workflows/legacy.yml": [
+        "name: legacy",
+        "jobs:",
+        "  test:",
+        "    steps:",
+        "      - run: sudo apt-get install -y jq curl lcov",
+      ].join("\n") + "\n",
+    });
+    try {
+      const report = probeRepo(repo, { checkDocker: false });
+      assert.equal(report.recommendation, "full_repo");
+      assert.deepEqual(report.envSignals.nativeDepHints, []);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("still flags genuine native OS build/test deps inside a CI test job", () => {
+    const repo = makeTempGitRepo({
+      "package.json": JSON.stringify({ name: "media-app", scripts: { test: "node --test" } }),
+      ".github/workflows/ci.yml": [
+        "name: ci",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    steps:",
+        "      - run: sudo apt-get install -y libpq-dev ffmpeg",
+      ].join("\n") + "\n",
+    });
+    try {
+      const report = probeRepo(repo, { checkDocker: false });
+      assert.equal(report.recommendation, "env_setup_likely");
+      assert.ok(report.envSignals.nativeDepHints.some((h) => h.includes(".github/workflows/ci.yml")));
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
@@ -197,7 +310,6 @@ describe("readiness probe", () => {
       writeFileSync(join(root, "src", "index.js"), "export const ok = true;\n");
       execFileSync("git", ["add", "-A"], { cwd: root });
       execFileSync("git", ["commit", "-q", "-m", "initial"], { cwd: root });
-      // Inject 50,005 index entries cheaply via git update-index --index-info using one blob.
       const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, input: "x\n", encoding: "utf8" }).trim();
       const lines: string[] = [];
       for (let i = 0; i < 50_005; i++) lines.push(`100644 ${blob}\tpublic/f-${i}.txt`);
@@ -214,11 +326,11 @@ describe("readiness probe", () => {
     }
   });
 
-  test("collapses nested Terraform modules so a supported app with infra/modules/* is not unsupported_majority (S3)", () => {
+  test("collapses nested Terraform modules and includes root-app touches in changeShare denominator (S3, N12)", () => {
     const repo = makeTempGitRepo(
       {
         "package.json": JSON.stringify({ name: "web-app" }),
-        "src/index.ts": "export const app = true;\n",
+        "lib/index.ts": "export const app = true;\n",
         "infra/modules/ecs/main.tf": 'resource "null_resource" "ecs" {}\n',
         "infra/modules/iam/main.tf": 'resource "null_resource" "iam" {}\n',
         "infra/modules/rds/main.tf": 'resource "null_resource" "rds" {}\n',
@@ -226,12 +338,17 @@ describe("readiness probe", () => {
         "infra/modules/s3/main.tf": 'resource "null_resource" "s3" {}\n',
       },
       [
-        { message: "feat: app work", files: { "src/index.ts": "export const app = 2;\n" } },
+        { message: "feat: app work 1", files: { "lib/index.ts": "export const app = 2;\n" } },
+        { message: "feat: app work 2", files: { "lib/index.ts": "export const app = 3;\n" } },
+        { message: "feat: app work 3", files: { "lib/index.ts": "export const app = 4;\n" } },
       ],
     );
     try {
       const report = probeRepo(repo, { checkDocker: false });
       assert.equal(report.recommendation, "full_repo");
+      const infra = report.scopeCandidates.find((c) => c.path === "infra");
+      assert.ok(infra, "expected infra candidate");
+      assert.ok(infra.changeShare < 0.7, `N12: root-app touches must be in changeShare denominator; got ${infra.changeShare}`);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
@@ -256,27 +373,50 @@ describe("readiness probe", () => {
     }
   });
 
-  test("flags shallow clones and avoids fake uniform changeShare ranking (S5)", () => {
+  test("flags depth-1 shallow clones, but treats --shallow-since clones covering >90d as un-truncated (S5)", () => {
+    const now = Date.now();
+    const isoDaysAgo = (d: number) => new Date(now - d * 86_400_000).toISOString();
     const files: Record<string, string> = { "package.json": JSON.stringify({ name: "mono", private: true }) };
     for (let i = 1; i <= 12; i++) {
       files[`packages/p${i}/package.json`] = JSON.stringify({ name: `p${i}` });
       files[`packages/p${i}/index.js`] = `export const v = ${i};\n`;
     }
-    const originRepo = makeTempGitRepo(files, [
-      { message: "feat: p1", files: { "packages/p1/index.js": "export const v = 99;\n" } },
-    ]);
-    const shallowDir = mkdtempSync(join(tmpdir(), "probe-shallow-"));
+    const originRepo = makeTempGitRepo(
+      files,
+      [
+        { message: "old base", files: { "packages/p2/index.js": "export const v = 20;\n" }, date: isoDaysAgo(130) },
+        { message: "boundary", files: { "packages/p3/index.js": "export const v = 30;\n" }, date: isoDaysAgo(110) },
+        { message: "recent p1 a", files: { "packages/p1/index.js": "export const v = 98;\n" }, date: isoDaysAgo(10) },
+        { message: "recent p1 b", files: { "packages/p1/index.js": "export const v = 99;\n" }, date: isoDaysAgo(2) },
+      ],
+      isoDaysAgo(200),
+    );
+    const depth1Dir = mkdtempSync(join(tmpdir(), "probe-shallow-d1-"));
+    const since120Dir = mkdtempSync(join(tmpdir(), "probe-shallow-since-"));
     try {
-      execFileSync("git", ["clone", "-q", "--depth", "1", `file://${originRepo}`, shallowDir]);
-      const report = probeRepo(shallowDir, { checkDocker: false });
-      assert.equal(report.repo.shallow, true);
-      assert.equal(report.recommendation, "recommend_scope");
-      assert.ok(report.reasons.some((r) => /shallow clone/i.test(r)), report.reasons.join("; "));
-      assert.ok(report.scopeCandidates.every((c) => c.changeShare === 0), JSON.stringify(report.scopeCandidates));
-      assert.match(formatProbeReport(report), /activity unavailable \(shallow clone\)/);
+      execFileSync("git", ["clone", "-q", "--depth", "1", `file://${originRepo}`, depth1Dir]);
+      const d1 = probeRepo(depth1Dir, { checkDocker: false });
+      assert.equal(d1.repo.shallow, true);
+      assert.equal(d1.recommendation, "recommend_scope");
+      assert.ok(d1.reasons.some((r) => /--shallow-since="95 days ago"/.test(r)), d1.reasons.join("; "));
+      assert.ok(d1.scopeCandidates.every((c) => c.changeShare === 0), JSON.stringify(d1.scopeCandidates));
+      assert.match(formatProbeReport(d1), /activity unavailable \(shallow clone\)/);
+
+      execFileSync("git", ["clone", "-q", '--shallow-since=120 days ago', `file://${originRepo}`, since120Dir]);
+      assert.equal(
+        execFileSync("git", ["rev-parse", "--is-shallow-repository"], { cwd: since120Dir, encoding: "utf8" }).trim(),
+        "true",
+        "git clone --shallow-since keeps .git/shallow present",
+      );
+      const s120 = probeRepo(since120Dir, { checkDocker: false });
+      assert.equal(s120.repo.shallow, false, "shallow boundary older than 90d must not zero changeShare or warn");
+      assert.ok(!s120.reasons.some((r) => /shallow clone/i.test(r)), s120.reasons.join("; "));
+      assert.equal(s120.scopeCandidates[0].path, "packages/p1");
+      assert.ok(s120.scopeCandidates[0].changeShare > 0);
     } finally {
       rmSync(originRepo, { recursive: true, force: true });
-      rmSync(shallowDir, { recursive: true, force: true });
+      rmSync(depth1Dir, { recursive: true, force: true });
+      rmSync(since120Dir, { recursive: true, force: true });
     }
   });
 
@@ -363,7 +503,7 @@ describe("readiness probe", () => {
     }
   });
 
-  test("SKILL.md and references/project-mode.md satisfy role, worker-contract, and card documentation contracts (S11)", () => {
+  test("SKILL.md and references/project-mode.md satisfy role, FUSE immutable tarball, worker-contract, and card contracts (S11)", () => {
     const skillMd = readFileSync(join(SKILL, "SKILL.md"), "utf8");
     const projectMd = readFileSync(join(SKILL, "references/project-mode.md"), "utf8");
 
@@ -371,14 +511,18 @@ describe("readiness probe", () => {
     assert.match(skillMd, /readiness probe --json/);
     assert.match(skillMd, /strictly by \*\*role\*\*/i);
     assert.match(skillMd, /Audit worker handed `<store>\/internal\/worker-contract\.md`/);
+    assert.match(skillMd, /internal\/agent-readiness-<version>-<digest8>\.tar\.gz/);
+    assert.match(skillMd, /internal\/agent-readiness-runs\/<audit-id>\.tar\.gz/);
 
     assert.match(projectMd, /SendMessage/);
     assert.match(projectMd, /allow_multiple: true/);
     assert.match(projectMd, /worker-contract\.md/);
     assert.match(projectMd, /RELEASE\.json/);
-    assert.match(projectMd, /internal\/agent-readiness\.tmp-<pid>/);
-    assert.match(projectMd, /internal\/agent-readiness-runs\/<audit-id>\//);
+    assert.match(projectMd, /internal\/agent-readiness-<version>-<digest8>\.tar\.gz/);
+    assert.match(projectMd, /\/tmp\/agent-readiness-<version>-<digest8>/);
+    assert.match(projectMd, /internal\/agent-readiness-runs\/<audit-id>\.tar\.gz/);
     assert.match(projectMd, /readiness-<run-id>-step-<n>\.html/);
+    assert.match(projectMd, /--shallow-since="95 days ago"/);
     assert.match(projectMd, /never hunt or inspect planted faults/i);
     assert.match(projectMd, /never commit, push, or open a PR during the audit/i);
     assert.match(projectMd, /Role: You are the audit worker, NOT the Project coordinator/);

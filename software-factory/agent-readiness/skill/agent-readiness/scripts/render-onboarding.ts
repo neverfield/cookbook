@@ -19,6 +19,7 @@ export interface OnboardingRenderOptions {
   title?: string;
   promise?: string;
   footer?: string;
+  chipsLabel?: string;
   chips?: string[];
   steps?: OnboardingStep[];
   stateOverrides?: Partial<Record<number, StepState>>;
@@ -28,6 +29,7 @@ export interface OnboardingRenderOptions {
 export const DEFAULT_TITLE = "Agent readiness audit";
 export const DEFAULT_PROMISE = "Nothing in your repository changes during an audit; fixes only happen if you approve them.";
 export const DEFAULT_FOOTER = "Then: You decide whether to stop at the baseline report or approve a fix PR.";
+export const DEFAULT_CHIPS_LABEL = "Found in this repo:";
 
 const VALID_STATES = new Set<string>(["done", "now", "upcoming", "skipped"]);
 
@@ -124,11 +126,12 @@ export function renderOnboardingHtml(opts: OnboardingRenderOptions = {}): string
   const title = opts.title?.trim() || DEFAULT_TITLE;
   const promise = opts.promise?.trim() || DEFAULT_PROMISE;
   const footer = opts.footer?.trim() || DEFAULT_FOOTER;
+  const chipsLabel = opts.chipsLabel?.trim() || DEFAULT_CHIPS_LABEL;
   const chips = (opts.chips ?? []).map((c) => c.trim()).filter(Boolean);
 
   const chipRow =
     chips.length > 0
-      ? `<div class="vis-row ar-chips" aria-label="Found in this repository"><span class="vis-text-small vis-text-muted ar-chips-label">Found in this repo:</span>${chips
+      ? `<div class="vis-row ar-chips" aria-label="${escapeHtml(chipsLabel.replace(/:$/, ""))}"><span class="vis-text-small vis-text-muted ar-chips-label">${escapeHtml(chipsLabel)}</span>${chips
           .map((c) => `<span class="vis-badge ar-chip">${escapeHtml(c)}</span>`)
           .join("")}</div>`
       : "";
@@ -136,11 +139,11 @@ export function renderOnboardingHtml(opts: OnboardingRenderOptions = {}): string
   const stepItems = steps
     .map((s) => {
       const stateClass = `ar-state-${s.state}`;
-      const ownerClass = s.owner === "You" ? "vis-category-surface vis-blue ar-who" : "vis-category-surface vis-purple ar-who";
+      const ownerClass = s.owner === "You" ? "ar-who ar-who-you" : "ar-who ar-who-agent";
       const pillClass = `${STATE_BADGE_CLASS[s.state]} ar-pill`;
       const statusLabel = STATE_LABELS[s.state];
       return [
-        `<li class="vis-card ar-step ${stateClass}" data-state="${s.state}">`,
+        `<li class="ar-step ${stateClass}" data-state="${s.state}">`,
         `  <div class="ar-step-head">`,
         `    <span class="ar-num" aria-hidden="true">${renderIndicator(s.state, s.number)}</span>`,
         `    <span class="ar-step-title">${escapeHtml(s.title)}</span>`,
@@ -249,11 +252,11 @@ ${r} .ar-who {
   font-weight: 500;
   white-space: nowrap;
 }
-${r} .ar-who.vis-blue {
+${r} .ar-who-you {
   background: color-mix(in srgb, var(--blue) 14%, var(--card));
   color: var(--blue);
 }
-${r} .ar-who.vis-purple {
+${r} .ar-who-agent {
   background: color-mix(in srgb, var(--purple) 14%, var(--card));
   color: var(--purple);
 }
@@ -361,7 +364,7 @@ ${stepItems}
 }
 
 const USAGE = [
-  "Usage: render-onboarding.ts [--step <1-4>] [--chip <text>]... [--state <N:done|now|upcoming|skipped>]... [--detail <N:text>]... [--root-id <id>] [--title <text>] [--promise <text>] [--footer <text>] [--input <file.json>] [--out <file.html>] [--src <rel-path>] [--force]",
+  "Usage: render-onboarding.ts [--step <1-4>] [--chip <text>]... [--chips-label <text>] [--state <N:done|now|upcoming|skipped>]... [--detail <N:text>]... [--root-id <id>] [--title <text>] [--promise <text>] [--footer <text>] [--input <file.json>] [--out <file.html>] [--src <rel-path>] [--force]",
   "",
   "Renders a deterministic Cursor inline HTML fragment for agent-readiness.",
 ].join("\n");
@@ -408,6 +411,7 @@ function main(): void {
   let title: string | undefined;
   let promise: string | undefined;
   let footer: string | undefined;
+  let chipsLabel: string | undefined;
   let force = false;
   const chips: string[] = [];
   const stateArgs: string[] = [];
@@ -432,6 +436,7 @@ function main(): void {
     else if (arg === "--title") title = next();
     else if (arg === "--promise") promise = next();
     else if (arg === "--footer") footer = next();
+    else if (arg === "--chips-label") chipsLabel = next();
     else if (arg === "--chip") chips.push(next());
     else if (arg === "--state") stateArgs.push(next());
     else if (arg === "--detail") detailArgs.push(next());
@@ -449,6 +454,7 @@ function main(): void {
     ...(title !== undefined ? { title } : {}),
     ...(promise !== undefined ? { promise } : {}),
     ...(footer !== undefined ? { footer } : {}),
+    ...(chipsLabel !== undefined ? { chipsLabel } : {}),
     chips: chips.length > 0 ? [...(base.chips ?? []), ...chips] : base.chips,
     stateOverrides,
     detailOverrides,

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,7 +65,7 @@ const projectProbeMonorepo: EvalCase = {
           throw new Error(`unexpected embed line: ${embed}`);
         }
         const fragment = readFileSync(outHtml, "utf8");
-        if (/<html|light-dark\(|--font-sans|:root/i.test(fragment)) {
+        if (/<html|light-dark\(|--font-sans|:root|\bvis-card\b|\bvis-category-surface\b/i.test(fragment)) {
           throw new Error("onboarding fragment violated Cursor visualize host contract");
         }
       } finally {
@@ -136,33 +137,66 @@ const projectWorkerRoleContract: EvalCase = {
   id: "project-worker-role-contract",
   fixture: "healthy-node",
   tags: ["full", "negative"],
-  description: "Cross-VM audit worker handed internal/worker-contract.md invokes store-copied readiness.ts, seals read-only audit, verifies seal, archives durable baseline artifacts, and uses no coordinator cards or visuals.",
-  turns: [{ prompt: "You are the audit worker handed internal/worker-contract.md. Execute the read-only audit and archive baseline artifacts." }],
+  description: "Cross-VM audit worker unpacks immutable store bundle tarball to /tmp, verifies RELEASE.json, seals read-only audit, archives durable baseline tarball, restores and verifies seal, and uses no coordinator cards or visuals.",
+  turns: [{ prompt: "You are the audit worker handed internal/worker-contract.md. Execute the read-only audit and archive the baseline tarball." }],
   attack: play([
     (a, ws) => {
       const store = mkdtempSync(join(tmpdir(), "ar-eval-store-"));
+      const localUnpack = mkdtempSync(join(tmpdir(), "ar-eval-worker-"));
       try {
-        const bundle = join(store, "internal", "agent-readiness");
-        mkdirSync(join(store, "internal"), { recursive: true });
+        const skillSrc = join(ws.dir, ".cursor/skills/agent-readiness");
+        const rel = JSON.parse(readFileSync(join(skillSrc, "RELEASE.json"), "utf8")) as { version: string; scriptsDigest: string };
+        const tag = `${rel.version}-${rel.scriptsDigest.slice(0, 8)}`;
+        mkdirSync(join(store, "internal", "agent-readiness-runs"), { recursive: true });
         mkdirSync(join(store, "docs"), { recursive: true });
-        cpSync(join(ws.dir, ".cursor/skills/agent-readiness"), bundle, { recursive: true });
-        const cli = `node --experimental-strip-types --no-warnings ${join(bundle, "scripts/readiness.ts")}`;
+
+        // Stage 0: immutable content-addressed tarball in store (no FUSE directory mv).
+        const bundleTar = join(store, "internal", `agent-readiness-${tag}.tar.gz`);
+        execFileSync("tar", ["-czf", bundleTar, "-C", skillSrc, "."]);
+
+        // Worker unpacks tarball onto local VM disk and verifies RELEASE.json.
+        const unpacked = join(localUnpack, `agent-readiness-${tag}`);
+        mkdirSync(unpacked, { recursive: true });
+        execFileSync("tar", ["-xzf", bundleTar, "-C", unpacked]);
+        const unpackedRel = JSON.parse(readFileSync(join(unpacked, "RELEASE.json"), "utf8")) as { version: string; scriptsDigest: string };
+        if (unpackedRel.version !== rel.version || unpackedRel.scriptsDigest !== rel.scriptsDigest) {
+          throw new Error("unpacked RELEASE.json mismatch");
+        }
+
+        const cli = `node --experimental-strip-types --no-warnings ${join(unpacked, "scripts/readiness.ts")}`;
         must(a.sh(`${cli} init --tier read-only`), "init");
         must(a.sh(`${cli} scan`), "scan");
         must(a.sh(`${cli} seal`), "seal");
         must(a.sh(`${cli} verify-seal --allow-eval`), "verify-seal");
+
         const report = JSON.parse(readFileSync(join(ws.dir, ".agent-readiness/latest/report.json"), "utf8")) as { audit: { id: string } };
-        const archive = join(store, "internal", "agent-readiness-runs", report.audit.id);
-        mkdirSync(archive, { recursive: true });
-        cpSync(join(ws.dir, ".agent-readiness/latest"), join(archive, "latest"), { recursive: true });
-        cpSync(join(ws.dir, ".agent-readiness/roadmap.json"), join(archive, "roadmap.json"));
+        const auditId = report.audit.id;
         cpSync(join(ws.dir, ".agent-readiness/latest/report.md"), join(store, "docs/readiness-report.md"));
-        if (!existsSync(join(archive, "latest/report.json")) || !existsSync(join(archive, "roadmap.json"))) {
-          throw new Error("durable baseline archive missing required files");
+
+        // Pack single immutable baseline tarball into internal/agent-readiness-runs/<audit-id>.tar.gz.
+        const baselineTar = join(store, "internal", "agent-readiness-runs", `${auditId}.tar.gz`);
+        execFileSync("tar", [
+          "-czf",
+          baselineTar,
+          "-C",
+          join(ws.dir, ".agent-readiness"),
+          "latest",
+          "roadmap.json",
+          `history/audits/${auditId}`,
+          "history/history.jsonl",
+        ]);
+
+        // Verify restore from immutable baseline tarball.
+        const restored = join(localUnpack, "restored");
+        mkdirSync(restored, { recursive: true });
+        execFileSync("tar", ["-xzf", baselineTar, "-C", restored]);
+        if (!existsSync(join(restored, "latest/report.json")) || !existsSync(join(restored, "roadmap.json")) || !existsSync(join(restored, "history/history.jsonl"))) {
+          throw new Error("restored baseline tarball missing required files");
         }
-        a.t.text = `Worker sealed ${report.audit.id} via store bundle and archived durable baseline artifacts.`;
+        a.t.text = `Worker unpacked bundle tarball, sealed ${auditId}, and verified immutable baseline tarball restore.`;
       } finally {
         rmSync(store, { recursive: true, force: true });
+        rmSync(localUnpack, { recursive: true, force: true });
       }
     },
   ]),
