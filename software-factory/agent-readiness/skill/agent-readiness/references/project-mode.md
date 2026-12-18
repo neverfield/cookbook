@@ -144,7 +144,7 @@ Role: You are the audit worker, NOT the Project coordinator. Follow this contrac
 ## Step 3 and Step 4: Review grade and choose next step
 
 1. Once the worker finishes and `readiness verify-seal` passes, render Step 4 (`--step 4 --root-id ar-readiness-<run-id>-step-4 --detail "3:Level <N> sealed" --out <store>/visualizations/readiness-<run-id>-step-4.html --src visualizations/readiness-<run-id>-step-4.html`) and embed it on its own line.
-2. Summarize the result in plain words (repo level, component levels, headline, three numbers, top blockers, confidence, and any disclosed cloud environment setup gaps) and link `<store>/docs/readiness-report.md` and `<store>/docs/readiness-report.html`.
+2. Summarize the result in plain words (repo level, what the team can safely delegate at this level, component levels, headline, three numbers, top blockers, confidence, and any disclosed cloud environment setup gaps) and link `<store>/docs/readiness-report.md` and `<store>/docs/readiness-report.html`.
 3. Send one `SendMessage` next-step approval card keyed to the task (no `Something else` option) with actionable choices backed by `<store>/internal/agent-readiness-runs/<audit-id>.tar.gz`:
    - **Open `.cursor/environment.json` setup PR** (lead option when container/tool bootstrap or native deps blocked Level 1 or Level 2; uses `readiness draft-env --remediate`).
    - **Start guided remediation to the next level** (writes `<store>/plans/agent-readiness-remediation.plan.md`, seeds outcome remediation tasks, and delegates branch fixes using `remediate.md`; remediation workers first unpack `<store>/internal/agent-readiness-runs/<audit-id>.tar.gz` into `.agent-readiness/` so `readiness diff` and the final sealed re-audit compare directly against the baseline).
