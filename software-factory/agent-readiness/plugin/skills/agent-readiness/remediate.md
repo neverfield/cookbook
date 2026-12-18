@@ -2,7 +2,7 @@
 
 Read this only when the user explicitly asks you to fix something, for example "fix the primary blocker" or "set up the environment for agents". An audit never remediates on its own.
 
-The rules in [SKILL.md](SKILL.md) still hold. You don't decide that a fix worked: iterate locally with `readiness check` (unsealed fast feedback), then commit and prove the finished fix with a sealed audit or `readiness recheck`.
+The rules in [SKILL.md](SKILL.md) still hold. You don't decide that a fix worked: iterate locally with `readiness check` (unsealed fast feedback), then commit and prove the finished fix with a sealed audit or `readiness recheck`. Fixing a blocker earns the next level of verified trust and delegation once a sealed audit proves it.
 
 ## The inner remediation loop
 
@@ -10,10 +10,10 @@ The rules in [SKILL.md](SKILL.md) still hold. You don't decide that a fix worked
 2. Work on a new branch. Sealed audits read committed `HEAD`, so a fix only counts once committed.
 3. If the item lists a decision ("Decision needed: ..."), ask the user first unless they already answered.
 4. **Iterate fast with `readiness check`, never raw repo commands without rule 2 consent:**
-   - Start by reading the failing test, recent commits (`git log`, `git show`), and the last report — don't run raw `npm test` / `pytest` / builds in your shell without the user's yes (SKILL.md rule 2).
+   - Start by reading the failing test, recent commits (`git log`, `git show`), and the last report. Do not run raw `npm test` / `pytest` / builds in your shell without the user's yes (SKILL.md rule 2).
    - Use **`readiness check --layer 0`** (`<10s`, strictly static, zero repo code executed) to verify toolchain pins, lockfiles, secrets, `policy.json`, and stale instructions immediately after each edit.
    - Once editing code or tests (and with user consent if running locally outside a container during an audit session), run **`readiness check [--base <ref>] [--component <id>] [--smoke]`** (60–120s budget) for check-only lint, type-check, diff-scoped tests, and diff-scoped untested-line spans (`file:line`). `readiness check` is strictly unsealed: it never writes `.agent-readiness/` or `roadmap.json` and never awards a level.
-   - Reserve **`readiness audit`** (or `init` -> `scan` -> `replay` -> `seal`) for **one final sealed audit** after you commit the finished fix.
+   - Reserve **`readiness audit`** (or `init`, `scan`, `replay`, and `seal`) for **one final sealed audit** after you commit the finished fix.
 5. When a commit since the last audit broke a test that audit passed, and the user asks to get back to the level, restore the behaviour the test checks. Don't stop to ask whether the code or the test is right; in your reply, say that if the new behaviour was intended, the fix is to change the test to match it (never to skip it), and that a new audit proves either.
 
 ## The environment setup contract
