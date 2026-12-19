@@ -2,13 +2,13 @@
 
 > Preview: agent-readiness 0.3 is pre-1.0; results and scoring may change.
 
-A Cursor skill that finds what would stop a coding agent in a repository, and helps fix the two things that matter most: a working environment and a way to verify changes.
+A Cursor skill that measures how much you can trust coding agents in a repository, and helps fix the two foundations that earn that trust: a clean runnable environment and checks proven to catch wrong changes.
 
 ![Part 1 of the 0.3.2 sample report in light mode: Level 1 of 4, scored Level 0 to 4 ladder, next move, three headline numbers, component table with inconclusive api faults, and recheck trend](docs/sample-report.png)
 
 > Part 1 of [`examples/sample-report.html`](examples/sample-report.html), the sealed `0.3.2` HTML report (`Rubric 2027-01`) for a three-package monorepo fixture. The same sealed data is also written as Markdown and JSON.
 
-It answers one question: what level is this repo at, and each app or component in it, and what are the top three things holding them back? Each of the three comes with a fix that can be proved and the outcome it should deliver.
+Readiness is about calibrating trust and autonomy, not just seeing whether an agent can open a passing PR. The audit answers two questions for the repo and each app or component in it: what level of delegation has the repo's checks earned, and what are the top three fixes that raise that trust? Each fix comes with a way to prove it and the outcome it should deliver.
 
 It is not a gate to pass before you start using agents. When it finds no blocker, the report says so and recommends starting to delegate.
 
@@ -65,13 +65,13 @@ flowchart TB
 - **The rollup rule is explicit.** The repo level is the lowest standard level among active components: the assessed ones with at least 10% of changes over 90 days, where a component joins or leaves that set only after two audits on the same side of the line. Components the audit can't assess never set it, and scenarios never change it. With no real check result there is no level at any tier. See [references/levels.md](skill/agent-readiness/references/levels.md).
 - **It keeps score over time.** A roadmap with stable item IDs, a weekly `ci-attested` recheck (`readiness recheck`), `readiness diff` regression checks (weakened tests and net-new inline lint/type suppressions), and agent PR outcomes against other PRs show whether fixes paid off. Under rubric `2027-01`, the 14-day agent PR revert rate (`<= 5%`) gates Levels 3 and 4 alongside statistical control-group parity and ledger continuity.
 
-| Level | Name | Measured by |
-|---|---|---|
-| 0 | Not bootable | audit |
-| 1 | Bootable: a clean checkout installs, builds and passes every test | audit |
-| 2 | Verifiable: offline tests pass, per-component lockfiles reproduce, commands pass with type-check (up to 3 dirs) and lint canaries, calibrated planted faults are caught, instructions are accurate, normal work needs no production access, and services/apps pass offline emulation, stubs, boot smoke and migrations/contracts | audit |
-| 3 | Delegable: Level 2 plus scored held-out Q6 (`--held-out`, `>= 10` tasks), Path A external-API contract fidelity, API breaking-change diff checks, programmatic blast-radius controls, CI-at-`HEAD` parity, a `ci-attested` seal, a recorded owner and 14-day revert rate `<= 5%` | audit + outcomes |
-| 4 | Scalable: Level 3 held across two contiguous 28-day `ci-attested` windows in `agent-readiness/history` with weekly rechecks while agent PR volume at least doubled with Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation and any optional sealed team targets | outcomes + ledger |
+| Level | Name | What you can trust | Measured by |
+|---|---|---|---|
+| 0 | Not bootable | No verified baseline. Humans must inspect every agent change manually. | audit |
+| 1 | Bootable | Safe sandbox execution (clean checkout installs, builds, and passes tests), while humans still verify correctness. | audit |
+| 2 | Verifiable | Pre-review self-verification: offline tests catch calibrated planted faults, lockfiles reproduce, lint and multi-dir type canaries catch planted errors, instructions replay, normal work needs no production access, and services/apps pass offline emulation, stubs, boot smoke, and migrations/contracts. | audit |
+| 3 | Delegable | Repository checks act as a trusted acceptance gate on representative changes: Level 2 plus scored held-out Q6 (`--held-out`, `>= 10` tasks), Path A external-API contract fidelity, API breaking-change diffs, programmatic blast-radius controls, CI-at-`HEAD` parity, a `ci-attested` seal, a recorded owner, and 14-day revert rate `<= 5%`. | audit + outcomes |
+| 4 | Scalable | Earned trust holds at scale: Level 3 held across two contiguous 28-day `ci-attested` windows in `agent-readiness/history` with weekly rechecks while agent PR volume at least doubled with Newcombe-Wilson control-group parity, review-capacity and revert guards, worktree/port isolation, and any optional sealed team targets. | outcomes + ledger |
 
 An audit never claims Level 3 or 4 without `ci-attested` evidence (keyed HMAC via `SA_READINESS_SEAL_KEY` or CI OIDC via `SA_READINESS_OIDC_TOKEN`) and external-systems verification (`--held-out` plus `--tier external-systems`). Optional team targets apply only at Level 4 under `2027-01` (legacy `2026-12-beta` audits continue to render with their historical experimental Level 3 and 4 rules).
 

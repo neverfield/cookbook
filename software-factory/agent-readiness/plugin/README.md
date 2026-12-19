@@ -1,6 +1,6 @@
 # Agent Readiness Plugin
 
-Audit repositories for coding agent readiness with a Cursor Project guided entry point, clean-container execution, planted faults, sealed rubric levels, and fast unsealed local checks.
+Calibrate how much you can trust coding agents in a repository using clean-container execution, planted canaries and faults, CI-attested rubric levels (L0 to L4), a Cursor Project guided workflow, and fast unsealed local checks.
 
 ## What this plugin ships
 
